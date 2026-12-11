@@ -1,15 +1,12 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
-  Wallet,
   Phone,
   Mail,
   MapPin,
   Edit,
-  Filter,
   Download,
-  Calendar,
   Search,
   Plus,
   FileText,
@@ -17,12 +14,11 @@ import {
   ArrowLeft,
   X,
   Check,
-  Eye,
   ArrowUpDown,
   Printer,
 } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
-import vedixaLogoImg from '../../assets/vedixa_logo.png';
+import vedixaLogoImg from '../../assets/vedixa_logo.webp';
 import { supplierService } from '../../services/supplierService';
 import { purchaseService } from '../../services/purchaseService';
 import PurchaseInvoiceModal from '../../components/purchases/PurchaseInvoiceModal';

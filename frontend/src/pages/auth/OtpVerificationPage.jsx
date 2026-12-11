@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { Mail, ArrowRight, AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import OtpInput from '../../components/common/OtpInput';
@@ -68,7 +68,8 @@ export default function OtpVerificationPage() {
       if (flow === 'reset') {
         const response = await authService.verifyForgotOtp({ mobile: mobileNumber, otp });
         if (response.success) {
-          navigate('/reset-password', { state: { mobileNumber, otp } });
+          const resetToken = response.data?.resetToken || response.resetToken || '';
+          navigate('/reset-password', { state: { mobileNumber, otp, resetToken } });
         }
       } else {
         const response = await authService.verifySignupOtp({ email, otp, mobile: mobileNumber });

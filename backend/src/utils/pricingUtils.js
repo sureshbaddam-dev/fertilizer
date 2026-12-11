@@ -107,6 +107,29 @@ export const resolveEffectiveDiscount = (batch, product) => {
 };
 
 /**
+ * Picks the discount a bill line asks for, in the unit of its type:
+ *  - Amount:     rupees per unit (discVal / discountVal / discount). discountPct is only a rounded
+ *                percentage for display there and must never be read as rupees.
+ *  - Percentage: percent (discountPct / discVal / discountVal).
+ * Returns null when the line does not name a discount.
+ */
+export const resolveLineDiscount = (item) => {
+  const type = String(item?.discType || item?.discountType || 'Percentage');
+  const isAmount = type.toLowerCase() === 'amount' || type === '₹';
+  const candidates = isAmount
+    ? [item?.discVal, item?.discountVal, item?.discount]
+    : [item?.discountPct, item?.discVal, item?.discountVal];
+  const value = candidates.find(isConfigured);
+  if (value !== undefined) {
+    return { discount: Math.max(0, Number(value)), discountType: isAmount ? 'Amount' : 'Percentage' };
+  }
+  if (isAmount && isConfigured(item?.discountPct)) {
+    return { discount: Math.max(0, Number(item.discountPct)), discountType: 'Percentage' };
+  }
+  return null;
+};
+
+/**
  * Authoritative Invoice Payment Status Calculator with Floating-Point Protection.
  *
  * Status Rules:
@@ -141,171 +164,3 @@ export const calculateInvoicePaymentStatus = (totalAmount, paidAmount, dueAmount
   return 'Due';
 };
 
-/**
- * Calculates item-level discount strictly for backend authoritative verification.
- */
-export const calculateItemDiscountAuthoritative = (item, qty = 1, unitPrice = 0) => {
-  const quantity = Math.max(0, Number(qty) || 0);
-  const rate = Math.max(0, Number(unitPrice) || 0);
-  const grossTotal = normalizeMoney(quantity * rate);
-
-  const rawType =
-    item.discType ||
-    item.discountType ||
-    (item.discountPct !== undefined && Number(item.discountPct) > 0 ? 'Percentage' : 'Percentage');
-
-  const discType = rawType === 'Amount' || rawType === 'amount' || rawType === '₹' ? 'Amount' : 'Percentage';
-
-  let discVal = 0;
-  if (item.discountPct !== undefined && item.discountPct !== null && Number(item.discountPct) > 0) {
-    discVal = Number(item.discountPct);
-  } else if (item.discVal !== undefined && item.discVal !== null && Number(item.discVal) > 0) {
-    discVal = Number(item.discVal);
-  } else if (item.discountVal !== undefined && item.discountVal !== null && Number(item.discountVal) > 0) {
-    discVal = Number(item.discountVal);
-  } else if (item.discount !== undefined && item.discount !== null && Number(item.discount) > 0) {
-    discVal = Number(item.discount);
-  }
-
-  let unitDiscount = 0;
-  let totalDiscount = 0;
-  let discountPct = 0;
-
-  if (discType === 'Percentage' && discVal > 0) {
-    discountPct = discVal;
-    unitDiscount = normalizeMoney((rate * discVal) / 100);
-    totalDiscount = normalizeMoney(grossTotal * (discVal / 100));
-  } else if (discType === 'Amount' && discVal > 0) {
-    unitDiscount = discVal;
-    totalDiscount = normalizeMoney(Math.min(grossTotal, discVal <= rate ? quantity * discVal : discVal));
-    discountPct = grossTotal > 0 ? normalizeMoney((totalDiscount / grossTotal) * 100) : 0;
-  } else if (item.discountAmount !== undefined && Number(item.discountAmount) > 0) {
-    totalDiscount = normalizeMoney(Math.min(grossTotal, Number(item.discountAmount)));
-    unitDiscount = quantity > 0 ? normalizeMoney(totalDiscount / quantity) : totalDiscount;
-    discountPct = grossTotal > 0 ? normalizeMoney((totalDiscount / grossTotal) * 100) : 0;
-  }
-
-  const taxableAmount = Math.max(0, normalizeMoney(grossTotal - totalDiscount));
-
-  return {
-    grossTotal,
-    discVal,
-    discType,
-    discountPct,
-    unitDiscount,
-    discountAmount: totalDiscount,
-    taxableAmount,
-  };
-};
-
-/**
- * Calculates authoritative invoice financial totals on the backend.
- */
-export const calculateAuthoritativeInvoiceTotals = ({
-  items = [],
-  billDiscountValue = 0,
-  billDiscountType = 'amount',
-  isGstEnabled = true,
-}) => {
-  let grossSubtotal = 0;
-  let productDiscountTotal = 0;
-
-  const itemCalculations = items.map((item) => {
-    const qty = Math.max(0, Number(item.quantity !== undefined ? item.quantity : (item.qty !== undefined ? item.qty : 1)));
-    const price = Math.max(0, Number(item.unitPrice !== undefined ? item.unitPrice : (item.price !== undefined ? item.price : 0)));
-    const itemDisc = calculateItemDiscountAuthoritative(item, qty, price);
-
-    grossSubtotal += itemDisc.grossTotal;
-    productDiscountTotal += itemDisc.discountAmount;
-
-    let gstRate = 0;
-    if (isGstEnabled) {
-      if (item.gstRate !== undefined && item.gstRate !== null && item.gstRate !== '') {
-        gstRate = Number(item.gstRate);
-      } else if (item.gstPercent !== undefined && item.gstPercent !== null && item.gstPercent !== '') {
-        gstRate = Number(item.gstPercent);
-      }
-      if (isNaN(gstRate) || gstRate < 0) gstRate = 0;
-    }
-
-    return {
-      ...item,
-      quantity: qty,
-      qty,
-      unitPrice: price,
-      price,
-      grossTotal: itemDisc.grossTotal,
-      discVal: itemDisc.discVal,
-      discType: itemDisc.discType,
-      discountPct: itemDisc.discountPct,
-      discountAmount: itemDisc.discountAmount,
-      taxableBeforeBillDisc: itemDisc.taxableAmount,
-      gstRate,
-    };
-  });
-
-  grossSubtotal = normalizeMoney(grossSubtotal);
-  productDiscountTotal = normalizeMoney(productDiscountTotal);
-  const subtotalAfterProductDiscount = Math.max(0, normalizeMoney(grossSubtotal - productDiscountTotal));
-
-  let billDiscountAmount = 0;
-  const numBillDisc = Number(billDiscountValue || 0);
-  if (numBillDisc > 0) {
-    const normType = billDiscountType === 'percentage' || billDiscountType === '%' ? 'percentage' : 'amount';
-    const computed = normType === 'percentage'
-      ? (subtotalAfterProductDiscount * numBillDisc) / 100
-      : numBillDisc;
-    billDiscountAmount = Math.min(subtotalAfterProductDiscount, Math.max(0, normalizeMoney(computed)));
-  }
-
-  const totalDiscount = normalizeMoney(productDiscountTotal + billDiscountAmount);
-  const taxableSubtotal = Math.max(0, normalizeMoney(grossSubtotal - totalDiscount));
-
-  let allocatedBillDiscSum = 0;
-  let gstTotal = 0;
-
-  const finalItems = itemCalculations.map((item, idx) => {
-    let itemBillDisc = 0;
-    if (billDiscountAmount > 0 && subtotalAfterProductDiscount > 0) {
-      if (idx === itemCalculations.length - 1) {
-        itemBillDisc = Math.max(0, normalizeMoney(billDiscountAmount - allocatedBillDiscSum));
-      } else {
-        itemBillDisc = normalizeMoney((item.taxableBeforeBillDisc / subtotalAfterProductDiscount) * billDiscountAmount);
-        allocatedBillDiscSum += itemBillDisc;
-      }
-    }
-
-    const itemFinalTaxable = Math.max(0, normalizeMoney(item.taxableBeforeBillDisc - itemBillDisc));
-    const itemGstRate = item.gstRate || 0;
-    const itemGstAmount = isGstEnabled && itemGstRate > 0
-      ? normalizeMoney((itemFinalTaxable * itemGstRate) / 100)
-      : 0;
-
-    const lineTotal = normalizeMoney(itemFinalTaxable + itemGstAmount);
-    gstTotal += itemGstAmount;
-
-    return {
-      ...item,
-      billDiscountAmount: itemBillDisc,
-      taxableAmount: itemFinalTaxable,
-      gstAmount: itemGstAmount,
-      lineTotal,
-      totalAmount: lineTotal,
-    };
-  });
-
-  gstTotal = normalizeMoney(gstTotal);
-  const grandTotal = Math.max(0, normalizeMoney(taxableSubtotal + gstTotal));
-
-  return {
-    subtotal: grossSubtotal,
-    productDiscountAmount: productDiscountTotal,
-    billDiscountAmount,
-    discountAmount: totalDiscount,
-    taxableAmount: taxableSubtotal,
-    taxAmount: gstTotal,
-    grandTotal,
-    totalAmount: grandTotal,
-    items: finalItems,
-  };
-};

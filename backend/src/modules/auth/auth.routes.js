@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import {
-  signup,
   verifySignupOtp,
   login,
   forgotPassword,
@@ -12,19 +11,18 @@ import {
   completeGoogleProfile,
   getProfile,
   updateProfile,
-  emailPasswordSignup,
   initiateSignupOtp,
   resendSignupOtp,
   verifyEmail,
   resendVerificationEmail,
   completeOnboarding,
   checkEmailAvailability,
+  getCsrfToken,
+  changePassword,
 } from './auth.controller.js';
 import { protect } from '../../middlewares/auth.middleware.js';
 import {
-  signupRules,
-  verifyOtpRules,
-  loginRules,
+  verifyForgotOtpRules,
   forgotPasswordRules,
   resetPasswordRules,
   initiateSignupRules,
@@ -56,9 +54,10 @@ router.post('/complete-onboarding', protect, completeOnboardingRules, completeOn
 router.post('/verify-email', verifyEmail);
 router.post('/resend-verification', resendVerificationEmail);
 router.post('/verify-signup-otp', verifySignupOtp);
+router.get('/csrf-token', getCsrfToken);
 router.post('/login', login);
 router.post('/forgot-password', forgotPasswordRules, forgotPassword);
-router.post('/verify-forgot-otp', verifyOtpRules, verifyForgotOtp);
+router.post('/verify-forgot-otp', verifyForgotOtpRules, verifyForgotOtp);
 router.post('/reset-password', resetPasswordRules, resetPassword);
 router.post('/logout', logout);
 router.post('/refresh-token', refreshToken);
@@ -69,5 +68,6 @@ router.post('/google/complete-profile', completeGoogleProfile);
 // User Profile Endpoints (Protected)
 router.get('/me', protect, getProfile);
 router.put('/me', protect, updateProfile);
+router.post('/change-password', protect, changePassword);
 
 export default router;

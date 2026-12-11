@@ -1,6 +1,26 @@
-import { getItemUnitPrice, formatItemDiscount } from './pricing.js';
-import { buildFullShopAddress } from './pdfGenerator.js';
+import { escapeHtml } from './escapeHtml.js';
+import { getItemUnitPrice, formatItemDiscount, formatCurrency } from './pricing.js';
 import { authService } from '../services/authService.js';
+import { formatInvoiceCustomerAddress } from './statementCalculator.js';
+
+export function buildFullShopAddress(shopSettings = {}) {
+  const parts = [];
+  const rawAddr = shopSettings.address || shopSettings.shopAddress || shopSettings.addressLine || '';
+  const village = shopSettings.village || shopSettings.area || '';
+  const mandal = shopSettings.mandal || '';
+  const district = shopSettings.district || '';
+  const state = shopSettings.state || '';
+  const pincode = shopSettings.pincode || shopSettings.pinCode || '';
+
+  if (rawAddr) parts.push(rawAddr.trim());
+  if (village && (!rawAddr || !rawAddr.toLowerCase().includes(village.toLowerCase()))) parts.push(village.trim());
+  if (mandal && (!rawAddr || !rawAddr.toLowerCase().includes(mandal.toLowerCase()))) parts.push(mandal.trim());
+  if (district && (!rawAddr || !rawAddr.toLowerCase().includes(district.toLowerCase()))) parts.push(district.trim());
+  if (state && (!rawAddr || !rawAddr.toLowerCase().includes(state.toLowerCase()))) parts.push(state.trim());
+  if (pincode && (!rawAddr || !rawAddr.includes(String(pincode)))) parts.push(String(pincode).trim());
+
+  return parts.filter(Boolean).join(', ') || '-';
+}
 
 /**
  * Builds a clean, professional, print-ready HTML string for an A4 Tax Invoice.
@@ -40,19 +60,32 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
     (sum, it) => sum + Number(it.quantity || it.qty || 1) * getItemUnitPrice(it),
     0
   );
-  const subtotal = Number(invoice.subtotal || rawSubtotal || invoice.subTotal || invoice.totalAmount || 0);
+  const subtotal = Number(invoice.subtotal !== undefined && invoice.subtotal !== null ? invoice.subtotal : (rawSubtotal || invoice.subTotal || invoice.totalAmount || 0));
   const productDiscount = Number(invoice.productDiscountAmount || 0);
   const billDiscount = Number(invoice.billDiscountAmount || 0);
-  const discountAmount = Number(invoice.discountAmount || (productDiscount + billDiscount) || invoice.discount || 0);
+  const discountAmount = Number(
+    invoice.discountAmount !== undefined && invoice.discountAmount !== null
+      ? invoice.discountAmount
+      : ((productDiscount + billDiscount) || invoice.discount || 0)
+  );
   const taxableAmount = Number(
-    invoice.taxableAmount !== undefined
+    invoice.taxableAmount !== undefined && invoice.taxableAmount !== null
       ? invoice.taxableAmount
       : Math.max(0, subtotal - discountAmount)
   );
   const taxAmount = Number(invoice.taxAmount || 0);
-  const grandTotal = Number(invoice.grandTotal || invoice.totalAmount || invoice.total || (taxableAmount + taxAmount));
-  const currentPaid = Number(invoice.paidAmount !== undefined ? invoice.paidAmount : (invoice.paid || 0));
-  const currentDue = Number(invoice.dueAmount !== undefined ? invoice.dueAmount : (invoice.due !== undefined ? invoice.due : Math.max(0, grandTotal - currentPaid)));
+  const grandTotal = Number(
+    invoice.grandTotal !== undefined && invoice.grandTotal !== null
+      ? invoice.grandTotal
+      : (invoice.totalAmount || invoice.total || (taxableAmount + taxAmount))
+  );
+  const currentPaid = Number(invoice.paidAmount !== undefined && invoice.paidAmount !== null ? invoice.paidAmount : (invoice.paid || 0));
+  const advanceUsed = Number(invoice.advanceUsed ?? invoice.advanceAdjusted ?? 0);
+  const currentDue = Number(
+    invoice.dueAmount !== undefined && invoice.dueAmount !== null
+      ? invoice.dueAmount
+      : (invoice.due !== undefined && invoice.due !== null ? invoice.due : Math.max(0, grandTotal - advanceUsed - currentPaid))
+  );
 
   const currentStatus = (
     invoice.status ||
@@ -61,12 +94,10 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
 
   const customerName = invoice.customerName || invoice.customer?.name || 'Walk-in Customer';
   const customerPhone = invoice.customerMobile || invoice.customer?.mobile || invoice.customer?.phone || 'N/A';
-  const customerAddr = invoice.customerAddress || invoice.customer?.village || invoice.customer?.address || 'N/A';
+  const customerAddr = formatInvoiceCustomerAddress(invoice, 'N/A');
   const customerGstin = invoice.customer?.gstin || '';
   const invoiceNo = invoice.invoiceNumber || invoice.refNo || 'INV-001';
   const paymentMode = invoice.paymentMode || invoice.paymentMethod || 'Cash';
-
-  const formatCurrency = (val) => `Rs. ${Math.round(Number(val || 0)).toLocaleString('en-IN')}`;
 
   const itemRowsHtml = items.map((item, idx) => {
     const pName = item.productName || item.product?.name || item.name || 'Agri Item';
@@ -79,25 +110,32 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
       'bot';
     const rate = getItemUnitPrice(item);
     const itemGross = qty * rate;
-    const disc = Number(item.discountAmount || item.discount || 0);
-    const effectiveDisc =
-      disc > 0
-        ? disc
-        : discountAmount > 0 && rawSubtotal > 0
-        ? Math.round((itemGross / rawSubtotal) * discountAmount * 100) / 100
-        : 0;
-    const rowTotal = Math.max(0, itemGross - effectiveDisc);
-    const discountDisplay = formatItemDiscount(item, effectiveDisc);
+
+    // Prefer backend-persisted discountAmount
+    const disc = Number(item.discountAmount !== undefined && item.discountAmount !== null ? item.discountAmount : (item.discount || 0));
+    const discountDisplay = formatItemDiscount(item, disc);
+
+    // Prefer backend-persisted lineTotal or totalAmount
+    let rowTotal;
+    if (item.lineTotal !== undefined && item.lineTotal !== null) {
+      rowTotal = Number(item.lineTotal);
+    } else if (item.totalAmount !== undefined && item.totalAmount !== null) {
+      rowTotal = Number(item.totalAmount);
+    } else if (item.taxableAmount !== undefined && item.taxableAmount !== null) {
+      rowTotal = Number(item.taxableAmount) + Number(item.gstAmount || item.taxAmount || 0);
+    } else {
+      rowTotal = Math.max(0, itemGross - disc);
+    }
 
     const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
 
     return `
       <tr style="background-color: ${rowBg}; border-bottom: 1px solid #f1f5f9;">
         <td style="padding: 8px 10px; text-align: center; color: #475569;">${idx + 1}</td>
-        <td style="padding: 8px 12px; text-align: center; font-weight: 700; color: #0f172a;">${pName}</td>
-        <td style="padding: 8px 10px; text-align: center; color: #1e293b; white-space: nowrap;">${qty} ${unit}</td>
+        <td style="padding: 8px 12px; text-align: center; font-weight: 700; color: #0f172a;">${escapeHtml(pName)}</td>
+        <td style="padding: 8px 10px; text-align: center; color: #1e293b; white-space: nowrap;">${escapeHtml(qty)} ${escapeHtml(unit)}</td>
         <td style="padding: 8px 10px; text-align: center; font-weight: 700; color: #0f172a; white-space: nowrap;">${formatCurrency(rate)}</td>
-        <td style="padding: 8px 10px; text-align: center; color: #475569; white-space: nowrap;">${discountDisplay}</td>
+        <td style="padding: 8px 10px; text-align: center; color: #475569; white-space: nowrap;">${escapeHtml(discountDisplay)}</td>
         <td style="padding: 8px 14px; text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap;">${formatCurrency(rowTotal)}</td>
       </tr>
     `;
@@ -107,7 +145,7 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Tax Invoice - ${invoiceNo}</title>
+  <title>Tax Invoice - ${escapeHtml(invoiceNo)}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -307,13 +345,13 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
     <!-- 1. Header: Shop Details (Left) & VEDIXA (Right) -->
     <div class="header-row">
       <div class="shop-details">
-        <h1 class="shop-name">${shopDisplayName}</h1>
-        ${fullShopAddress ? `<p class="shop-addr">${fullShopAddress}</p>` : ''}
+        <h1 class="shop-name">${escapeHtml(shopDisplayName)}</h1>
+        ${fullShopAddress ? `<p class="shop-addr">${escapeHtml(fullShopAddress)}</p>` : ''}
         <div class="shop-meta">
-          ${shopPhone ? `Phone: ${shopPhone}` : ''}
+          ${shopPhone ? `Phone: ${escapeHtml(shopPhone)}` : ''}
           ${shopPhone && shopEmail ? ' | ' : ''}
-          ${shopEmail ? `Email: ${shopEmail}` : ''}
-          ${shopGST ? ` | GSTIN: ${shopGST}` : ''}
+          ${shopEmail ? `Email: ${escapeHtml(shopEmail)}` : ''}
+          ${shopGST ? ` | GSTIN: ${escapeHtml(shopGST)}` : ''}
         </div>
       </div>
       <div class="brand-title">VEDIXA</div>
@@ -333,24 +371,24 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
       <div>
         <div class="info-item">
           <span class="info-label">Customer Name :</span>
-          <span class="info-val bold">${customerName}</span>
+          <span class="info-val bold">${escapeHtml(customerName)}</span>
         </div>
         <div class="info-item">
           <span class="info-label">Customer Phone :</span>
-          <span class="info-val">${customerPhone}</span>
+          <span class="info-val">${escapeHtml(customerPhone)}</span>
         </div>
         <div class="info-item">
           <span class="info-label">Customer Address:</span>
-          <span class="info-val">${customerAddr}</span>
+          <span class="info-val">${escapeHtml(customerAddr)}</span>
         </div>
         <div class="info-item">
           <span class="info-label">Invoice Date :</span>
-          <span class="info-val">${invoiceDateStr}</span>
+          <span class="info-val">${escapeHtml(invoiceDateStr)}</span>
         </div>
         ${customerGstin ? `
           <div class="info-item">
             <span class="info-label">Customer GSTIN :</span>
-            <span class="info-val">${customerGstin}</span>
+            <span class="info-val">${escapeHtml(customerGstin)}</span>
           </div>
         ` : ''}
       </div>
@@ -359,16 +397,16 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
       <div>
         <div class="info-item">
           <span class="info-label-right">Invoice No :</span>
-          <span class="info-val green-bold">${invoiceNo}</span>
+          <span class="info-val green-bold">${escapeHtml(invoiceNo)}</span>
         </div>
         <div class="info-item">
           <span class="info-label-right">Payment Mode:</span>
-          <span class="info-val">${paymentMode}</span>
+          <span class="info-val">${escapeHtml(paymentMode)}</span>
         </div>
         <div class="info-item">
           <span class="info-label-right">Status :</span>
           <span class="info-val bold" style="color: ${currentStatus === 'PAID' ? '#047857' : currentStatus === 'DUE' ? '#dc2626' : '#d97706'};">
-            ${currentStatus}
+            ${escapeHtml(currentStatus)}
           </span>
         </div>
       </div>
@@ -417,7 +455,7 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
 
         ${billDiscount > 0 ? `
           <div class="summary-row" style="color: #dc2626;">
-            <span>Bill Discount:</span>
+            <span>${invoice?.billDiscountSource === 'shop' ? 'Shop Discount:' : 'Bill Discount:'}</span>
             <span style="font-weight: 700;">- ${formatCurrency(billDiscount)}</span>
           </div>
         ` : ''}
@@ -429,9 +467,21 @@ export function buildInvoiceHtml(invoice, shopSettings = {}) {
 
         ${taxAmount > 0 ? `
           <div class="summary-row">
-            <span>GST / Tax${invoice?.gstCalculation?.gstRateLabel ? ` (${invoice.gstCalculation.gstRateLabel})` : invoice?.gstRate ? ` (${invoice.gstRate}%)` : ''}:</span>
+            <span>GST / Tax${invoice?.gstCalculation?.gstRateLabel ? ` (${escapeHtml(invoice.gstCalculation.gstRateLabel)})` : invoice?.gstRate ? ` (${escapeHtml(invoice.gstRate)}%)` : ''}:</span>
             <span style="font-weight: 700; color: #0f172a;">+ ${formatCurrency(taxAmount)}</span>
           </div>
+        ` : ''}
+
+${Number(invoice?.cgstAmount) > 0 || Number(invoice?.sgstAmount) > 0 ? `
+          <div class="summary-row" style="font-size: 0.92em;"><span>&nbsp;&nbsp;CGST:</span><span>${formatCurrency(invoice.cgstAmount)}</span></div>
+          <div class="summary-row" style="font-size: 0.92em;"><span>&nbsp;&nbsp;SGST:</span><span>${formatCurrency(invoice.sgstAmount)}</span></div>
+        ` : ''}
+        ${Number(invoice?.igstAmount) > 0 ? `
+          <div class="summary-row" style="font-size: 0.92em;"><span>&nbsp;&nbsp;IGST:</span><span>${formatCurrency(invoice.igstAmount)}</span></div>
+        ` : ''}
+        ${invoice?.pricesIncludeGst ? '<div class="summary-row"><span>Rates include GST</span><span></span></div>' : ''}
+        ${Number(invoice?.roundOff) ? `
+          <div class="summary-row"><span>Round Off:</span><span>${Number(invoice.roundOff) > 0 ? '+' : '-'} ${formatCurrency(Math.abs(Number(invoice.roundOff)))}</span></div>
         ` : ''}
 
         <div class="summary-row grand-total">

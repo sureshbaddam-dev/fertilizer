@@ -5,37 +5,114 @@ import { PurchaseItem } from '../../purchases/models/purchaseItem.model.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { logger } from '../../../config/logger.config.js';
-import { normalizeMoney } from '../../../utils/pricingUtils.js';
 import { parseTransactionTimestamp, getEffectiveTransactionTimestamp } from '../../../utils/dateUtils.js';
+import { createSafeSearchRegex } from '../../../utils/regex.utils.js';
+import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
+import { roundPaise, toPaise, formatAmount } from '../../../utils/money.js';
+
+// Supplier amounts are kept exact to the paisa
+const normalizeMoney = roundPaise;
+
+/**
+ * Recalculates paid and due amounts of a purchase: what was paid with the bill itself, plus every
+ * later payment linked to it. Runs inside the caller's transaction when a session is given.
+ */
+export async function recalculatePurchasePaymentTotals(purchaseId, userId, session = null) {
+  if (!purchaseId) return;
+  const opt = session ? { session } : {};
+  const { Purchase } = await import('../../purchases/models/purchase.model.js');
+  const purchase = await Purchase.findOne({ _id: purchaseId, userId }, null, opt).exec();
+  if (!purchase) return;
+
+  const entries = await SupplierLedger.find(
+    { userId, purchaseId: purchase._id, transactionType: { $in: ['PURCHASE', 'PAYMENT'] }, isDeleted: { $ne: true } },
+    null,
+    opt
+  ).lean().exec();
+  const billEntry = entries.find((e) => e.transactionType === 'PURCHASE');
+  const total = Number(purchase.totalInvoiceAmount || 0);
+  const advanceUsed = Number(purchase.advanceUsed || 0);
+  // Purchases saved before initialPaidTowardPurchase existed: the bill's ledger entry recorded its due
+  const paidWithBill = purchase.initialPaidTowardPurchase ?? (billEntry ? Math.max(0, total - advanceUsed - Number(billEntry.dueAmount || 0)) : 0);
+  const laterPayments = entries.filter((e) => e.transactionType === 'PAYMENT').reduce((sum, p) => sum + Number(p.paidAmount || 0), 0);
+  // paidAmount is the money actually handed over (with the bill and later); part of the money paid with
+  // the bill may have cleared older dues, so only paidWithBill counts toward this bill's due.
+  const cashWithBill = billEntry ? Number(billEntry.paidAmount || 0) : paidWithBill;
+
+  purchase.paidAmount = roundPaise(Math.max(cashWithBill, paidWithBill) + laterPayments);
+  purchase.dueAmount = Math.max(0, roundPaise(total - advanceUsed - paidWithBill - laterPayments - Number(purchase.returnAmount || 0)));
+  await purchase.save(opt);
+}
+
+/**
+ * A payment linked to one purchase bill may not be more than what is still due on that bill.
+ * The bill's figures are recalculated first, inside the same transaction, so they are current.
+ * (A payment not linked to a bill may still be more than what is owed: it becomes an advance.)
+ */
+async function assertPaymentFitsPurchase(purchaseId, userId, amount, session = null) {
+  const opt = session ? { session } : {};
+  await recalculatePurchasePaymentTotals(purchaseId, userId, session);
+  const { Purchase } = await import('../../purchases/models/purchase.model.js');
+  const purchase = await Purchase.findOne({ _id: purchaseId, userId }, 'dueAmount purchaseNumber supplierInvoiceNumber', opt).lean().exec();
+  const due = Number(purchase?.dueAmount || 0);
+  if (toPaise(amount) > toPaise(due)) {
+    const billNo = purchase?.supplierInvoiceNumber || purchase?.purchaseNumber || '';
+    throw new AppError(
+      `This payment of ₹${formatAmount(amount)} is more than the ₹${formatAmount(due)} still due on bill ${billNo}. `
+        + 'Record any extra amount as a payment that is not linked to a bill; it is kept as an advance.',
+      HTTP_STATUS.BAD_REQUEST
+    );
+  }
+}
 
 export const supplierService = {
   async getAllSuppliers(query = {}, userId) {
     if (!userId) throw new Error('userId is required');
     const filter = { userId };
     if (query.search) {
-      filter.$or = [
-        { name: { $regex: query.search, $options: 'i' } },
-        { companyName: { $regex: query.search, $options: 'i' } },
-        { mobile: { $regex: query.search, $options: 'i' } },
-      ];
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.$or = [
+          { name: searchRegex },
+          { companyName: searchRegex },
+          { mobile: searchRegex },
+        ];
+      }
     }
     if (query.status === 'active') filter.isActive = true;
     if (query.status === 'inactive') filter.isActive = false;
 
     const sort = { name: 1 };
-    const [suppliersDocs, allLedgerDocs] = await Promise.all([
-      Supplier.find(filter).sort(sort).lean().exec(),
-      SupplierLedger.find({ userId, isDeleted: { $ne: true } }).sort({ date: -1 }).lean().exec(),
-    ]);
+    const suppliersDocs = await Supplier.find(filter).sort(sort).lean().exec();
 
-    const ledgerMap = new Map();
-    for (const item of allLedgerDocs) {
-      const sKey = item.supplierId?.toString();
-      if (sKey) {
-        if (!ledgerMap.has(sKey)) ledgerMap.set(sKey, []);
-        ledgerMap.get(sKey).push(item);
-      }
-    }
+    // Per-supplier totals are added up by the database; the ledger rows themselves are not loaded.
+    // Same rules as before: money paid with a bill counts as a payment, except automatic PAY-PUR- rows.
+    const num = (field) => ({ $ifNull: [field, 0] });
+    const isType = (t) => ({ $eq: ['$transactionType', t] });
+    const countsAsPayment = {
+      $and: [
+        { $gt: [num('$paidAmount'), 0] },
+        { $not: [{ $and: [isType('PAYMENT'), { $eq: [{ $substrCP: [{ $ifNull: ['$referenceNumber', ''] }, 0, 8] }, 'PAY-PUR-'] }] }] },
+      ],
+    };
+    const ledgerTotals = suppliersDocs.length === 0 ? [] : await SupplierLedger.aggregate([
+      { $match: {
+        userId: new mongoose.Types.ObjectId(String(userId)),
+        supplierId: { $in: suppliersDocs.map((sup) => sup._id) },
+        isDeleted: { $ne: true },
+      } },
+      { $group: {
+        _id: '$supplierId',
+        gross: { $sum: { $cond: [isType('PURCHASE'), num('$purchaseAmount'), 0] } },
+        returns: { $sum: { $cond: [isType('RETURN'), num('$returnAmount'), 0] } },
+        refunds: { $sum: { $cond: [isType('REFUND'), num('$refundAmount'), 0] } },
+        payments: { $sum: { $cond: [countsAsPayment, num('$paidAmount'), 0] } },
+        lastPurchaseDate: { $max: { $cond: [isType('PURCHASE'), '$date', null] } },
+        // Latest payment: documents compare by date first
+        lastPayment: { $max: { $cond: [countsAsPayment, { date: '$date', amount: '$paidAmount' }, null] } },
+      } },
+    ]);
+    const totalsBySupplier = new Map(ledgerTotals.map((t) => [String(t._id), t]));
 
     let overallOutstanding = 0;
     let overallGrossPurchases = 0;
@@ -44,42 +121,14 @@ export const supplierService = {
     let overallRefunds = 0;
 
     const enrichedSuppliers = suppliersDocs.map((supObj) => {
-      const sId = supObj._id.toString();
-      const ledger = ledgerMap.get(sId) || [];
-
-      let supGrossPurchases = 0;
-      let supReturns = 0;
-      let supTotalPayments = 0;
-      let supTotalRefunds = 0;
-      let lastPurchaseDate = null;
-      let lastPaymentDate = null;
-      let lastPaymentAmount = 0;
-
-      ledger.forEach((item) => {
-        const pAmt = Number(item.purchaseAmount) || 0;
-        const pdAmt = Number(item.paidAmount) || 0;
-        const retAmt = Number(item.returnAmount) || 0;
-        const refAmt = Number(item.refundAmount) || 0;
-
-        if (item.transactionType === 'PURCHASE') {
-          supGrossPurchases += pAmt;
-          if (!lastPurchaseDate) lastPurchaseDate = item.date;
-        } else if (item.transactionType === 'RETURN') {
-          supReturns += retAmt;
-        } else if (item.transactionType === 'REFUND') {
-          supTotalRefunds += refAmt;
-        }
-
-        if (pdAmt > 0) {
-          if (!(item.transactionType === 'PAYMENT' && item.referenceNumber?.startsWith('PAY-PUR-'))) {
-            supTotalPayments += pdAmt;
-            if (!lastPaymentDate) {
-              lastPaymentDate = item.date;
-              lastPaymentAmount = pdAmt;
-            }
-          }
-        }
-      });
+      const t = totalsBySupplier.get(supObj._id.toString()) || {};
+      const supGrossPurchases = Number(t.gross) || 0;
+      const supReturns = Number(t.returns) || 0;
+      const supTotalPayments = Number(t.payments) || 0;
+      const supTotalRefunds = Number(t.refunds) || 0;
+      const lastPurchaseDate = t.lastPurchaseDate || null;
+      const lastPaymentDate = t.lastPayment?.date || null;
+      const lastPaymentAmount = Number(t.lastPayment?.amount) || 0;
 
       const due = Number(supObj.outstandingBalance) || 0;
       overallOutstanding += due;
@@ -154,28 +203,43 @@ export const supplierService = {
     }
 
     const nameTrim = (data.name || '').toString().trim();
-    try {
-      return await Supplier.create({
-        ...data,
-        userId,
-        name: nameTrim,
-        mobile: mobileTrim,
-      });
-    } catch (err) {
-      if (err.code === 11000 && (err.keyPattern?.mobile || (err.message && err.message.includes('mobile')))) {
-        console.warn('⚠️ Stale unique mobile index encountered in MongoDB. Cleaning up index and saving supplier...');
-        try {
-          const idxName = err.indexName || 'userId_1_mobile_1';
-          await Supplier.collection.dropIndex(idxName);
-        } catch (e) {
-          // ignore drop error
-        }
-        return await Supplier.create({
-          ...data,
+    // Balances come from the ledger only; they can never be set by the request
+    const { companyName, contactPerson, email, gstin, address } = data;
+    const supplierData = { userId, name: nameTrim, mobile: mobileTrim, companyName: companyName || contactPerson, email, gstin, address };
+    const openingBalance = data.openingBalance === undefined || data.openingBalance === '' ? 0 : roundPaise(Number(data.openingBalance));
+    if (!Number.isFinite(Number(data.openingBalance ?? 0)) || openingBalance < 0) {
+      throw new AppError('Opening balance must be zero or more', HTTP_STATUS.BAD_REQUEST);
+    }
+    const openingIsAdvance = data.openingBalanceType === 'ADVANCE';
+    // The opening balance is a ledger entry, so the balance stays derived from the ledger
+    const createWithOpening = (extra = {}) => withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      const [supplier] = await Supplier.create([{ ...supplierData, ...extra }], opt);
+      if (openingBalance > 0) {
+        await SupplierLedger.create([{
           userId,
-          name: nameTrim,
-          mobile: mobileTrim,
-        });
+          supplierId: supplier._id,
+          transactionType: 'ADJUSTMENT',
+          purchaseAmount: openingIsAdvance ? 0 : openingBalance,
+          paidAmount: openingIsAdvance ? openingBalance : 0,
+          runningBalance: 0,
+          referenceNumber: 'OPENING',
+          notes: openingIsAdvance ? 'Opening advance with supplier' : 'Opening balance due to supplier',
+          date: data.openingBalanceDate ? new Date(data.openingBalanceDate) : new Date(),
+        }], opt);
+        await this.calculateSupplierBalance(supplier._id, userId, session);
+        return await Supplier.findOne({ _id: supplier._id, userId }, null, opt);
+      }
+      return supplier;
+    });
+    try {
+      return await createWithOpening();
+    } catch (err) {
+      // Indexes are never dropped while the app runs. An old unique index on mobile numbers is removed
+      // during maintenance with src/scripts/dropLegacySupplierMobileIndex.js (see DEPLOYMENT notes).
+      if (err.code === 11000 && (err.keyPattern?.mobile || String(err.message || '').includes('mobile'))) {
+        logger.error('[Supplier] Duplicate mobile refused by an old unique index on suppliers; run the maintenance script');
+        throw new AppError(`Another supplier already uses mobile number '${mobileTrim}'.`, HTTP_STATUS.CONFLICT);
       }
       throw err;
     }
@@ -186,11 +250,39 @@ export const supplierService = {
     if (!id || !mongoose.Types.ObjectId.isValid(id)) {
       throw new AppError('Invalid Supplier ID format', HTTP_STATUS.BAD_REQUEST);
     }
-    const cleanData = { ...data };
-    delete cleanData.userId;
-    delete cleanData._id;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new AppError('Invalid update payload', HTTP_STATUS.BAD_REQUEST);
+    }
 
-    const supplier = await Supplier.findOneAndUpdate({ _id: id, userId }, { $set: cleanData }, { new: true }).exec();
+    const ALLOWED_FIELDS = ['name', 'companyName', 'contactPerson', 'mobile', 'email', 'gstin', 'address'];
+    const disallowed = Object.keys(data).filter((k) => !ALLOWED_FIELDS.includes(k));
+    if (disallowed.length > 0) {
+      throw new AppError(`Disallowed field(s) in supplier update: ${disallowed.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const payload = {};
+    if (data.name !== undefined) {
+      const trimmed = String(data.name).trim();
+      if (!trimmed) throw new AppError('Supplier name cannot be empty', HTTP_STATUS.BAD_REQUEST);
+      payload.name = trimmed;
+    }
+    if (data.companyName !== undefined || data.contactPerson !== undefined) {
+      payload.companyName = String(data.companyName || data.contactPerson || '').trim();
+    }
+    if (data.mobile !== undefined) {
+      const trimmedMobile = String(data.mobile).replace(/\s+/g, '').trim();
+      if (!trimmedMobile) throw new AppError('Supplier mobile cannot be empty', HTTP_STATUS.BAD_REQUEST);
+      payload.mobile = trimmedMobile;
+    }
+    if (data.email !== undefined) payload.email = String(data.email).trim().toLowerCase();
+    if (data.gstin !== undefined) payload.gstin = String(data.gstin).trim().toUpperCase();
+    if (data.address !== undefined) payload.address = String(data.address).trim();
+
+    if (Object.keys(payload).length === 0) {
+      throw new AppError('No valid fields provided for update', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const supplier = await Supplier.findOneAndUpdate({ _id: id, userId }, { $set: payload }, { returnDocument: 'after' }).exec();
     if (!supplier) {
       throw new AppError('Supplier not found', HTTP_STATUS.NOT_FOUND);
     }
@@ -249,9 +341,10 @@ export const supplierService = {
     let allLedgerDocs = [];
     try {
       allLedgerDocs = await SupplierLedger.find(filter)
-        .populate('purchaseId')
+        .populate({ path: 'purchaseId', match: { userId } })
         .populate({
           path: 'returnId',
+          match: { userId },
           populate: { path: 'productId', select: 'name brandId categoryId' },
         })
         .sort({ date: 1, createdAt: 1, _id: 1 })
@@ -506,63 +599,56 @@ export const supplierService = {
       throw new AppError('Supplier not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    const amount = Number(data.amount) || 0;
-    if (amount <= 0) {
+    const amount = roundPaise(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
       throw new AppError('Payment amount must be greater than zero', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const prevBalance = normalizeMoney(supplier.outstandingBalance || 0);
-    const newBalance = normalizeMoney(prevBalance - amount);
-
-    const targetPurchaseId = data.purchaseId && mongoose.Types.ObjectId.isValid(data.purchaseId) ? data.purchaseId : null;
-
-    const paymentLedgerData = {
-      userId,
-      supplierId,
-      purchaseId: targetPurchaseId,
-      transactionType: 'PAYMENT',
-      purchaseAmount: 0,
-      paidAmount: amount,
-      dueAmount: 0,
-      returnAmount: 0,
-      runningBalance: newBalance,
-      referenceNumber: data.referenceNumber || `PAY-${Date.now().toString().slice(-6)}`,
-      notes: `${data.paymentMode || 'Cash'} Payment${data.notes ? ': ' + data.notes : ''}`,
-      date: parseTransactionTimestamp(data.date || data.paymentDate),
-    };
-
-    const entry = await SupplierLedger.create(paymentLedgerData);
-    await Supplier.findOneAndUpdate({ _id: supplierId, userId }, { outstandingBalance: newBalance });
-
-    if (targetPurchaseId) {
+    let targetPurchaseId = null;
+    if (data.purchaseId) {
       const { Purchase } = await import('../../purchases/models/purchase.model.js');
-      const purchase = await Purchase.findOne({ _id: targetPurchaseId, userId }).exec();
-      if (purchase) {
-        const activePayments = await SupplierLedger.find({
-          userId,
-          purchaseId: purchase._id,
-          transactionType: 'PAYMENT',
-          isDeleted: { $ne: true },
-        }).lean().exec();
-
-        const totalPaid = activePayments.reduce((sum, p) => sum + Number(p.paidAmount || 0), 0);
-        purchase.paidAmount = normalizeMoney(totalPaid);
-        purchase.dueAmount = Math.max(
-          0,
-          normalizeMoney(Number(purchase.totalInvoiceAmount || 0) - Number(purchase.advanceUsed || 0) - totalPaid - Number(purchase.returnAmount || 0))
-        );
-        await purchase.save();
+      const purchase = mongoose.isValidObjectId(data.purchaseId)
+        ? await Purchase.findOne({ _id: data.purchaseId, userId, supplierId, isDeleted: { $ne: true } }, '_id').lean()
+        : null;
+      if (!purchase) {
+        throw new AppError('Purchase invoice not found for this supplier', HTTP_STATUS.NOT_FOUND);
       }
+      targetPurchaseId = purchase._id;
     }
 
-    logger.info(`✅ Recorded Supplier Payment -₹${amount} (Linked Purchase: ${targetPurchaseId || 'None'})`);
-    return entry;
+    // Saving the payment, the purchase's paid amount and the balance happen together or not at all
+    const { entryId, updatedBalance } = await withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      if (targetPurchaseId) await assertPaymentFitsPurchase(targetPurchaseId, userId, amount, session);
+      const [entry] = await SupplierLedger.create([{
+        userId,
+        supplierId,
+        purchaseId: targetPurchaseId,
+        transactionType: 'PAYMENT',
+        purchaseAmount: 0,
+        paidAmount: amount,
+        dueAmount: 0,
+        returnAmount: 0,
+        runningBalance: 0,
+        paymentMode: data.paymentMode || 'Cash',
+        referenceNumber: data.referenceNumber || `PAY-${Date.now().toString().slice(-6)}`,
+        notes: `${data.paymentMode || 'Cash'} Payment${data.notes ? ': ' + data.notes : ''}`,
+        date: parseTransactionTimestamp(data.date || data.paymentDate),
+      }], opt);
+      await recalculatePurchasePaymentTotals(targetPurchaseId, userId, session);
+      return { entryId: entry._id, updatedBalance: await this.calculateSupplierBalance(supplierId, userId, session) };
+    });
+
+    logger.info(`✅ Recorded Supplier Payment -₹${amount} (Linked Purchase: ${targetPurchaseId || 'None'}, New Balance: ₹${updatedBalance})`);
+    return await SupplierLedger.findOne({ _id: entryId, userId }).lean().exec();
   },
 
-  async calculateSupplierBalance(supplierId, userId) {
+  /** The balance is always derived from the ledger. Pass the session when called inside a transaction. */
+  async calculateSupplierBalance(supplierId, userId, session = null) {
     if (!userId) throw new Error('userId is required');
     if (!supplierId || !mongoose.Types.ObjectId.isValid(supplierId)) return 0;
-    const ledger = await SupplierLedger.find({ userId, supplierId, isDeleted: { $ne: true } }).sort({ date: 1, createdAt: 1, _id: 1 }).exec();
+    const opt = session ? { session } : {};
+    const ledger = await SupplierLedger.find({ userId, supplierId, isDeleted: { $ne: true } }, null, opt).sort({ date: 1, createdAt: 1, _id: 1 }).exec();
 
     ledger.sort((a, b) => {
       const timeA = getEffectiveTransactionTimestamp(a).getTime();
@@ -599,7 +685,7 @@ export const supplierService = {
         entry.runningBalance = balance;
         bulkOps.push({
           updateOne: {
-            filter: { _id: entry._id },
+            filter: { _id: entry._id, userId },
             update: { $set: { runningBalance: balance } },
           },
         });
@@ -607,11 +693,11 @@ export const supplierService = {
     }
 
     if (bulkOps.length > 0) {
-      await SupplierLedger.bulkWrite(bulkOps);
+      await SupplierLedger.bulkWrite(bulkOps, opt);
     }
 
     balance = normalizeMoney(balance);
-    await Supplier.findOneAndUpdate({ _id: supplierId, userId }, { outstandingBalance: balance });
+    await Supplier.findOneAndUpdate({ _id: supplierId, userId }, { outstandingBalance: balance }, opt);
     return balance;
   },
 
@@ -629,32 +715,17 @@ export const supplierService = {
       throw new AppError('Active payment record not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    payment.isDeleted = true;
-    payment.deletedAt = new Date();
-    await payment.save();
-
-    if (payment.purchaseId) {
-      const { Purchase } = await import('../../purchases/models/purchase.model.js');
-      const purchase = await Purchase.findOne({ _id: payment.purchaseId, userId }).exec();
-      if (purchase) {
-        const remainingPayments = await SupplierLedger.find({
-          userId,
-          purchaseId: purchase._id,
-          transactionType: 'PAYMENT',
-          isDeleted: { $ne: true },
-        }).lean().exec();
-
-        const totalPaid = remainingPayments.reduce((sum, p) => sum + Number(p.paidAmount || 0), 0);
-        purchase.paidAmount = normalizeMoney(totalPaid);
-        purchase.dueAmount = Math.max(
-          0,
-          normalizeMoney(Number(purchase.totalInvoiceAmount || 0) - Number(purchase.advanceUsed || 0) - totalPaid - Number(purchase.returnAmount || 0))
-        );
-        await purchase.save();
-      }
-    }
-
-    const updatedBalance = await this.calculateSupplierBalance(payment.supplierId, userId);
+    const updatedBalance = await withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      const done = await SupplierLedger.updateOne(
+        { _id: payment._id, userId, isDeleted: { $ne: true } },
+        { $set: { isDeleted: true, deletedAt: new Date() } },
+        opt
+      );
+      if (!done.modifiedCount) throw new AppError('Active payment record not found', HTTP_STATUS.NOT_FOUND);
+      await recalculatePurchasePaymentTotals(payment.purchaseId, userId, session);
+      return await this.calculateSupplierBalance(payment.supplierId, userId, session);
+    });
 
     return {
       message: 'Payment soft-deleted successfully',
@@ -675,32 +746,19 @@ export const supplierService = {
       throw new AppError('Soft-deleted payment record not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    payment.isDeleted = false;
-    payment.deletedAt = null;
-    await payment.save();
-
-    if (payment.purchaseId) {
-      const { Purchase } = await import('../../purchases/models/purchase.model.js');
-      const purchase = await Purchase.findOne({ _id: payment.purchaseId, userId }).exec();
-      if (purchase) {
-        const activePayments = await SupplierLedger.find({
-          userId,
-          purchaseId: purchase._id,
-          transactionType: 'PAYMENT',
-          isDeleted: { $ne: true },
-        }).lean().exec();
-
-        const totalPaid = activePayments.reduce((sum, p) => sum + Number(p.paidAmount || 0), 0);
-        purchase.paidAmount = normalizeMoney(totalPaid);
-        purchase.dueAmount = Math.max(
-          0,
-          normalizeMoney(Number(purchase.totalInvoiceAmount || 0) - Number(purchase.advanceUsed || 0) - totalPaid - Number(purchase.returnAmount || 0))
-        );
-        await purchase.save();
-      }
-    }
-
-    const updatedBalance = await this.calculateSupplierBalance(payment.supplierId, userId);
+    const updatedBalance = await withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      // Bringing back a bill payment must not pay that bill more than is due on it now
+      if (payment.purchaseId) await assertPaymentFitsPurchase(payment.purchaseId, userId, payment.paidAmount, session);
+      const done = await SupplierLedger.updateOne(
+        { _id: payment._id, userId, isDeleted: true },
+        { $set: { isDeleted: false, deletedAt: null } },
+        opt
+      );
+      if (!done.modifiedCount) throw new AppError('Soft-deleted payment record not found', HTTP_STATUS.NOT_FOUND);
+      await recalculatePurchasePaymentTotals(payment.purchaseId, userId, session);
+      return await this.calculateSupplierBalance(payment.supplierId, userId, session);
+    });
 
     return {
       message: 'Payment restored successfully',

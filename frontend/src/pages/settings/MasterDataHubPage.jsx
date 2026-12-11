@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import CategoriesPage from '../masters/CategoriesPage';
 import BrandsPage from '../masters/BrandsPage';
 import UnitsPage from '../masters/UnitsPage';
@@ -12,24 +12,20 @@ import {
   Wallet,
   HelpCircle,
   Plus,
-  Search,
-  Trash2,
-  Edit,
-  CheckCircle2,
 } from 'lucide-react';
 
 export default function MasterDataHubPage() {
   const [activeTab, setActiveTab] = useState('categories'); // 'categories' | 'brands' | 'units' | 'hsn' | 'gst' | 'payment_modes' | 'expense_categories' | 'reason_codes'
 
   // Local state for additional masters (HSN, GST, Payment Modes, Expense Categories, Reason Codes)
-  const [hsnCodes, setHsnCodes] = useState([
+  const [hsnCodes] = useState([
     { id: '1', code: '3102', description: 'Mineral or chemical fertilizers, nitrogenous', gstRate: '5%' },
     { id: '2', code: '3105', description: 'Mineral or chemical fertilizers containing nitrogen, phosphorus and potassium', gstRate: '5%' },
     { id: '3', code: '3808', description: 'Insecticides, fungicides, herbicides & plant growth regulators', gstRate: '18%' },
     { id: '4', code: '1209', description: 'Seeds, fruit and spores, of a kind used for sowing', gstRate: '0%' },
   ]);
 
-  const [gstRates, setGstRates] = useState([
+  const [gstRates] = useState([
     { id: '1', rate: '0%', type: 'Exempt', description: 'Seeds & Organic manure' },
     { id: '2', rate: '5%', type: 'Reduced', description: 'Chemical fertilizers (Urea, DAP, NPK)' },
     { id: '3', rate: '12%', type: 'Standard', description: 'Micro-nutrients & soil conditioners' },
@@ -37,7 +33,7 @@ export default function MasterDataHubPage() {
     { id: '5', rate: '28%', type: 'High', description: 'Heavy machinery & agricultural equipment' },
   ]);
 
-  const [paymentModes, setPaymentModes] = useState([
+  const [paymentModes] = useState([
     { id: '1', name: 'Cash', status: 'Active', isDefault: true },
     { id: '2', name: 'UPI / QR Code', status: 'Active', isDefault: false },
     { id: '3', name: 'Card / POS', status: 'Active', isDefault: false },
@@ -45,7 +41,7 @@ export default function MasterDataHubPage() {
     { id: '5', name: 'Store Credit / Due', status: 'Active', isDefault: false },
   ]);
 
-  const [expenseCategories, setExpenseCategories] = useState([
+  const [expenseCategories] = useState([
     { id: '1', name: 'Transport & Freight', code: 'EXP-001', status: 'Active' },
     { id: '2', name: 'Shop Rent', code: 'EXP-002', status: 'Active' },
     { id: '3', name: 'Staff Salaries & Wages', code: 'EXP-003', status: 'Active' },
@@ -53,7 +49,7 @@ export default function MasterDataHubPage() {
     { id: '5', name: 'Fuel & Maintenance', code: 'EXP-005', status: 'Active' },
   ]);
 
-  const [reasonCodes, setReasonCodes] = useState([
+  const [reasonCodes] = useState([
     { id: '1', name: 'Stock Damage (Rats/Water)', category: 'Inventory Adjustment' },
     { id: '2', name: 'Expired Stock Return', category: 'Supplier Return' },
     { id: '3', name: 'Defective Packaging', category: 'Customer Return' },

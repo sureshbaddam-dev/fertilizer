@@ -1,48 +1,96 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Tag, Save, CheckCircle2, Percent, IndianRupee, AlertCircle } from 'lucide-react';
 import { settingService } from '../../services/settingService';
+import { masterService } from '../../services/masterService';
 import { toast } from '../../contexts/ToastContext';
+import { useAuth } from '../../contexts/AuthContext';
+import { getSafeErrorMessage } from '../../utils/apiError';
+import { formatISTDateInput } from '../../utils/dateUtils';
+import { SHOP_DISCOUNT_APPLICABILITY } from '../../utils/pricing';
 
 export default function ShopDiscountPage() {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const currentUserId = user?.id || user?._id;
 
   const { data: discountApi, isLoading } = useQuery({
-    queryKey: ['shop-discount'],
+    queryKey: ['shop-discount', currentUserId],
     queryFn: () => settingService.getShopDiscount(),
+    enabled: Boolean(currentUserId),
   });
+
+  const { data: categoriesApi } = useQuery({
+    queryKey: ['categories-master', currentUserId],
+    queryFn: () => masterService.getCategories({ isActive: true }),
+    enabled: Boolean(currentUserId),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const categoryOptions = useMemo(
+    () => categoriesApi?.data?.categories || categoriesApi?.categories || [],
+    [categoriesApi]
+  );
 
   const discountData = discountApi?.data?.data || discountApi?.data;
 
-  const [isEnabled, setIsEnabled] = useState(false);
-  const [discountType, setDiscountType] = useState('percentage');
-  const [discountValue, setDiscountValue] = useState(0);
-  const [notes, setNotes] = useState('');
+  const [draftDiscount, setDraftDiscount] = useState(null);
+
+  const isEnabled = draftDiscount?.isEnabled ?? (discountData ? Boolean(discountData.isEnabled) : false);
+  const discountType = draftDiscount?.discountType ?? (discountData?.discountType === 'amount' ? 'amount' : 'percentage');
+  const discountValue = draftDiscount?.discountValue ?? (discountData ? Number(discountData.discountValue || 0) : 0);
+  const startDate = draftDiscount?.startDate ?? formatISTDateInput(discountData?.startDate);
+  const endDate = draftDiscount?.endDate ?? formatISTDateInput(discountData?.endDate);
+  const applicabilityMode = draftDiscount?.applicabilityMode ?? (discountData?.applicabilityMode || SHOP_DISCOUNT_APPLICABILITY.ALL_PRODUCTS);
+  const applicableCategories = useMemo(
+    () =>
+      draftDiscount?.applicableCategories ??
+      (Array.isArray(discountData?.applicableCategories)
+        ? discountData.applicableCategories.map((c) => String(c?._id || c))
+        : []),
+    [draftDiscount, discountData]
+  );
+  const notes = draftDiscount?.notes ?? (discountData?.notes || '');
+
+  const updateDraftField = (field, val) => {
+    setDraftDiscount((prev) => ({
+      isEnabled: prev?.isEnabled ?? isEnabled,
+      discountType: prev?.discountType ?? discountType,
+      discountValue: prev?.discountValue ?? discountValue,
+      startDate: prev?.startDate ?? startDate,
+      endDate: prev?.endDate ?? endDate,
+      applicabilityMode: prev?.applicabilityMode ?? applicabilityMode,
+      applicableCategories: prev?.applicableCategories ?? applicableCategories,
+      notes: prev?.notes ?? notes,
+      [field]: val,
+    }));
+  };
+  const setIsEnabled = (val) => updateDraftField('isEnabled', val);
+  const setDiscountType = (val) => updateDraftField('discountType', val);
+  const setDiscountValue = (val) => updateDraftField('discountValue', val);
+  const setStartDate = (val) => updateDraftField('startDate', val);
+  const setEndDate = (val) => updateDraftField('endDate', val);
+  const setApplicabilityMode = (val) => updateDraftField('applicabilityMode', val);
+  const setApplicableCategories = (val) => updateDraftField('applicableCategories', val);
+  const setNotes = (val) => updateDraftField('notes', val);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
 
-  useEffect(() => {
-    if (discountData) {
-      setIsEnabled(Boolean(discountData.isEnabled));
-      setDiscountType(discountData.discountType === 'amount' ? 'amount' : 'percentage');
-      setDiscountValue(Number(discountData.discountValue || 0));
-      setNotes(discountData.notes || '');
-    }
-  }, [discountData]);
-
   const updateDiscountMutation = useMutation({
     mutationFn: (data) => settingService.updateShopDiscount(data),
     onSuccess: () => {
+      setDraftDiscount(null);
       queryClient.invalidateQueries({ queryKey: ['shop-discount'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
       toast.success('Shop discount settings updated successfully');
       setSaveSuccess(true);
       setSaveErrorMsg('');
       setTimeout(() => setSaveSuccess(false), 5000);
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || err?.message || 'Failed to update shop discount settings';
+      const msg = getSafeErrorMessage(err, 'Failed to update shop discount settings');
       toast.error('Failed to update shop discount settings', { description: msg });
       setSaveErrorMsg(msg);
       setSaveSuccess(false);
@@ -53,10 +101,32 @@ export default function ShopDiscountPage() {
     e.preventDefault();
     setSaveSuccess(false);
     setSaveErrorMsg('');
+    const numValue = Number(discountValue);
+    if (!Number.isFinite(numValue) || numValue < 0) {
+      setSaveErrorMsg('Discount value must be a valid non-negative number');
+      return;
+    }
+    if (discountType === 'percentage' && numValue > 100) {
+      setSaveErrorMsg('Percentage discount cannot exceed 100%');
+      return;
+    }
+    if (startDate && endDate && startDate > endDate) {
+      setSaveErrorMsg('Start date cannot be later than end date');
+      return;
+    }
+    if (applicabilityMode === SHOP_DISCOUNT_APPLICABILITY.SELECTED_CATEGORIES && applicableCategories.length === 0) {
+      setSaveErrorMsg('Please select at least one category for category-based shop discount');
+      return;
+    }
     updateDiscountMutation.mutate({
       isEnabled,
       discountType,
-      discountValue: Number(discountValue || 0),
+      discountValue: numValue,
+      startDate: startDate || null,
+      endDate: endDate || null,
+      applicabilityMode,
+      applicableCategories:
+        applicabilityMode === SHOP_DISCOUNT_APPLICABILITY.SELECTED_CATEGORIES ? applicableCategories : [],
       notes: notes.trim(),
     });
   };
@@ -190,13 +260,84 @@ export default function ShopDiscountPage() {
           </div>
           <p className="text-[11px] text-slate-500 font-medium">
             {discountType === 'percentage'
-              ? 'Example: Entering 5 will calculate a 5% discount on the subtotal (₹1000 subtotal → ₹50 discount).'
-              : 'Example: Entering 50 will subtract a flat ₹50 discount from the subtotal.'}
+              ? 'Example: Entering 15 applies a 15% shop discount on the eligible net amount after product discounts.'
+              : 'Example: Entering 50 subtracts a flat ₹50 shop discount from the eligible net amount (capped to prevent negative totals).'}
           </p>
         </div>
 
-        {/* Notes / Reason */}
+        {/* Shop Discount Applicability */}
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+          <label className="text-xs font-extrabold text-slate-900 block">Apply Shop Discount On *</label>
+          <select
+            value={applicabilityMode}
+            onChange={(e) => setApplicabilityMode(e.target.value)}
+            className="w-full h-10 px-3.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:border-[#047857]"
+          >
+            <option value={SHOP_DISCOUNT_APPLICABILITY.ALL_PRODUCTS}>All Products (on net after product discount)</option>
+            <option value={SHOP_DISCOUNT_APPLICABILITY.SELECTED_CATEGORIES}>Selected Categories</option>
+            <option value={SHOP_DISCOUNT_APPLICABILITY.EXCLUDE_PRODUCT_DISCOUNT}>Exclude Products Already Having Product Discount</option>
+          </select>
+          {applicabilityMode === SHOP_DISCOUNT_APPLICABILITY.SELECTED_CATEGORIES ? (
+            <div className="max-h-32 overflow-y-auto p-2.5 bg-white border border-slate-200 rounded-xl grid grid-cols-2 gap-2">
+              {categoryOptions.length === 0 ? (
+                <span className="text-[11px] text-slate-500 col-span-2">No active categories available.</span>
+              ) : (
+                categoryOptions.map((cat) => {
+                  const catId = String(cat._id);
+                  const checked = applicableCategories.includes(catId);
+                  return (
+                    <label key={catId} className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const nextCats = e.target.checked
+                            ? [...applicableCategories, catId]
+                            : applicableCategories.filter((id) => id !== catId);
+                          setApplicableCategories(nextCats);
+                        }}
+                        className="rounded border-slate-300 text-[#047857] focus:ring-emerald-500"
+                      />
+                      <span className="truncate">{cat.name}</span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 font-medium">
+              {applicabilityMode === SHOP_DISCOUNT_APPLICABILITY.EXCLUDE_PRODUCT_DISCOUNT
+                ? 'Only items without an active product discount will receive the shop discount.'
+                : 'Applies sequentially to remaining net amounts after any product discounts.'}
+            </p>
+          )}
+        </div>
+
+        {/* Start Date & End Date (Optional) */}
         <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+          <label className="text-xs font-extrabold text-slate-900 block">Start Date (Optional)</label>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="w-full h-10 px-3.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#047857]"
+          />
+          <p className="text-[11px] text-slate-500 font-medium">Optional offer start date (IST).</p>
+        </div>
+
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+          <label className="text-xs font-extrabold text-slate-900 block">End Date (Optional)</label>
+          <input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="w-full h-10 px-3.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#047857]"
+          />
+          <p className="text-[11px] text-slate-500 font-medium">Optional offer end date (IST). Must not precede start date.</p>
+        </div>
+
+        {/* Notes / Reason */}
+        <div className="md:col-span-2 p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
           <label className="text-xs font-extrabold text-slate-900 block">Discount Notes / Promotion Title</label>
           <input
             type="text"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Receipt, Save, CheckCircle2, ShieldCheck, AlertCircle } from 'lucide-react';
 import { settingService } from '../../services/settingService';
@@ -10,30 +10,41 @@ export default function TaxesGstPage() {
 
   const { settings: shopSettings, isLoading } = useSettings();
 
-  const [isGstEnabled, setIsGstEnabled] = useState(true);
-  const [gstType, setGstType] = useState('CGST_SGST');
-  const [defaultGst, setDefaultGst] = useState(18);
-  const [gstNumber, setGstNumber] = useState('');
-  const [taxInclusive, setTaxInclusive] = useState(true);
+  const [draftTax, setDraftTax] = useState(null);
+
+  const isGstEnabled = draftTax?.isGstEnabled ?? (shopSettings ? shopSettings.isGstEnabled !== false : true);
+  const gstType = draftTax?.gstType ?? (shopSettings?.gstType || 'CGST_SGST');
+  const defaultGst = draftTax?.defaultGst ?? (shopSettings?.defaultGst !== undefined ? Number(shopSettings.defaultGst) : 18);
+  const gstNumber = draftTax?.gstNumber ?? (shopSettings?.gstNumber || '');
+  const taxInclusive = draftTax?.taxInclusive ?? (shopSettings ? shopSettings.taxInclusive !== false : true);
+  const pricesIncludeGst = draftTax?.pricesIncludeGst ?? (shopSettings?.pricesIncludeGst === true);
+  const creditNoteDeadline = draftTax?.creditNoteDeadline ?? (shopSettings?.creditNoteDeadline ?? '11-30');
+
+  const updateTaxField = (field, val) => {
+    setDraftTax((prev) => ({
+      isGstEnabled: prev?.isGstEnabled ?? isGstEnabled,
+      gstType: prev?.gstType ?? gstType,
+      defaultGst: prev?.defaultGst ?? defaultGst,
+      gstNumber: prev?.gstNumber ?? gstNumber,
+      taxInclusive: prev?.taxInclusive ?? taxInclusive,
+      pricesIncludeGst: prev?.pricesIncludeGst ?? pricesIncludeGst,
+      creditNoteDeadline: prev?.creditNoteDeadline ?? creditNoteDeadline,
+      [field]: val,
+    }));
+  };
+  const setIsGstEnabled = (val) => updateTaxField('isGstEnabled', val);
+  const setGstType = (val) => updateTaxField('gstType', val);
+  const setDefaultGst = (val) => updateTaxField('defaultGst', val);
+  const setGstNumber = (val) => updateTaxField('gstNumber', val);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
 
-  useEffect(() => {
-    if (shopSettings) {
-      setIsGstEnabled(shopSettings.isGstEnabled !== false);
-      setGstType(shopSettings.gstType || 'CGST_SGST');
-      setDefaultGst(shopSettings.defaultGst !== undefined ? Number(shopSettings.defaultGst) : 18);
-      setGstNumber(shopSettings.gstNumber || '');
-      setTaxInclusive(shopSettings.taxInclusive !== false);
-    }
-  }, [shopSettings]);
-
   const updateSettingsMutation = useMutation({
     mutationFn: (data) => settingService.updateSettings(data),
     onSuccess: () => {
+      setDraftTax(null);
       queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
-      queryClient.invalidateQueries({ queryKey: ['shop-settings-profile'] });
       toast.success('GST & Tax settings saved successfully');
       setSaveSuccess(true);
       setSaveErrorMsg('');
@@ -57,6 +68,8 @@ export default function TaxesGstPage() {
       defaultGst: Number(defaultGst || 0),
       gstNumber: gstNumber.trim().toUpperCase(),
       taxInclusive,
+      pricesIncludeGst,
+      creditNoteDeadline: creditNoteDeadline.trim(),
     });
   };
 
@@ -119,14 +132,12 @@ export default function TaxesGstPage() {
             <button
               type="button"
               onClick={() => setIsGstEnabled(!isGstEnabled)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                isGstEnabled ? 'bg-[#047857]' : 'bg-slate-300'
-              }`}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isGstEnabled ? 'bg-[#047857]' : 'bg-slate-300'
+                }`}
             >
               <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                  isGstEnabled ? 'translate-x-5' : 'translate-x-0'
-                }`}
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${isGstEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
               />
             </button>
           </div>
@@ -145,11 +156,10 @@ export default function TaxesGstPage() {
             <button
               type="button"
               onClick={() => setGstType('CGST_SGST')}
-              className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-xs font-bold cursor-pointer transition-all ${
-                gstType === 'CGST_SGST'
+              className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-xs font-bold cursor-pointer transition-all ${gstType === 'CGST_SGST'
                   ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-              }`}
+                }`}
             >
               <ShieldCheck className="w-4 h-4" />
               <span>CGST + SGST (In-State)</span>
@@ -158,16 +168,53 @@ export default function TaxesGstPage() {
             <button
               type="button"
               onClick={() => setGstType('IGST')}
-              className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-xs font-bold cursor-pointer transition-all ${
-                gstType === 'IGST'
+              className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-xs font-bold cursor-pointer transition-all ${gstType === 'IGST'
                   ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-              }`}
+                }`}
             >
               <ShieldCheck className="w-4 h-4" />
               <span>IGST (Inter-State)</span>
             </button>
           </div>
+        </div>
+
+        {/* Selling prices with or without GST */}
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+          <label className="text-xs font-extrabold text-slate-900 block">Selling prices</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex items-center gap-2 p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 cursor-pointer">
+              <input type="radio" name="pricesIncludeGst" checked={!pricesIncludeGst} onChange={() => updateTaxField('pricesIncludeGst', false)} />
+              <span>GST is added on top of the price</span>
+            </label>
+            <label className="flex items-center gap-2 p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 cursor-pointer">
+              <input type="radio" name="pricesIncludeGst" checked={pricesIncludeGst} onChange={() => updateTaxField('pricesIncludeGst', true)} />
+              <span>Prices already include GST</span>
+            </label>
+          </div>
+          <p className="text-[11px] text-slate-500 font-medium">
+            {pricesIncludeGst
+              ? 'Example: price ₹1180 with 18% GST → taxable ₹1000 + GST ₹180. The customer pays ₹1180.'
+              : 'Example: price ₹1000 with 18% GST → GST ₹180 is added. The customer pays ₹1180.'}
+            {' '}Applies to new bills only; saved bills keep their amounts.
+          </p>
+        </div>
+
+        {/* Credit note deadline: a warning only */}
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+          <label htmlFor="creditNoteDeadline" className="text-xs font-extrabold text-slate-900 block">Credit note deadline warning (MM-DD)</label>
+          <input
+            id="creditNoteDeadline"
+            value={creditNoteDeadline}
+            onChange={(e) => updateTaxField('creditNoteDeadline', e.target.value)}
+            placeholder="11-30"
+            maxLength={5}
+            className="w-28 h-9 px-3 border border-slate-300 rounded-xl text-xs font-mono"
+          />
+          <p className="text-[11px] text-slate-500 font-medium">
+            Returns entered after this day following the sale's financial year show a warning. Returns are never blocked.
+            Confirm the date with your CA. Leave empty to turn the warning off.
+          </p>
         </div>
 
         {/* Default GST Percentage */}

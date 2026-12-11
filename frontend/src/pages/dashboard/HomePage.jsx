@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useOutletContext, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, Tag } from 'lucide-react';
 import Card from '../../components/ui/Card';
@@ -10,15 +10,14 @@ import TodaySummary from '../../components/dashboard/TodaySummary';
 import RecentBills from '../../components/dashboard/RecentBills';
 import LowStockProducts from '../../components/dashboard/LowStockProducts';
 import ShopDiscountModal from '../../components/settings/ShopDiscountModal';
+import { isShopDiscountActive } from '../../utils/pricing';
 import StockAlertsModal from '../../components/dashboard/StockAlertsModal';
 import { dashboardService } from '../../services/dashboardService';
 import { subscriptionService } from '../../services/subscriptionService';
 
 export default function HomePage() {
-  const navigate = useNavigate();
   const outletContext = useOutletContext();
   const onQuickAddProduct = outletContext?.onQuickAddProduct;
-  const isBillingOpen = outletContext?.isBillingOpen;
 
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
@@ -44,8 +43,9 @@ export default function HomePage() {
   const dashboardData = dashboardApi?.data || dashboardApi;
   const stockAlerts = dashboardData?.stockAlerts || { totalAlerts: 0, lowStock: 0, outOfStock: 0, expiryAlerts: 0, expiredProducts: 0 };
   const shopDiscount = dashboardData?.shopDiscount;
+  const shopDiscountActive = isShopDiscountActive(shopDiscount);
 
-  const discountLabel = shopDiscount?.isEnabled
+  const discountLabel = shopDiscountActive
     ? shopDiscount.discountType === 'percentage'
       ? `Flat ${shopDiscount.discountValue}% OFF Active`
       : `Flat ₹${shopDiscount.discountValue} OFF Active`

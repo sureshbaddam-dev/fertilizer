@@ -1,4 +1,3 @@
-import React from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Settings,
@@ -6,14 +5,11 @@ import {
   Tag,
   Receipt,
   Database,
-  Users,
   Bell,
-  HardDrive,
   Lock,
   Sliders,
   ChevronRight,
   ArrowLeft,
-  Archive,
   ShieldCheck,
   User,
 } from 'lucide-react';

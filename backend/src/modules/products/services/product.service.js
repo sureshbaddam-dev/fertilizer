@@ -4,6 +4,7 @@ import { productRepository } from '../repositories/product.repository.js';
 import { ProductBatch } from '../models/productBatch.model.js';
 import { categoryRepository } from '../../masters/repositories/category.repository.js';
 import { AppError } from '../../../utils/appError.js';
+import { keepSameTenant, requireUserId } from '../../../common/tenantScope.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { logger } from '../../../config/logger.config.js';
 import { isConfigured, normalizeMoney, resolveEffectiveDiscount, resolveEffectiveGstRate } from '../../../utils/pricingUtils.js';
@@ -13,28 +14,82 @@ import { StockLedger } from '../../purchases/models/stockLedger.model.js';
 import { Category } from '../../masters/models/category.model.js';
 import { Brand } from '../../masters/models/brand.model.js';
 import { Unit } from '../../masters/models/unit.model.js';
-import { ShopSettings } from '../../settings/models/shopSettings.model.js';
+import { Supplier } from '../../suppliers/models/supplier.model.js';
+import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
+import { roundPaise } from '../../../utils/money.js';
+import { compareBatchesFefo, isBatchExpired } from '../batchSelection.js';
 import { cloudinaryProductImageService } from './cloudinaryProductImage.service.js';
 import { deleteFromCloudinary } from '../../../utils/cloudinary.utils.js';
+import { getShopPrefixLetter } from '../../../utils/shopSettingsCache.utils.js';
+import { createSafeSearchRegex, createSafeExactRegex, escapeRegex } from '../../../utils/regex.utils.js';
+
+/**
+ * Computes FIFO batch-layer physical stock valuation up to calculatedCurrentStock.
+ */
+function calculateBatchLayerStockValuation(activeBatches, fallbackBatches, productObj, calculatedCurrentStock) {
+  let remainingStockToValue = calculatedCurrentStock;
+  let calculatedStockValue = 0;
+
+  const activeBatchesSorted = [...activeBatches].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+
+  for (const b of activeBatchesSorted) {
+    if (remainingStockToValue <= 0) break;
+    const bStock = Math.max(0, Number(b.currentStock ?? b.quantityRemaining ?? 0));
+    if (bStock <= 0) continue;
+    const allocated = Math.min(bStock, remainingStockToValue);
+    const bRate = Number(b.purchaseRate ?? productObj.defaultPurchaseRate ?? 0);
+    calculatedStockValue += allocated * bRate;
+    remainingStockToValue -= allocated;
+  }
+
+  if (remainingStockToValue > 0) {
+    const fallbackRate = Number(
+      productObj.defaultPurchaseRate ||
+      activeBatches[0]?.purchaseRate ||
+      fallbackBatches[0]?.purchaseRate ||
+      productObj.purchaseRate ||
+      productObj.purchasePrice ||
+      0
+    );
+    calculatedStockValue += remainingStockToValue * fallbackRate;
+  }
+
+  return calculatedStockValue;
+}
+
+/**
+ * A batch number as typed (manufacturer / supplier lot): trimmed, inner spaces collapsed, case kept.
+ * Old placeholder values (BATCH-..., AUTO...) mean "no number given" and return ''.
+ */
+export function normalizeBatchNumber(value) {
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
+  const upper = text.toUpperCase();
+  return upper.startsWith('BATCH-') || upper.startsWith('AUTO') ? '' : text;
+}
+
+export const MAX_BATCH_NUMBER_LENGTH = 50;
+
+/**
+ * The active (not deleted) batch of one product with this number, ignoring letter case, or null.
+ * One product may not have two active batches with the same number; different products may share
+ * a manufacturer lot number. Pass the session inside a transaction so earlier writes are seen.
+ */
+export async function findActiveBatchByNumber({ userId, productId, batchNumber, session = null, excludeIds = [] }) {
+  if (!userId) throw new Error('userId is required');
+  const filter = {
+    userId,
+    productId,
+    batchNumber: new RegExp(`^${escapeRegex(batchNumber)}$`, 'i'),
+    isDeleted: { $ne: true },
+  };
+  if (excludeIds.length > 0) filter._id = { $nin: excludeIds };
+  return ProductBatch.findOne(filter, 'batchNumber purchaseId isOpeningStock productName', session ? { session } : {}).lean().exec();
+}
 
 export async function generateNextBatchNumber(userId, session = null) {
   if (!userId) throw new Error('userId is required');
 
-  let shopName = '';
-  try {
-    const settings = await ShopSettings.findOne({ userId }).lean().exec();
-    shopName = (settings?.shopName || settings?.name || '').trim();
-  } catch (err) {
-    logger.warn(`Could not fetch ShopSettings for batch prefix for user ${userId}:`, err);
-  }
-
-  let shopLetter = 'A';
-  if (shopName) {
-    const match = shopName.match(/[a-zA-Z]/);
-    if (match && match[0]) {
-      shopLetter = match[0].toUpperCase();
-    }
-  }
+  const shopLetter = await getShopPrefixLetter(userId, 'A');
 
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
@@ -65,7 +120,7 @@ export async function generateNextBatchNumber(userId, session = null) {
   let nextSeq = maxSeq + 1;
   let candidate = `${prefix}${nextSeq}`;
 
-  while (await ProductBatch.exists({ userId, batchNumber: candidate })) {
+  while (await ProductBatch.exists({ userId, batchNumber: candidate }).session(session)) {
     nextSeq += 1;
     candidate = `${prefix}${nextSeq}`;
   }
@@ -76,14 +131,15 @@ export async function generateNextBatchNumber(userId, session = null) {
 /**
  * Private helper: Resolves the supplier for a product/batch from PurchaseItem history
  */
-async function resolveSupplierFromBatch({ batchId = null, batchNumber = '', productId = null, userId = null, session = null } = {}) {
+async function resolveSupplierFromBatch({ batchId = null, batchNumber = '', productId = null, userId, session = null } = {}) {
+  requireUserId(userId);
   const opts = session ? { session } : {};
   let resolvedSupplier = null;
 
   if (batchId) {
-    const filter = userId ? { batchId, userId } : { batchId };
+    const filter = { batchId, userId };
     const pItem = await PurchaseItem.findOne(filter, null, opts)
-      .populate({ path: 'purchaseId', populate: { path: 'supplierId', select: 'name companyName mobile' } })
+      .populate({ path: 'purchaseId', match: { userId }, populate: { path: 'supplierId', select: 'name companyName mobile', match: { userId } } })
       .lean();
     if (pItem?.purchaseId?.supplierId) {
       resolvedSupplier = pItem.purchaseId.supplierId;
@@ -91,9 +147,9 @@ async function resolveSupplierFromBatch({ batchId = null, batchNumber = '', prod
   }
 
   if (!resolvedSupplier && batchNumber && productId) {
-    const filter = userId ? { batchNumber, productId, userId } : { batchNumber, productId };
+    const filter = { batchNumber, productId, userId };
     const pItem = await PurchaseItem.findOne(filter, null, opts)
-      .populate({ path: 'purchaseId', populate: { path: 'supplierId', select: 'name companyName mobile' } })
+      .populate({ path: 'purchaseId', match: { userId }, populate: { path: 'supplierId', select: 'name companyName mobile', match: { userId } } })
       .lean();
     if (pItem?.purchaseId?.supplierId) {
       resolvedSupplier = pItem.purchaseId.supplierId;
@@ -101,10 +157,10 @@ async function resolveSupplierFromBatch({ batchId = null, batchNumber = '', prod
   }
 
   if (!resolvedSupplier && productId) {
-    const filter = userId ? { productId, userId } : { productId };
+    const filter = { productId, userId };
     const pItem = await PurchaseItem.findOne(filter, null, opts)
       .sort({ createdAt: -1 })
-      .populate({ path: 'purchaseId', populate: { path: 'supplierId', select: 'name companyName mobile' } })
+      .populate({ path: 'purchaseId', match: { userId }, populate: { path: 'supplierId', select: 'name companyName mobile', match: { userId } } })
       .lean();
     if (pItem?.purchaseId?.supplierId) {
       resolvedSupplier = pItem.purchaseId.supplierId;
@@ -144,13 +200,15 @@ export const productService = {
       filter.totalStock = { $gt: 0 };
     }
 
-    if (query.search && query.search.trim()) {
-      const searchRegex = new RegExp(query.search.trim(), 'i');
-      filter.$or = [
-        { name: searchRegex },
-        { code: searchRegex },
-        { barcode: searchRegex },
-      ];
+    if (query.search) {
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.$or = [
+          { name: searchRegex },
+          { code: searchRegex },
+          { barcode: searchRegex },
+        ];
+      }
     }
 
     const productsDocs = await productRepository.findAllPopulated(filter, { sort: { name: 1 } });
@@ -232,51 +290,56 @@ export const productService = {
 
     const userObjId = new mongoose.Types.ObjectId(userId);
     const filter = { userId };
-    if (query.search && query.search.trim()) {
-      const searchRegex = new RegExp(query.search.trim(), 'i');
+    if (query.search) {
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        // Parallelize lookups for matching Brands, Categories, and Batches
+        const [matchingBrands, matchingCategories, matchingBatches] = await Promise.all([
+          Brand.find({ userId, name: searchRegex }).lean().exec(),
+          categoryRepository.findAll({ userId, name: searchRegex }),
+          ProductBatch.find({ userId, batchNumber: searchRegex, isActive: true }).lean().exec(),
+        ]);
 
-      // Parallelize lookups for matching Brands, Categories, and Batches
-      const [matchingBrands, matchingCategories, matchingBatches] = await Promise.all([
-        Brand.find({ userId, name: searchRegex }).lean().exec(),
-        categoryRepository.findAll({ userId, name: searchRegex }),
-        ProductBatch.find({ userId, batchNumber: searchRegex, isActive: true }).lean().exec(),
-      ]);
+        const brandIds = matchingBrands.map((b) => b._id);
+        const categoryIds = matchingCategories.map((c) => c._id);
+        const batchProductIds = matchingBatches.map((b) => b.productId);
 
-      const brandIds = matchingBrands.map((b) => b._id);
-      const categoryIds = matchingCategories.map((c) => c._id);
-      const batchProductIds = matchingBatches.map((b) => b.productId);
+        filter.$or = [
+          { name: searchRegex },
+          { code: searchRegex },
+          { barcode: searchRegex },
+        ];
 
-      filter.$or = [
-        { name: searchRegex },
-        { code: searchRegex },
-        { barcode: searchRegex },
-      ];
-
-      if (brandIds.length > 0) filter.$or.push({ brandId: { $in: brandIds } });
-      if (categoryIds.length > 0) filter.$or.push({ categoryId: { $in: categoryIds } });
-      if (batchProductIds.length > 0) filter.$or.push({ _id: { $in: batchProductIds } });
+        if (brandIds.length > 0) filter.$or.push({ brandId: { $in: brandIds } });
+        if (categoryIds.length > 0) filter.$or.push({ categoryId: { $in: categoryIds } });
+        if (batchProductIds.length > 0) filter.$or.push({ _id: { $in: batchProductIds } });
+      }
     }
 
     const brandId = query.brandId || query.companyId;
     if (brandId) {
       filter.brandId = brandId;
     } else if (query.brand && query.brand !== 'ALL' && query.brand !== 'All Brands') {
-      const brandRegex = new RegExp(`^${query.brand.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-      const matchingBrands = await Brand.find({ userId, name: brandRegex }).lean().exec();
-      const bIds = matchingBrands.map((b) => b._id);
-      if (bIds.length > 0) filter.brandId = { $in: bIds };
+      const brandRegex = createSafeExactRegex(query.brand, 'i', 100, 'Brand filter');
+      if (brandRegex) {
+        const matchingBrands = await Brand.find({ userId, name: brandRegex }).lean().exec();
+        const bIds = matchingBrands.map((b) => b._id);
+        if (bIds.length > 0) filter.brandId = { $in: bIds };
+      }
     }
 
     if (query.categoryId) {
       filter.categoryId = query.categoryId;
     } else if (query.category && query.category !== 'ALL' && query.category !== 'All Categories' && query.category !== 'All Products') {
-      const catRegex = new RegExp(`^${query.category.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-      const matchingCats = await Category.find({ userId, name: catRegex }).lean().exec();
-      const catIds = matchingCats.map((c) => c._id);
-      if (catIds.length > 0) {
-        filter.categoryId = { $in: catIds };
-      } else {
-        filter.category = catRegex;
+      const catRegex = createSafeExactRegex(query.category, 'i', 100, 'Category filter');
+      if (catRegex) {
+        const matchingCats = await Category.find({ userId, name: catRegex }).lean().exec();
+        const catIds = matchingCats.map((c) => c._id);
+        if (catIds.length > 0) {
+          filter.categoryId = { $in: catIds };
+        } else {
+          filter.category = catRegex;
+        }
       }
     }
     if (query.isActive !== undefined) {
@@ -333,6 +396,7 @@ export const productService = {
             as: 'purchaseDoc',
           },
         },
+        keepSameTenant('purchaseDoc', userObjId),
         {
           $unwind: { path: '$purchaseDoc', preserveNullAndEmptyArrays: true },
         },
@@ -458,36 +522,17 @@ export const productService = {
       const totalReturnedQty = returnMap.get(pIdStr) || 0;
       const totalOutward = totalSoldQty + totalDamagedQty + totalReturnedQty;
 
-      // Authoritative Stock Reconciliation: Current Stock = Total Inward - Total Outward
-      const calculatedCurrentStock = Math.max(0, totalInward - totalOutward);
+      // The product's stock figure is the one every sale, purchase and return keeps up to date, and the one
+      // billing checks. Recomputing it from history drifted (deleted purchases, restored bills, used-up opening stock).
+      const calculatedCurrentStock = Math.max(0, Number(pObj.totalStock) || 0);
+      const expiredStock = activeBatches.filter((b) => isBatchExpired(b)).reduce((sum, b) => sum + Number(b.currentStock || 0), 0);
 
-      // Compute accurate stock value from remaining active batch layers up to calculatedCurrentStock
-      let remainingStockToValue = calculatedCurrentStock;
-      let calculatedStockValue = 0;
-
-      const activeBatchesSorted = [...activeBatches].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
-
-      for (const b of activeBatchesSorted) {
-        if (remainingStockToValue <= 0) break;
-        const bStock = Math.max(0, Number(b.currentStock ?? b.quantityRemaining ?? 0));
-        if (bStock <= 0) continue;
-        const allocated = Math.min(bStock, remainingStockToValue);
-        const bRate = Number(b.purchaseRate ?? pObj.defaultPurchaseRate ?? 0);
-        calculatedStockValue += allocated * bRate;
-        remainingStockToValue -= allocated;
-      }
-
-      if (remainingStockToValue > 0) {
-        const fallbackRate = Number(
-          pObj.defaultPurchaseRate ||
-          activeBatches[0]?.purchaseRate ||
-          pBatches[0]?.purchaseRate ||
-          pObj.purchaseRate ||
-          pObj.purchasePrice ||
-          0
-        );
-        calculatedStockValue += remainingStockToValue * fallbackRate;
-      }
+      const calculatedStockValue = calculateBatchLayerStockValuation(
+        activeBatches,
+        pBatches,
+        pObj,
+        calculatedCurrentStock
+      );
 
       const effectivePurchaseRate = activeBatches[0]?.purchaseRate || pBatches[0]?.purchaseRate || pObj.defaultPurchaseRate || pObj.purchasePrice || 0;
       const effectiveGstRate = resolveEffectiveGstRate(oldestActiveBatch, pObj);
@@ -503,6 +548,8 @@ export const productService = {
         effectiveDiscountType: effectiveDiscObj.discountType,
         totalStock: calculatedCurrentStock,
         currentStock: calculatedCurrentStock,
+        expiredStock,
+        sellableStock: Math.max(0, calculatedCurrentStock - expiredStock),
         defaultPurchaseRate: pObj.defaultPurchaseRate > 0 ? pObj.defaultPurchaseRate : effectivePurchaseRate,
         purchaseRate: pObj.purchaseRate > 0 ? pObj.purchaseRate : effectivePurchaseRate,
         purchasePrice: pObj.purchasePrice > 0 ? pObj.purchasePrice : effectivePurchaseRate,
@@ -532,6 +579,65 @@ export const productService = {
     });
 
     return { products, total };
+  },
+
+  /**
+   * Lean inventory valuation snapshot for BI analytics (skips master population & full product DTO shaping).
+   */
+  async getProductsInventorySnapshot(userId) {
+    if (!userId) throw new Error('userId is required');
+    const productsDocs = await Product.find({ userId, isDeleted: { $ne: true } })
+      .select('name totalStock currentStock minimumStockAlert lowStockAlert defaultPurchaseRate purchaseRate purchasePrice')
+      .lean()
+      .exec();
+
+    if (!productsDocs || productsDocs.length === 0) {
+      return { products: [], total: 0 };
+    }
+
+    const productIds = productsDocs.map((p) => p._id);
+    const allBatches = await ProductBatch.find({
+      userId,
+      productId: { $in: productIds },
+      isDeleted: { $ne: true },
+      isActive: true,
+    })
+      .select('productId currentStock quantityRemaining initialQuantity quantityPurchased purchaseRate expiryDate isOpeningStock isActive isDeleted createdAt')
+      .lean()
+      .exec();
+
+    const batchMap = new Map();
+    for (const b of allBatches) {
+      const pid = String(b.productId);
+      if (!batchMap.has(pid)) batchMap.set(pid, []);
+      batchMap.get(pid).push(b);
+    }
+
+    const products = productsDocs.map((pObj) => {
+      const pid = String(pObj._id);
+      const pBatches = (batchMap.get(pid) || []).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+      const activeBatches = pBatches.filter((b) => (b.currentStock > 0 || b.quantityRemaining > 0) && b.isActive !== false && b.isDeleted !== true);
+      const calculatedCurrentStock = Math.max(0, Number(pObj.totalStock) || 0);
+      const expiredStock = activeBatches.filter((b) => isBatchExpired(b)).reduce((sum, b) => sum + Number(b.currentStock || 0), 0);
+      const calculatedStockValue = calculateBatchLayerStockValuation(activeBatches, pBatches, pObj, calculatedCurrentStock);
+
+      return {
+        _id: pObj._id,
+        name: pObj.name,
+        totalStock: calculatedCurrentStock,
+        currentStock: calculatedCurrentStock,
+        expiredStock,
+        sellableStock: Math.max(0, calculatedCurrentStock - expiredStock),
+        minimumStockAlert: pObj.minimumStockAlert,
+        lowStockAlert: pObj.lowStockAlert,
+        defaultPurchaseRate: pObj.defaultPurchaseRate,
+        stockValue: calculatedStockValue,
+        totalStockValue: calculatedStockValue,
+        batches: pBatches,
+      };
+    });
+
+    return { products, total: products.length };
   },
 
   async getProductById(id, userId) {
@@ -613,6 +719,7 @@ export const productService = {
             as: 'purchaseDoc',
           },
         },
+        keepSameTenant('purchaseDoc', userObjId),
         { $unwind: { path: '$purchaseDoc', preserveNullAndEmptyArrays: true } },
         {
           $match: {
@@ -683,33 +790,12 @@ export const productService = {
     const totalOutward = totalSoldQty + totalDamagedQty + totalReturnedQty;
     const calculatedCurrentStock = Math.max(0, totalInward - totalOutward);
 
-    // Compute accurate stock value from remaining active batch layers up to calculatedCurrentStock
-    let remainingStockToValue = calculatedCurrentStock;
-    let calculatedStockValue = 0;
-
-    const activeBatchesSorted = [...activeBatches].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
-
-    for (const b of activeBatchesSorted) {
-      if (remainingStockToValue <= 0) break;
-      const bStock = Math.max(0, Number(b.currentStock ?? b.quantityRemaining ?? 0));
-      if (bStock <= 0) continue;
-      const allocated = Math.min(bStock, remainingStockToValue);
-      const bRate = Number(b.purchaseRate ?? productObj.defaultPurchaseRate ?? 0);
-      calculatedStockValue += allocated * bRate;
-      remainingStockToValue -= allocated;
-    }
-
-    if (remainingStockToValue > 0) {
-      const fallbackRate = Number(
-        productObj.defaultPurchaseRate ||
-        activeBatches[0]?.purchaseRate ||
-        validBatches[0]?.purchaseRate ||
-        productObj.purchaseRate ||
-        productObj.purchasePrice ||
-        0
-      );
-      calculatedStockValue += remainingStockToValue * fallbackRate;
-    }
+    const calculatedStockValue = calculateBatchLayerStockValuation(
+      activeBatches,
+      validBatches,
+      productObj,
+      calculatedCurrentStock
+    );
 
     const primaryBatchNumber = oldestActiveBatch?.batchNumber || annotatedBatches[0]?.batchNumber || undefined;
     const effectivePurchaseRate = activeBatches[0]?.purchaseRate || validBatches[0]?.purchaseRate || productObj.defaultPurchaseRate || productObj.purchasePrice || 0;
@@ -759,11 +845,8 @@ export const productService = {
   /**
    * Record Damaged Stock Write-off: atomically deduct product and batch stock, create StockLedger entry.
    */
-  async recordDamagedStock(data, authUserId = null) {
-    const userId = authUserId || data.userId;
-    if (!userId) {
-      throw new AppError('User ID is required', HTTP_STATUS.BAD_REQUEST);
-    }
+  async recordDamagedStock(data, userId) {
+    requireUserId(userId);
 
     const {
       productId,
@@ -796,14 +879,19 @@ export const productService = {
       );
     }
 
+    // Stock is reduced by the damaged quantity inside one transaction; a guard refuses it if stock ran
+    // out in the meantime, and a write-off saved at the same moment makes MongoDB repeat this one.
     const executeSave = async (session = null) => {
-      // 1. Deduct Product.totalStock
-      const newStock = Math.max(0, currentStock - damageQtyNum);
       const updatedProduct = await Product.findOneAndUpdate(
-        { _id: productId, userId },
-        { totalStock: newStock },
-        session ? { session, new: true } : { new: true }
+        { _id: productId, userId, totalStock: { $gte: damageQtyNum } },
+        { $inc: { totalStock: -damageQtyNum } },
+        session ? { session, returnDocument: 'after' } : { returnDocument: 'after' }
       );
+      if (!updatedProduct) {
+        throw new AppError('Damaged quantity cannot exceed available stock', HTTP_STATUS.BAD_REQUEST);
+      }
+      const newStock = updatedProduct.totalStock;
+      const previousStock = newStock + damageQtyNum;
 
       // 2. Deduct from Batches (Prioritize selected batchId, then FIFO)
       let remainingToDeduct = damageQtyNum;
@@ -811,12 +899,13 @@ export const productService = {
       let deductedBatchId = null;
       let deductedBatchNumber = '';
 
-      const activeBatches = await ProductBatch.find({
+      // Expired batches are written off first, then the batch that expires next
+      const activeBatches = (await ProductBatch.find({
         userId,
         productId,
         isDeleted: { $ne: true },
         currentStock: { $gt: 0 },
-      }).sort({ createdAt: 1 });
+      }, null, session ? { session } : {})).sort((a, b) => (isBatchExpired(b) - isBatchExpired(a)) || compareBatchesFefo(a, b));
 
       if (batchId) {
         const targetIdx = activeBatches.findIndex((b) => b._id.toString() === batchId.toString());
@@ -829,12 +918,17 @@ export const productService = {
       for (const b of activeBatches) {
         if (remainingToDeduct <= 0) break;
         const deductQty = Math.min(b.currentStock, remainingToDeduct);
-        const updatedBatchStock = b.currentStock - deductQty;
-        await ProductBatch.findByIdAndUpdate(
-          b._id,
-          { currentStock: updatedBatchStock, isActive: updatedBatchStock > 0 },
-          session ? { session } : {}
+        const updatedBatch = await ProductBatch.findOneAndUpdate(
+          { _id: b._id, userId, currentStock: { $gte: deductQty } },
+          { $inc: { currentStock: -deductQty } },
+          session ? { session, returnDocument: 'after' } : { returnDocument: 'after' }
         );
+        if (!updatedBatch) {
+          throw new AppError('Batch stock changed while writing off. Please try again.', HTTP_STATUS.CONFLICT);
+        }
+        if (updatedBatch.currentStock <= 0) {
+          await ProductBatch.updateOne({ _id: b._id, userId }, { $set: { isActive: false } }, session ? { session } : {});
+        }
         remainingToDeduct -= deductQty;
         if (!deductedBatchId) {
           deductedBatchId = b._id;
@@ -869,7 +963,7 @@ export const productService = {
             batchNumber: deductedBatchNumber || '',
             quantity: -damageQtyNum,
             purchaseRate: effectivePurchasePrice,
-            previousStock: currentStock,
+            previousStock,
             currentStock: newStock,
             reason: reason || 'Defective / Damaged stock write-off',
             notes: notes || '',
@@ -884,7 +978,7 @@ export const productService = {
 
       return {
         product: updatedProduct,
-        previousStock: currentStock,
+        previousStock,
         currentStock: newStock,
         damagedQuantity: damageQtyNum,
         purchaseRate: effectivePurchasePrice,
@@ -894,46 +988,22 @@ export const productService = {
       };
     };
 
-    try {
-      const session = await mongoose.startSession();
-      session.startTransaction();
-      try {
-        const result = await executeSave(session);
-        await session.commitTransaction();
-        session.endSession();
-        return result;
-      } catch (txnErr) {
-        await session.abortTransaction();
-        session.endSession();
-        if (txnErr.message?.includes('replica set member')) {
-          return await executeSave(null);
-        }
-        throw txnErr;
-      }
-    } catch (err) {
-      if (err.message?.includes('replica set member')) {
-        return await executeSave(null);
-      }
-      throw err;
-    }
+    return await withRetriedTransaction(executeSave);
   },
 
   async reconcileProductBatches(productId, userId) {
+    requireUserId(userId);
     if (!productId || !mongoose.Types.ObjectId.isValid(productId)) return null;
 
-    const filter = userId ? { _id: productId, userId } : { _id: productId };
-    const product = await Product.findOne(filter).exec();
+    const product = await Product.findOne({ _id: productId, userId }).exec();
     if (!product) return null;
 
-    const batchFilter = userId ? { productId, userId } : { productId };
-    const batches = await ProductBatch.find(batchFilter).sort({ createdAt: 1 }).exec();
+    const batches = await ProductBatch.find({ productId, userId }).sort({ createdAt: 1 }).exec();
 
     if (!batches || batches.length === 0) return null;
 
     const prodObjId = new mongoose.Types.ObjectId(productId);
-    const matchFilter = userId
-      ? { userId: new mongoose.Types.ObjectId(userId), isDeleted: { $ne: true }, 'items.productId': prodObjId }
-      : { isDeleted: { $ne: true }, 'items.productId': prodObjId };
+    const matchFilter = { userId: new mongoose.Types.ObjectId(userId), isDeleted: { $ne: true }, 'items.productId': prodObjId };
 
     const soldAgg = await SalesInvoice.aggregate([
       { $match: matchFilter },
@@ -990,15 +1060,7 @@ export const productService = {
       if (isNaN(sPrice) || sPrice <= 0) {
         throw new AppError('Selling price must be greater than 0', HTTP_STATUS.BAD_REQUEST);
       }
-      batch.sellingPrice = normalizeMoney(sPrice);
-      await PurchaseItem.updateMany(
-        { userId, batchId: batch._id },
-        { $set: { sellingPrice: batch.sellingPrice } }
-      ).exec();
-      await StockLedger.updateMany(
-        { userId, batchId: batch._id },
-        { $set: { sellingPrice: batch.sellingPrice } }
-      ).exec();
+      batch.sellingPrice = roundPaise(sPrice);
     }
 
     if (data.purchaseRate !== undefined) {
@@ -1006,21 +1068,13 @@ export const productService = {
       if (isNaN(pRate) || pRate <= 0) {
         throw new AppError('Purchase price must be greater than 0', HTTP_STATUS.BAD_REQUEST);
       }
-      batch.purchaseRate = normalizeMoney(pRate);
-      await PurchaseItem.updateMany(
-        { userId, batchId: batch._id },
-        { $set: { purchaseRate: batch.purchaseRate } }
-      ).exec();
-      await StockLedger.updateMany(
-        { userId, batchId: batch._id },
-        { $set: { purchaseRate: batch.purchaseRate } }
-      ).exec();
+      batch.purchaseRate = roundPaise(pRate);
     }
 
     if (data.mrp !== undefined) {
       const mrpVal = Number(data.mrp);
       if (!isNaN(mrpVal) && mrpVal >= 0) {
-        batch.mrp = normalizeMoney(mrpVal);
+        batch.mrp = roundPaise(mrpVal);
       }
     }
 
@@ -1117,8 +1171,6 @@ export const productService = {
     if (!unitDoc) {
       throw new AppError('Selected Unit not found or access denied', HTTP_STATUS.BAD_REQUEST);
     }
-
-    const escapeRegex = (str) => (str || '').toString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
     const matchingProducts = await productRepository.findAll({
       userId,
@@ -1249,8 +1301,12 @@ export const productService = {
     if (data.barcode !== undefined) payload.barcode = data.barcode?.trim() || undefined;
     if (data.image !== undefined) {
       const newImg = (data.image && typeof data.image === 'string' && data.image.trim()) ? data.image.trim() : '';
-      if (product.image && product.image !== newImg && product.image.includes('res.cloudinary.com')) {
-        deleteFromCloudinary(product.image).catch(() => {});
+      const isSharedLibraryImage = product.image && product.image.includes('fertilizer_erp/products');
+      if (product.image && product.image !== newImg && product.image.includes('res.cloudinary.com') && !isSharedLibraryImage) {
+        const stillReferenced = await Product.exists({ _id: { $ne: product._id }, image: product.image });
+        if (!stillReferenced) {
+          deleteFromCloudinary(product.image).catch(() => {});
+        }
       }
       payload.image = newImg;
     }
@@ -1305,7 +1361,32 @@ export const productService = {
     if (data.defaultMrp !== undefined) payload.defaultMrp = Number(data.defaultMrp) || 0;
     if (data.defaultSellingPrice !== undefined) payload.defaultSellingPrice = Number(data.defaultSellingPrice) || 0;
 
+    // Prices in the edit drawer belong to the selected batch. A product without batches keeps them as its defaults.
+    const hasSelectedBatch = data.selectedBatchId && mongoose.isValidObjectId(data.selectedBatchId);
+    if (!hasSelectedBatch) {
+      if (data.sellingPrice !== undefined) payload.defaultSellingPrice = roundPaise(Number(data.sellingPrice) || 0);
+      if (data.purchaseRate !== undefined) payload.defaultPurchaseRate = roundPaise(Number(data.purchaseRate) || 0);
+      if (data.mrp !== undefined) payload.defaultMrp = roundPaise(Number(data.mrp) || 0);
+    }
+
     await productRepository.update(id, payload, userId);
+
+    if (hasSelectedBatch) {
+      const batchChanges = {};
+      if (data.sellingPrice !== undefined) batchChanges.sellingPrice = data.sellingPrice;
+      if (data.purchaseRate !== undefined) batchChanges.purchaseRate = data.purchaseRate;
+      if (data.mrp !== undefined) batchChanges.mrp = data.mrp;
+      if (data.batchDiscount !== undefined) batchChanges.discount = data.batchDiscount;
+      if (data.batchDiscountType !== undefined) batchChanges.discountType = data.batchDiscountType;
+      if (data.isExplicitDiscountZero !== undefined) batchChanges.isExplicitDiscountZero = data.isExplicitDiscountZero;
+      if (data.batchGstRate !== undefined) batchChanges.gstRate = data.batchGstRate;
+      if (data.isExplicitGstZero !== undefined) batchChanges.isExplicitGstZero = data.isExplicitGstZero;
+      if (Object.keys(batchChanges).length > 0) {
+        const ownBatch = await ProductBatch.exists({ _id: data.selectedBatchId, productId: product._id, userId });
+        if (!ownBatch) throw new AppError('Selected batch does not belong to this product', HTTP_STATUS.BAD_REQUEST);
+        await this.updateBatch(data.selectedBatchId, batchChanges, userId);
+      }
+    }
 
     const updatedImage = payload.image || product.image;
     if (updatedImage && typeof updatedImage === 'string' && !updatedImage.startsWith('/assets/')) {
@@ -1383,12 +1464,12 @@ export const productService = {
     return resObj;
   },
 
-  async deactivateProduct(id, userId = null) {
+  async deactivateProduct(id, userId) {
+    requireUserId(userId);
     if (!id || !mongoose.Types.ObjectId.isValid(id)) {
       throw new AppError(`Invalid Product ID format: '${id}'`, HTTP_STATUS.BAD_REQUEST);
     }
-    const filter = userId ? { _id: id, userId } : { _id: id };
-    const product = await Product.findOne(filter).exec();
+    const product = await Product.findOne({ _id: id, userId }).exec();
     if (!product) {
       throw new AppError('Product not found', HTTP_STATUS.NOT_FOUND);
     }
@@ -1404,12 +1485,12 @@ export const productService = {
     return product;
   },
 
-  async restoreProduct(id, userId = null) {
+  async restoreProduct(id, userId) {
+    requireUserId(userId);
     if (!id || !mongoose.Types.ObjectId.isValid(id)) {
       throw new AppError(`Invalid Product ID format: '${id}'`, HTTP_STATUS.BAD_REQUEST);
     }
-    const filter = userId ? { _id: id, userId } : { _id: id };
-    const product = await Product.findOne(filter).exec();
+    const product = await Product.findOne({ _id: id, userId }).exec();
     if (!product) {
       throw new AppError('Product not found', HTTP_STATUS.NOT_FOUND);
     }
@@ -1754,15 +1835,12 @@ export const productService = {
   /**
    * Get all stock adjustments (DAMAGE & PURCHASE_RETURN) for unified inventory audit table
    */
-  async getStockAdjustments(query = {}, userId = null) {
+  async getStockAdjustments(query = {}, userId) {
     const filter = {
+      userId: requireUserId(userId),
       isDeleted: { $ne: true },
       transactionType: { $in: ['DAMAGE', 'PURCHASE_RETURN', 'RETURN', 'ADJUSTMENT'] },
     };
-
-    if (userId) {
-      filter.userId = userId;
-    }
 
     if (query.type) {
       if (query.type === 'DAMAGE') {
@@ -1804,7 +1882,7 @@ export const productService = {
         ],
       })
       .populate('batchId', 'batchNumber expiryDate mfgDate purchaseRate')
-      .populate('supplierId', 'name companyName mobile')
+      .populate({ path: 'supplierId', select: 'name companyName mobile', match: { userId } })
       .sort({ timestamp: -1, createdAt: -1 })
       .lean();
 
@@ -1816,8 +1894,12 @@ export const productService = {
     let returnDocsMap = new Map();
     if (returnRefIds.length > 0) {
       const { PurchaseReturn } = await import('../../purchases/models/purchaseReturn.model.js');
-      const returnDocs = await PurchaseReturn.find({ _id: { $in: returnRefIds } })
-        .populate('supplierId', 'name companyName mobile')
+      const returnDocs = await PurchaseReturn.find({
+        _id: { $in: returnRefIds },
+        userId,
+        isDeleted: { $ne: true },
+      })
+        .populate({ path: 'supplierId', select: 'name companyName mobile', match: { userId } })
         .lean();
       returnDocs.forEach((doc) => {
         returnDocsMap.set(doc._id.toString(), doc);
@@ -1836,21 +1918,26 @@ export const productService = {
     if (missingSupplierEntries.length > 0) {
       const batchIds = missingSupplierEntries.filter((e) => e.batchId).map((e) => e.batchId?._id || e.batchId);
       const batchNumbers = missingSupplierEntries.filter((e) => e.batchNumber).map((e) => e.batchNumber);
-      const productIds = missingSupplierEntries.map((e) => e.productId?._id || e.productId);
+      const productIds = missingSupplierEntries.map((e) => e.productId?._id || e.productId).filter(Boolean);
 
-      const purchaseItems = await PurchaseItem.find({
-        $or: [
-          { batchId: { $in: batchIds } },
-          { batchNumber: { $in: batchNumbers } },
-          { productId: { $in: productIds } },
-        ],
-      })
-        .populate({
-          path: 'purchaseId',
-          populate: { path: 'supplierId', select: 'name companyName mobile' },
-        })
-        .sort({ createdAt: -1 })
-        .lean();
+      const orConditions = [];
+      if (batchIds.length > 0) orConditions.push({ batchId: { $in: batchIds } });
+      if (batchNumbers.length > 0) orConditions.push({ batchNumber: { $in: batchNumbers } });
+      if (productIds.length > 0) orConditions.push({ productId: { $in: productIds } });
+
+      const purchaseItems = orConditions.length > 0
+        ? await PurchaseItem.find({
+            userId,
+            $or: orConditions,
+          })
+            .populate({
+              path: 'purchaseId',
+              match: { userId, isDeleted: { $ne: true } },
+              populate: { path: 'supplierId', select: 'name companyName mobile' },
+            })
+            .sort({ createdAt: -1 })
+            .lean()
+        : [];
 
       for (const item of purchaseItems) {
         const supp = item.purchaseId?.supplierId;
@@ -2016,6 +2103,14 @@ export const productService = {
       throw new AppError('Product not found or inactive', HTTP_STATUS.NOT_FOUND);
     }
 
+    let supplier = null;
+    if (supplierId) {
+      supplier = mongoose.isValidObjectId(supplierId) ? await Supplier.findOne({ _id: supplierId, userId }, '_id').lean() : null;
+      if (!supplier) {
+        throw new AppError('Selected Supplier not found or access denied', HTTP_STATUS.BAD_REQUEST);
+      }
+    }
+
     const rate = Number(
       purchaseRate ||
       costRate ||
@@ -2036,7 +2131,7 @@ export const productService = {
       ? new Date(openingDate).toISOString().slice(0, 10).replace(/-/g, '')
       : new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
-    let finalBatchNumber = (batchNumber || '').trim();
+    let finalBatchNumber = normalizeBatchNumber(batchNumber);
     if (!finalBatchNumber) {
       const existingOpeningCount = await ProductBatch.countDocuments({
         userId,
@@ -2047,12 +2142,7 @@ export const productService = {
     }
 
     // Check for duplicate active batch number on this product
-    const duplicateBatch = await ProductBatch.findOne({
-      userId,
-      productId,
-      batchNumber: finalBatchNumber,
-      isDeleted: { $ne: true },
-    }).exec();
+    const duplicateBatch = await findActiveBatchByNumber({ userId, productId, batchNumber: finalBatchNumber });
 
     if (duplicateBatch) {
       throw new AppError(`A batch with number "${finalBatchNumber}" already exists for this product.`, HTTP_STATUS.BAD_REQUEST);
@@ -2079,7 +2169,7 @@ export const productService = {
       productId: product._id,
       productName: product.name,
       purchaseId: null,
-      supplierId: supplierId && mongoose.Types.ObjectId.isValid(supplierId) ? supplierId : null,
+      supplierId: supplier?._id || null,
       batchNumber: finalBatchNumber,
       mfgDate: mfgDate ? new Date(mfgDate) : null,
       expiryDate: expiryDate ? new Date(expiryDate) : null,
@@ -2161,7 +2251,7 @@ export const productService = {
           { path: 'defaultUnitId', select: 'name shortName' },
         ],
       })
-      .populate('supplierId', 'name mobile')
+      .populate({ path: 'supplierId', select: 'name mobile', match: { userId } })
       .sort({ createdAt: -1 })
       .lean()
       .exec();

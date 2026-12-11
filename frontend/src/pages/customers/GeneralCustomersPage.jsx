@@ -1,23 +1,13 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Users,
   Search,
-  Phone,
-  MapPin,
-  FileText,
   X,
   Printer,
   Download,
   Share2,
-  Calendar,
-  DollarSign,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
-  TrendingUp,
-  Filter,
 } from 'lucide-react';
 import { customerService } from '../../services/customerService';
 import { invoiceService } from '../../services/invoiceService';

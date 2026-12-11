@@ -58,19 +58,3 @@ supplierSchema.index({ name: 'text', companyName: 'text', mobile: 'text' });
 supplierSchema.index({ userId: 1, mobile: 1 });
 
 export const Supplier = mongoose.model('Supplier', supplierSchema);
-
-// Automatic index cleanup: Drop any legacy unique index on mobile in MongoDB
-setTimeout(async () => {
-  try {
-    const collection = Supplier.collection;
-    const indexes = await collection.indexes();
-    for (const idx of indexes) {
-      if (idx.unique && (idx.name.includes('mobile') || (idx.key && idx.key.mobile))) {
-        console.log(`🧹 Dropping legacy unique index on suppliers collection: ${idx.name}`);
-        await collection.dropIndex(idx.name);
-      }
-    }
-  } catch (err) {
-    // Ignore error if collection does not exist yet
-  }
-}, 1000);

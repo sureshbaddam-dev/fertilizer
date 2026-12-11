@@ -1,4 +1,3 @@
-import React from 'react';
 import { useRouteError, isRouteErrorResponse, useNavigate } from 'react-router-dom';
 import { AlertTriangle, RefreshCw, Home, ArrowLeft, FileQuestion } from 'lucide-react';
 import BrandLogo from '../../components/common/BrandLogo';

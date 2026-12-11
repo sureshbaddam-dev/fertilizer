@@ -6,6 +6,8 @@ import { logger } from './config/logger.config.js';
 import { configureSecurityMiddlewares } from './middlewares/security.middleware.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 import { sendSuccess } from './common/apiResponse.js';
+import mongoose from 'mongoose';
+import { getRedisClient } from './config/redis.config.js';
 
 import authRoutes from './modules/auth/auth.routes.js';
 import masterRoutes from './modules/masters/master.routes.js';
@@ -34,6 +36,11 @@ app.use(
   '/uploads',
   cors(),
   express.static(path.join(__dirname, '../uploads'), {
+    dotfiles: 'ignore',
+    index: false,
+    maxAge: '1d',
+    etag: true,
+    lastModified: true,
     setHeaders: (res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -68,6 +75,10 @@ app.use(cookieParser());
 // Security Middlewares (CORS, Helmet, Rate Limiter, Compression, Mongo Sanitize)
 configureSecurityMiddlewares(app);
 
+// CSRF Protection for Cookie-Authenticated Requests (Exempts Bearer Mobile/Admin and Safe Methods)
+import { csrfProtection } from './middlewares/csrf.middleware.js';
+app.use(csrfProtection);
+
 // Root & Health Check Endpoints for Render / Vercel Status Monitoring
 app.get('/', (_req, res) => {
   res.status(200).json({
@@ -80,6 +91,31 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     success: true,
     message: 'API healthy',
+  });
+});
+
+// Readiness: can this server do real work right now? /health only says the
+// process is running. Point the hosting health check here.
+app.get('/health/ready', async (_req, res) => {
+  let database = false;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      await mongoose.connection.db.admin().ping();
+      database = true;
+    } catch {
+      database = false;
+    }
+  }
+  const redis = getRedisClient()?.status === 'ready';
+  // Without Redis the server still works: rate limits are counted per server and logouts are
+  // checked in MongoDB. It reports "degraded" so monitoring can alert, but stays in rotation.
+  const ready = database;
+  res.set('Cache-Control', 'no-store');
+  res.status(ready ? 200 : 503).json({
+    success: ready,
+    status: !database ? 'down' : (redis ? 'ok' : 'degraded'),
+    database: database ? 'up' : 'down',
+    redis: redis ? 'up' : 'down',
   });
 });
 
@@ -127,20 +163,28 @@ import supportRoutes from './modules/support/support.routes.js';
 import subscriptionRoutes from './modules/subscription/subscription.routes.js';
 import adminRoutes from './modules/admin/admin.routes.js';
 import notificationRoutes from './modules/notifications/notification.routes.js';
-import { trackWebsiteVisitor, recordVisitorHit } from './modules/admin/middlewares/visitorTracking.middleware.js';
+import { trackWebsiteVisitor, recordVisitorHit, validateAnalyticsPayload } from './modules/admin/middlewares/visitorTracking.middleware.js';
+import { analyticsIpLimiter, analyticsVisitorLimiter } from './middlewares/security.middleware.js';
+import { getClientIp } from './utils/ip.utils.js';
 
-// Public Visitor Ping Endpoint for live tracking
-app.post(`${envConfig.apiPrefix}/analytics/ping`, async (req, res) => {
-  try {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
-    const { path: pagePath, visitorId } = req.body || {};
-    const userAgent = req.headers['user-agent'] || '';
-    await recordVisitorHit({ ip, path: pagePath || '/', userAgent, visitorId });
-    return sendSuccess(res, 'Visitor activity recorded');
-  } catch (_e) {
-    return sendSuccess(res, 'Visitor activity recorded');
+// Public Visitor Ping Endpoint for live tracking (protected with dedicated IP and VisitorId rate limiters)
+app.post(
+  `${envConfig.apiPrefix}/analytics/ping`,
+  analyticsIpLimiter,
+  validateAnalyticsPayload,
+  analyticsVisitorLimiter,
+  async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      const { path: pagePath, visitorId } = req.body || {};
+      const userAgent = req.headers['user-agent'] || '';
+      await recordVisitorHit({ ip, path: pagePath || '/', userAgent, visitorId });
+      return sendSuccess(res, 'Visitor activity recorded');
+    } catch (_e) {
+      return sendSuccess(res, 'Visitor activity recorded');
+    }
   }
-});
+);
 
 // Visitor Analytics Tracking Middleware for Public Routes
 app.use(trackWebsiteVisitor);

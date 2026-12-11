@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,7 +7,7 @@ import {
   RefreshCw,
   Eye,
   Edit,
-  Trash2,
+  Ban,
   AlertCircle,
   User,
   ChevronLeft,
@@ -157,51 +157,58 @@ export default function BillsHistoryPage() {
   };
 
   const queryClient = useQueryClient();
-  const [deletingInvoice, setDeletingInvoice] = useState(null);
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
-  const [deleteErrorMsg, setDeleteErrorMsg] = useState('');
+  const [cancellingInvoice, setCancellingInvoice] = useState(null);
+  const [cancellationReason, setCancellationReason] = useState('');
+  const [cancelErrorMsg, setCancelErrorMsg] = useState('');
 
-  // Delete Invoice Mutation (for General Customer invoices)
-  const deleteMutation = useMutation({
-    mutationFn: (id) => invoiceService.deleteInvoice(id),
+  // Cancel Invoice Mutation
+  const cancelMutation = useMutation({
+    mutationFn: ({ id, reason }) => invoiceService.cancelInvoice(id, reason),
     onSuccess: () => {
-      queryClient.invalidateQueries(['invoices']);
-      queryClient.invalidateQueries(['sales-invoices']);
-      queryClient.invalidateQueries(['dashboard-summary']);
-      queryClient.invalidateQueries(['dashboard-stats']);
-      queryClient.invalidateQueries(['customers']);
-      queryClient.invalidateQueries(['payments']);
-      queryClient.invalidateQueries(['products-inventory']);
-      queryClient.invalidateQueries(['products']);
-      queryClient.invalidateQueries(['reports-bi']);
-      setDeletingInvoice(null);
-      setDeleteConfirmText('');
-      toast.success('Bill deleted successfully');
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['payments'] });
+      queryClient.invalidateQueries({ queryKey: ['products-inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['reports-bi'] });
+      setCancellingInvoice(null);
+      setCancellationReason('');
+      setCancelErrorMsg('');
+      toast.success('Invoice cancelled successfully');
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || err?.message || 'Failed to delete invoice';
+      const msg = err?.response?.data?.message || err?.message || 'Failed to cancel invoice';
       toast.error(msg);
-      setDeleteErrorMsg(msg);
+      setCancelErrorMsg(msg);
     },
   });
 
-  const handleOpenDeleteModal = (inv) => {
-    setDeletingInvoice(inv);
-    setDeleteConfirmText('');
-    setDeleteErrorMsg('');
+  const handleOpenCancelModal = (inv) => {
+    setCancellingInvoice(inv);
+    setCancellationReason('');
+    setCancelErrorMsg('');
   };
 
-  const handleCloseDeleteModal = () => {
-    if (deleteMutation.isPending) return;
-    setDeletingInvoice(null);
-    setDeleteConfirmText('');
-    setDeleteErrorMsg('');
+  const handleCloseCancelModal = () => {
+    if (cancelMutation.isPending) return;
+    setCancellingInvoice(null);
+    setCancellationReason('');
+    setCancelErrorMsg('');
   };
 
-  const handleConfirmDelete = () => {
-    if (!deletingInvoice || deleteConfirmText !== 'DELETE' || deleteMutation.isPending) return;
-    setDeleteErrorMsg('');
-    deleteMutation.mutate(deletingInvoice._id || deletingInvoice.invoiceNumber);
+  const handleConfirmCancel = () => {
+    if (!cancellingInvoice || !cancellationReason.trim() || cancelMutation.isPending) {
+      if (!cancellationReason.trim()) setCancelErrorMsg('Please provide a cancellation reason.');
+      return;
+    }
+    setCancelErrorMsg('');
+    cancelMutation.mutate({
+      id: cancellingInvoice._id || cancellingInvoice.invoiceNumber,
+      reason: cancellationReason.trim(),
+    });
   };
 
   // Helper to reliably check if invoice belongs to a registered customer (using customerId and customerType)
@@ -420,23 +427,25 @@ export default function BillsHistoryPage() {
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
 
-                              {!isRegistered && (
+                              {!isCancelled && (
                                 <>
+                                  {!isRegistered && (
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/invoices/${inv._id || inv.invoiceNumber}/edit`)}
+                                      className="p-1.5 hover:bg-blue-50 text-blue-600 rounded-lg transition-colors cursor-pointer"
+                                      title="Edit Invoice"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => navigate(`/invoices/${inv._id || inv.invoiceNumber}/edit`)}
-                                    className="p-1.5 hover:bg-blue-50 text-blue-600 rounded-lg transition-colors cursor-pointer"
-                                    title="Edit Invoice"
-                                  >
-                                    <Edit className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenDeleteModal(inv)}
+                                    onClick={() => handleOpenCancelModal(inv)}
                                     className="p-1.5 hover:bg-red-50 text-red-600 rounded-lg transition-colors cursor-pointer"
-                                    title="Delete Invoice"
+                                    title="Cancel Invoice"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Ban className="w-3.5 h-3.5" />
                                   </button>
                                 </>
                               )}
@@ -588,25 +597,27 @@ export default function BillsHistoryPage() {
                       <span>View Invoice</span>
                     </button>
 
-                    {!isRegistered && (
+                    {!isCancelled && (
                       <>
+                        {!isRegistered && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/invoices/${inv._id || inv.invoiceNumber}/edit`)}
+                            className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-2xs cursor-pointer transition-all"
+                            title="Edit Invoice"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => navigate(`/invoices/${inv._id || inv.invoiceNumber}/edit`)}
-                          className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-2xs cursor-pointer transition-all"
-                          title="Edit Invoice"
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDeleteModal(inv)}
+                          onClick={() => handleOpenCancelModal(inv)}
                           className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1 shadow-2xs cursor-pointer transition-all"
-                          title="Delete Invoice"
+                          title="Cancel Invoice"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Cancel</span>
                         </button>
                       </>
                     )}
@@ -852,59 +863,55 @@ export default function BillsHistoryPage() {
         </>
       )}
 
-      {/* Delete Confirmation Modal for General Customer Invoices */}
-      {deletingInvoice && (
+      {/* Cancel Invoice Modal */}
+      {cancellingInvoice && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 font-sans text-xs"
-          onClick={handleCloseDeleteModal}
+          onClick={handleCloseCancelModal}
         >
           <div
             className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-gray-100 p-5 sm:p-6 space-y-4 text-left z-50 animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header: Trash Icon + Title + Warning */}
+            {/* Header: Ban Icon + Title + Warning */}
             <div className="flex items-start gap-3.5">
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 border border-red-100">
-                <Trash2 className="w-5 h-5 text-red-600" />
+                <Ban className="w-5 h-5 text-red-600" />
               </div>
               <div className="space-y-1 min-w-0 flex-1">
-                <h3 className="text-base font-black text-gray-900 leading-tight">Delete Invoice?</h3>
+                <h3 className="text-base font-black text-gray-900 leading-tight">Cancel Invoice #{cancellingInvoice.invoiceNumber}?</h3>
                 <p className="text-xs text-gray-600 font-medium">
-                  ⚠️ Are you sure you want to delete invoice #{deletingInvoice.invoiceNumber}? This action cannot be undone.
+                  ⚠️ This will reverse product stock, adjust customer balance to advance credit, and permanently retain the record for GST audit. This action cannot be undone.
                 </p>
               </div>
             </div>
 
-            {/* Confirmation Instruction & Input */}
+            {/* Cancellation Reason Input (Mandatory) */}
             <div className="space-y-1.5 pt-1">
               <label className="text-xs font-bold text-gray-800 block">
-                To confirm deletion, type <span className="font-mono text-red-600 font-black">DELETE</span> below.
+                Cancellation Reason <span className="text-red-500">*</span>
               </label>
-              <input
-                type="text"
-                value={deleteConfirmText}
+              <textarea
+                value={cancellationReason}
                 onChange={(e) => {
-                  setDeleteConfirmText(e.target.value);
-                  if (deleteErrorMsg) setDeleteErrorMsg('');
+                  setCancellationReason(e.target.value);
+                  if (cancelErrorMsg) setCancelErrorMsg('');
                 }}
-                placeholder="Type DELETE"
-                disabled={deleteMutation.isPending}
-                className="w-full h-9 px-3 bg-gray-50 border border-gray-300 rounded-xl font-mono text-xs font-bold text-gray-900 placeholder:text-gray-400 placeholder:font-normal focus:outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100 transition-all disabled:opacity-60"
+                placeholder="e.g., Goods returned by customer / billing mistake / order cancelled"
+                disabled={cancelMutation.isPending}
+                rows={3}
+                className="w-full p-2.5 bg-gray-50 border border-gray-300 rounded-xl text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100 transition-all disabled:opacity-60 resize-none"
                 autoFocus
               />
-
-              {deleteConfirmText.length > 0 && deleteConfirmText !== 'DELETE' && (
-                <p className="text-[11px] text-amber-700 font-semibold flex items-center gap-1 mt-1">
-                  <AlertCircle className="w-3 h-3 text-amber-600 shrink-0" />
-                  <span>Please type DELETE to confirm.</span>
-                </p>
-              )}
+              <span className="text-[10px] text-gray-400 block">
+                A valid reason is required for tax and audit compliance.
+              </span>
             </div>
 
-            {deleteErrorMsg && (
+            {cancelErrorMsg && (
               <div className="p-2.5 bg-red-50 text-red-700 rounded-xl border border-red-200 text-xs font-medium flex items-start gap-1.5">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <span>{deleteErrorMsg}</span>
+                <span>{cancelErrorMsg}</span>
               </div>
             )}
 
@@ -912,27 +919,27 @@ export default function BillsHistoryPage() {
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100">
               <button
                 type="button"
-                onClick={handleCloseDeleteModal}
-                disabled={deleteMutation.isPending}
+                onClick={handleCloseCancelModal}
+                disabled={cancelMutation.isPending}
                 className="px-4 py-2 bg-white border border-gray-200 hover:bg-gray-100 text-gray-700 font-bold rounded-xl text-xs cursor-pointer transition-colors disabled:opacity-50"
               >
-                Cancel
+                Keep Invoice
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDelete}
-                disabled={deleteConfirmText !== 'DELETE' || deleteMutation.isPending}
+                onClick={handleConfirmCancel}
+                disabled={!cancellationReason.trim() || cancelMutation.isPending}
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all"
               >
-                {deleteMutation.isPending ? (
+                {cancelMutation.isPending ? (
                   <>
                     <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
-                    <span>Deleting...</span>
+                    <span>Cancelling...</span>
                   </>
                 ) : (
                   <>
-                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Delete Invoice</span>
+                    <Ban className="w-3.5 h-3.5 shrink-0" />
+                    <span>Cancel Invoice</span>
                   </>
                 )}
               </button>

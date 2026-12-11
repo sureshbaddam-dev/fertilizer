@@ -13,7 +13,6 @@ const purchaseReturnSchema = new mongoose.Schema(
       required: true,
       unique: true,
       trim: true,
-      index: true,
     },
     supplierId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -50,6 +49,11 @@ const purchaseReturnSchema = new mongoose.Schema(
     purchasePrice: {
       type: Number,
       required: true,
+    },
+    // GST paid on the returned units (part of returnValue); 0 for returns of purchases without GST
+    taxAmount: {
+      type: Number,
+      default: 0,
     },
     returnValue: {
       type: Number,
@@ -118,7 +122,7 @@ const purchaseReturnSchema = new mongoose.Schema(
   }
 );
 
-purchaseReturnSchema.index({ supplierId: 1, returnDate: -1 });
-purchaseReturnSchema.index({ productId: 1, purchaseId: 1 });
+purchaseReturnSchema.index({ userId: 1, supplierId: 1, returnDate: -1 });
+purchaseReturnSchema.index({ userId: 1, productId: 1, purchaseId: 1 });
 
 export const PurchaseReturn = mongoose.model('PurchaseReturn', purchaseReturnSchema);

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Star, LogOut, Info, AlertTriangle, Ticket } from 'lucide-react';
@@ -11,6 +11,11 @@ import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import Modal from '../../components/ui/Modal';
 import { formatISTDate, calculateRemainingDays, getTrialCountdown } from '../../utils/dateUtils';
+
+const persistPendingOrderTimestamp = (orderId) => {
+  sessionStorage.setItem('pending_razorpay_order_id', orderId);
+  sessionStorage.setItem('pending_razorpay_order_time', String(Date.now()));
+};
 
 export default function FullScreenSubscriptionPage() {
   const navigate = useNavigate();
@@ -31,14 +36,13 @@ export default function FullScreenSubscriptionPage() {
 
   // Guards for payment lifecycle
   const isInitializingPaymentRef = useRef(false);
+  const [isInitializingPayment, setIsInitializingPayment] = useState(false);
   const rzpInstanceRef = useRef(null);
-  const [isVerifyingStatus, setIsVerifyingStatus] = useState(false);
   const currentUser = authUser || authService.getCurrentUser() || {};
 
   // Check pending order status (e.g. after return from PhonePe / mobile UPI app)
-  const checkPendingOrderStatus = async (orderId, isSilent = false) => {
+  const checkPendingOrderStatus = useCallback(async (orderId, isSilent = false) => {
     if (!orderId) return;
-    if (!isSilent) setIsVerifyingStatus(true);
     try {
       const res = await subscriptionService.checkOrderStatus(orderId);
       const payload = res?.data || res;
@@ -57,13 +61,11 @@ export default function FullScreenSubscriptionPage() {
       }
     } catch (_err) {
       if (!isSilent) setErrorMessage('Could not verify payment status. Please try again.');
-    } finally {
-      if (!isSilent) setIsVerifyingStatus(false);
     }
-  };
+  }, [navigate, queryClient]);
 
   // Auto-check pending order on page mount or window focus (mobile app return)
-  React.useEffect(() => {
+  useEffect(() => {
     const handleFocusCheck = () => {
       const pendingOrderId = sessionStorage.getItem('pending_razorpay_order_id');
       const pendingTime = sessionStorage.getItem('pending_razorpay_order_time');
@@ -85,7 +87,7 @@ export default function FullScreenSubscriptionPage() {
       window.removeEventListener('focus', handleFocusCheck);
       document.removeEventListener('visibilitychange', handleFocusCheck);
     };
-  }, []);
+  }, [checkPendingOrderStatus]);
 
   // Fetch Subscription Plans API (Single Source of Truth from MongoDB)
   const { data: plansRes, isLoading: isPlansLoading } = useQuery({
@@ -97,7 +99,7 @@ export default function FullScreenSubscriptionPage() {
   const isSystemActive = plansRes?.data?.isSubscriptionSystemActive ?? plansRes?.isSubscriptionSystemActive ?? true;
 
   // Fetch Current User Subscription API
-  const { data: subRes, isLoading: isSubLoading } = useQuery({
+  const { data: subRes } = useQuery({
     queryKey: ['my-subscription'],
     queryFn: subscriptionService.getMySubscription,
   });
@@ -105,7 +107,9 @@ export default function FullScreenSubscriptionPage() {
   const subData = subRes?.data || subRes || {};
   const currentSub = subData?.subscription || null;
   const hasActiveSub = subData?.hasActiveSubscription || false;
-  const isTrial = subData?.isTrial !== undefined ? subData.isTrial : (hasActiveSub && currentSub && (currentSub.paymentStatus === 'DEMO' || currentSub.couponCode === 'DEMO' || currentSub.planCode === 'FERTILIZER_ERP'));
+  const isTrial = subData?.isTrial !== undefined
+    ? Boolean(subData.isTrial)
+    : Boolean(currentSub?.subscriptionType === 'SYSTEM_TRIAL' || (hasActiveSub && currentSub && currentSub.paymentStatus === 'DEMO' && !currentSub.activatedByAdmin));
   const isExpired = subData?.isExpired !== undefined ? subData.isExpired : (currentSub?.status === 'EXPIRED' || (currentSub?.expiryDate && new Date(currentSub.expiryDate) < new Date()));
   const remainingDays = currentSub?.expiryDate ? calculateRemainingDays(currentSub.expiryDate) : 0;
   const trialCountdown = currentSub?.expiryDate ? getTrialCountdown(currentSub.expiryDate) : null;
@@ -156,17 +160,16 @@ export default function FullScreenSubscriptionPage() {
     mutationFn: ({ planCode, couponCode }) => subscriptionService.createRazorpayOrder(planCode, couponCode),
     onSuccess: async (res) => {
       const orderData = res?.data || res;
-      const couponCodeToUse = appliedCheckoutCoupon?.coupon?.code || appliedHeaderCoupon?.coupon?.code || checkoutCouponCode;
 
       if (orderData?.orderId) {
-        sessionStorage.setItem('pending_razorpay_order_id', orderData.orderId);
-        sessionStorage.setItem('pending_razorpay_order_time', String(Date.now()));
+        persistPendingOrderTimestamp(orderData.orderId);
       }
 
       try {
         await loadRazorpaySDK();
       } catch (_err) {
         isInitializingPaymentRef.current = false;
+        setIsInitializingPayment(false);
         setErrorMessage('Failed to load payment gateway SDK. Please check your network connection.');
         return;
       }
@@ -174,7 +177,7 @@ export default function FullScreenSubscriptionPage() {
       if (typeof window !== 'undefined' && window.Razorpay) {
         try {
           if (rzpInstanceRef.current) {
-            try { rzpInstanceRef.current.close(); } catch (_e) {}
+            try { rzpInstanceRef.current.close(); } catch (_e) { /* ignore previous checkout close error */ }
             rzpInstanceRef.current = null;
           }
 
@@ -196,6 +199,7 @@ export default function FullScreenSubscriptionPage() {
               sessionStorage.removeItem('pending_razorpay_order_id');
               sessionStorage.removeItem('pending_razorpay_order_time');
               isInitializingPaymentRef.current = false;
+              setIsInitializingPayment(false);
               verifyMutation.mutate({
                 razorpayOrderId: response.razorpay_order_id,
                 razorpayPaymentId: response.razorpay_payment_id,
@@ -209,6 +213,7 @@ export default function FullScreenSubscriptionPage() {
             modal: {
               ondismiss: function () {
                 isInitializingPaymentRef.current = false;
+                setIsInitializingPayment(false);
                 setTimeout(() => {
                   const pendingId = sessionStorage.getItem('pending_razorpay_order_id');
                   if (pendingId) {
@@ -224,15 +229,18 @@ export default function FullScreenSubscriptionPage() {
           rzp.open();
         } catch (_err) {
           isInitializingPaymentRef.current = false;
+          setIsInitializingPayment(false);
           setErrorMessage('Could not open Razorpay checkout modal. Please try again.');
         }
       } else {
         isInitializingPaymentRef.current = false;
+        setIsInitializingPayment(false);
         setErrorMessage('Razorpay SDK failed to load. Please check your internet connection.');
       }
     },
     onError: (err) => {
       isInitializingPaymentRef.current = false;
+      setIsInitializingPayment(false);
       setErrorMessage(err?.response?.data?.message || err?.message || 'Failed to initiate Razorpay order.');
     },
   });
@@ -275,6 +283,7 @@ export default function FullScreenSubscriptionPage() {
     setErrorMessage('');
     setSuccessMessage('');
     isInitializingPaymentRef.current = false;
+    setIsInitializingPayment(false);
   };
 
   const handleConfirmPayment = () => {
@@ -282,6 +291,7 @@ export default function FullScreenSubscriptionPage() {
       return;
     }
     isInitializingPaymentRef.current = true;
+    setIsInitializingPayment(true);
     setErrorMessage('');
     createOrderMutation.mutate({
       planCode: checkoutPlan.code,
@@ -634,7 +644,7 @@ export default function FullScreenSubscriptionPage() {
               </button>
               <Button
                 onClick={handleConfirmPayment}
-                disabled={createOrderMutation.isPending || verifyMutation.isPending || isInitializingPaymentRef.current}
+                disabled={createOrderMutation.isPending || verifyMutation.isPending || isInitializingPayment}
                 className="btn-agri-primary text-xs font-bold px-4 py-2 shadow-md cursor-pointer"
               >
                 {createOrderMutation.isPending ? 'Creating Order...' : `Proceed to Pay ₹${finalPayableAmount}`}

@@ -1,10 +1,15 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { UploadCloud, Image as ImageIcon, X, Loader2, Sparkles, Search, Check } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { productService } from '../../services/productService';
 import { normalizeImageUrl } from '../../utils/imageUtils';
 import CloudinaryProductImageModal from '../products/CloudinaryProductImageModal';
+import { createProductCutout } from '../../utils/productCutout';
+
+const PRODUCT_UPLOAD_ENDPOINT = '/products/upload-image';
+const PRODUCT_CUTOUT_ENDPOINT = '/products/upload-image-cutout';
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 
 export default function ImageUpload({
   value,
@@ -40,12 +45,37 @@ export default function ImageUpload({
 
   const [duplicateConfirmData, setDuplicateConfirmData] = useState(null); // { file, existingAsset }
 
+  // Product photos on a plain white background get a transparent cutout, made once here at upload time.
+  // The untouched original is uploaded with it and stored separately; it is never changed.
+  const isProductImageUpload = endpoint === PRODUCT_UPLOAD_ENDPOINT;
+  const [removeBackground, setRemoveBackground] = useState(true);
+  const [uploadStage, setUploadStage] = useState('');
+  const [processNote, setProcessNote] = useState(null); // { tone: 'ok' | 'info' | 'warn', text }
+
+  const postImage = (path, formData, forceUpload) => apiClient.post(
+    forceUpload ? `${path}${path.includes('?') ? '&' : '?'}forceUpload=true` : path,
+    formData,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  );
+  const productFields = () => {
+    // Text fields first, so the server has them before it reads the files
+    const formData = new FormData();
+    if (productName) formData.append('productName', productName);
+    if (brand) formData.append('brand', brand);
+    if (category) formData.append('category', category);
+    return formData;
+  };
+  const isDuplicateError = (err) => Boolean(
+    err?.code === 'EXACT_DUPLICATE_IMAGE' || err?.isExactDuplicate || err?.statusCode === 409
+    || err?.response?.data?.isExactDuplicate || err?.response?.status === 409,
+  );
+
   const handleFileSelected = async (file, options = {}) => {
     if (!file) return;
 
-    // Validate size (5 MB)
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg('File size exceeds maximum 5 MB limit');
+    // The server accepts up to 3 MB per image
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setErrorMsg('The image is larger than 3 MB. Please choose a smaller image.');
       return;
     }
 
@@ -57,48 +87,61 @@ export default function ImageUpload({
     }
 
     setErrorMsg(null);
+    setProcessNote(null);
     setIsUploading(true);
 
     try {
-      const formData = new FormData();
-      formData.append(fieldName, file);
-      if (productName) formData.append('productName', productName);
-      if (brand) formData.append('brand', brand);
-      if (category) formData.append('category', category);
+      let uploadedUrl = '';
+      let note = null;
 
-      let targetEndpoint = endpoint;
-      if (options.forceUpload) {
-        targetEndpoint += (targetEndpoint.includes('?') ? '&' : '?') + 'forceUpload=true';
+      if (isProductImageUpload && removeBackground) {
+        setUploadStage('Removing white background...');
+        const prepared = await createProductCutout(file);
+        if (prepared.status === 'cutout') {
+          setUploadStage('Uploading image...');
+          const formData = productFields();
+          formData.append('image', prepared.file);
+          formData.append('originalImage', file);
+          try {
+            const res = await postImage(PRODUCT_CUTOUT_ENDPOINT, formData, options.forceUpload);
+            uploadedUrl = res.data?.imageUrl || res.data?.data?.imageUrl || '';
+            if (uploadedUrl) note = { tone: 'ok', text: 'White background removed. The original image is saved separately.' };
+          } catch (cutoutErr) {
+            if (isDuplicateError(cutoutErr)) throw cutoutErr; // same cutout already in the library: offer to reuse it
+            note = { tone: 'warn', text: 'The background-free image could not be saved, so the original image was uploaded instead.' };
+          }
+        } else {
+          note = { tone: 'info', text: `Original image kept: ${prepared.message}.` };
+        }
       }
 
-      const res = await apiClient.post(targetEndpoint, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      if (!uploadedUrl) {
+        setUploadStage('Uploading image...');
+        const formData = productFields();
+        formData.append(fieldName, file);
+        const res = await postImage(endpoint, formData, options.forceUpload);
+        uploadedUrl = res.data?.imageUrl || res.data?.data?.imageUrl || '';
+      }
 
-      const uploadedUrl = res.data?.imageUrl || res.data?.data?.imageUrl;
       if (uploadedUrl) {
         onChange(uploadedUrl);
+        setProcessNote(note);
         queryClient.invalidateQueries({ queryKey: ['cloudinary-product-images-search'] });
         queryClient.invalidateQueries({ queryKey: ['cloudinary-product-image-matches'] });
       }
     } catch (err) {
       console.error('Image upload failed:', err);
-      const isExactDuplicate =
-        err.code === 'EXACT_DUPLICATE_IMAGE' ||
-        err.isExactDuplicate ||
-        err.statusCode === 409 ||
-        err.response?.data?.isExactDuplicate ||
-        err.response?.status === 409;
-
       const duplicateAsset = err.duplicate || err.response?.data?.duplicate || err.existingAsset || err.response?.data?.existingAsset;
 
-      if (isExactDuplicate && duplicateAsset) {
+      if (isDuplicateError(err) && duplicateAsset) {
+        // "Upload Anyway" runs this again with the same original file
         setDuplicateConfirmData({ file, duplicate: duplicateAsset });
       } else {
         setErrorMsg(err.message || 'Image upload failed. Please try again.');
       }
     } finally {
       setIsUploading(false);
+      setUploadStage('');
     }
   };
 
@@ -217,8 +260,12 @@ export default function ImageUpload({
       {value ? (
         <div className="p-2 bg-gray-50 border border-gray-300 rounded-xl flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-12 h-12 rounded-lg bg-white border border-gray-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
-              <img src={fullSrc} alt="Preview" className="max-h-full max-w-full object-cover rounded" />
+            {/* Light checkerboard so a transparent cutout is visibly transparent */}
+            <div
+              className="w-12 h-12 rounded-lg border border-gray-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden"
+              style={{ backgroundColor: '#ffffff', backgroundImage: 'linear-gradient(45deg,#eef2f6 25%,transparent 25%,transparent 75%,#eef2f6 75%),linear-gradient(45deg,#eef2f6 25%,transparent 25%,transparent 75%,#eef2f6 75%)', backgroundSize: '10px 10px', backgroundPosition: '0 0,5px 5px' }}
+            >
+              <img src={fullSrc} alt="Preview" className="max-h-full max-w-full object-contain" />
             </div>
             <div>
               <span className="text-[11px] font-bold text-emerald-800 block">Image Attached</span>
@@ -258,7 +305,7 @@ export default function ImageUpload({
             {isUploading ? (
               <div className="flex items-center justify-center gap-1.5 py-1 text-emerald-700 text-[11px] font-medium">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Uploading Image...</span>
+                <span>{uploadStage || 'Uploading image...'}</span>
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center space-y-1">
@@ -266,11 +313,32 @@ export default function ImageUpload({
                 <div className="text-[11px] text-gray-600">
                   <span className="font-medium text-emerald-700">Choose Image File</span> or drag and drop
                 </div>
-                <p className="text-[10px] text-gray-400">Supported: PNG, JPG, JPEG, WEBP (Max 5 MB)</p>
+                <p className="text-[10px] text-gray-400">Supported: PNG, JPG, JPEG, WEBP (Max 3 MB)</p>
               </div>
             )}
           </div>
         </div>
+      )}
+
+      {isProductImageUpload && !value && (
+        <label className="flex items-center gap-1.5 text-[10.5px] text-gray-600 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={removeBackground}
+            onChange={(e) => setRemoveBackground(e.target.checked)}
+            className="accent-emerald-700 cursor-pointer"
+          />
+          <span>Remove white background automatically (the original image is kept)</span>
+        </label>
+      )}
+
+      {processNote && value && (
+        <p
+          role="status"
+          className={`text-[10.5px] font-medium mt-0.5 ${processNote.tone === 'ok' ? 'text-emerald-700' : processNote.tone === 'warn' ? 'text-amber-700' : 'text-gray-500'}`}
+        >
+          {processNote.text}
+        </p>
       )}
 
       {errorMsg && <p className="text-[10px] text-red-500 font-normal mt-0.5">{errorMsg}</p>}

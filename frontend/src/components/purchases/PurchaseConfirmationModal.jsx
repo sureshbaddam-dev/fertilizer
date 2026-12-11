@@ -1,5 +1,5 @@
-import React from 'react';
 import { ShoppingBag, X, CheckCircle2, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
+import { formatAmount } from '../../utils/money';
 
 export default function PurchaseConfirmationModal({
   isOpen,
@@ -18,17 +18,18 @@ export default function PurchaseConfirmationModal({
     totalItemsCount = 0,
     totalQty = 0,
     totalInvoiceAmount = 0,
-    advanceAvailable = 0,
     advanceUsed = 0,
     payableAfterAdvance = 0,
     paidAmount = 0,
+    toEarlierDues = 0,
+    towardBill = 0,
+    previousDue = 0,
     dueAmount = 0,
     finalSupplierBalance = 0,
-    notes = '',
   } = purchaseData;
 
-  const prevDue = Number(supplier?.outstandingBalance || 0);
-  const paidVal = Number(paidAmount) || 0;
+  // Every figure here is computed by the page with the same rule the server uses; nothing is re-derived.
+  const money = (v) => `₹ ${formatAmount(Math.abs(Number(v) || 0))}`;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150">
@@ -80,70 +81,67 @@ export default function PurchaseConfirmationModal({
           <div className="p-3.5 space-y-2 bg-white">
             <div className="flex justify-between items-center text-gray-600">
               <span className="font-normal">Bill Total</span>
-              <span className="font-bold text-gray-900">
-                ₹ {Math.round(totalInvoiceAmount).toLocaleString('en-IN')}
-              </span>
+              <span className="font-bold text-gray-900">{money(totalInvoiceAmount)}</span>
             </div>
 
             {advanceUsed > 0 && (
               <div className="flex justify-between items-center text-[#00783C] font-semibold">
                 <span>Supplier Advance Used</span>
-                <span>
-                  - ₹ {Math.round(advanceUsed).toLocaleString('en-IN')}
-                </span>
+                <span>- {money(advanceUsed)}</span>
               </div>
             )}
 
             {advanceUsed > 0 && (
               <div className="flex justify-between items-center text-gray-700 font-semibold">
                 <span>Amount Payable</span>
-                <span className="font-bold text-gray-900">
-                  ₹ {Math.round(payableAfterAdvance).toLocaleString('en-IN')}
-                </span>
+                <span className="font-bold text-gray-900">{money(payableAfterAdvance)}</span>
               </div>
             )}
 
-            {prevDue > 0 && (
+            {previousDue > 0 && (
               <div className="flex justify-between items-center text-gray-600">
                 <span className="font-normal">Supplier Previous Due</span>
-                <span className="font-bold text-purple-900">
-                  ₹ {Math.round(prevDue).toLocaleString('en-IN')}
-                </span>
+                <span className="font-bold text-purple-900">{money(previousDue)}</span>
               </div>
             )}
 
             <div className="flex justify-between items-center text-gray-600 pt-1.5 border-t border-gray-100">
-              <span className="font-normal">Paid Amount</span>
-              <span className="font-bold text-[#00783C]">
-                ₹ {Math.round(paidVal).toLocaleString('en-IN')}
-              </span>
+              <span className="font-normal">Paid Now</span>
+              <span className="font-bold text-[#00783C]" data-testid="confirm-paid">{money(paidAmount)}</span>
             </div>
 
-            {/* Highlighted Due Amount strip */}
+            {toEarlierDues > 0 && (
+              <>
+                <div className="flex justify-between items-center text-gray-500 pl-3">
+                  <span className="font-normal">To earlier dues</span>
+                  <span className="font-semibold">{money(toEarlierDues)}</span>
+                </div>
+                <div className="flex justify-between items-center text-gray-500 pl-3">
+                  <span className="font-normal">To this bill</span>
+                  <span className="font-semibold">{money(towardBill)}</span>
+                </div>
+              </>
+            )}
+
+            {/* Due on this bill */}
             <div className={`p-2.5 rounded-xl flex justify-between items-center font-bold ${
-              finalSupplierBalance <= 0
+              dueAmount <= 0
                 ? 'bg-emerald-50 text-[#00783C] border border-emerald-200'
                 : 'bg-[#FFF7ED] text-[#C2410C] border border-amber-200/80'
             }`}>
-              <span className="text-xs">
-                {finalSupplierBalance < 0 ? 'Supplier Advance Balance' : 'Due Amount'}
-              </span>
-              <span className="text-xs sm:text-sm font-bold">
-                {finalSupplierBalance < 0
-                  ? `₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')}`
-                  : `₹ ${Math.round(dueAmount).toLocaleString('en-IN')}`}
-              </span>
+              <span className="text-xs">{dueAmount <= 0 ? 'Bill Fully Paid' : 'Due on This Bill'}</span>
+              <span className="text-xs sm:text-sm font-bold" data-testid="confirm-due">{money(dueAmount)}</span>
             </div>
 
             {/* Total Supplier Running Balance */}
             <div className="flex justify-between items-center pt-1 text-gray-900 font-bold">
               <span>Final Supplier Balance</span>
-              <span className={finalSupplierBalance <= 0 ? 'text-[#00783C]' : 'text-red-600'}>
+              <span className={finalSupplierBalance <= 0 ? 'text-[#00783C]' : 'text-red-600'} data-testid="confirm-final-balance">
                 {finalSupplierBalance === 0
                   ? '₹ 0'
                   : finalSupplierBalance < 0
-                  ? `-₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')} (Advance)`
-                  : `₹ ${Math.round(finalSupplierBalance).toLocaleString('en-IN')}`}
+                  ? `-${money(finalSupplierBalance)} (Advance)`
+                  : money(finalSupplierBalance)}
               </span>
             </div>
           </div>

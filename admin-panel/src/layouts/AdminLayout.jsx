@@ -21,13 +21,19 @@ import {
   Search,
   Clock,
 } from 'lucide-react';
-import { adminApiService } from '../services/adminApiService';
+import { adminApiService, clearAdminSession, hasAllowedAdminRole } from '../services/adminApiService';
+import { useAdminAuth } from '../routes/AdminProtectedRoute';
 import vedixaLogo from '../assets/vedixa_logo.png';
 import { formatISTTime, formatCurrentISTDateHeader } from '../utils/adminDateUtils';
+
+const ALL_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
+const FINANCE_ROLES = ['super_admin', 'admin', 'finance_admin'];
+const CORE_ADMIN_ROLES = ['super_admin', 'admin'];
 
 export default function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { adminUser } = useAdminAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
     if (typeof window !== 'undefined') {
       return window.innerWidth >= 1024;
@@ -41,21 +47,42 @@ export default function AdminLayout() {
   const [isNotifDropdownOpen, setIsNotifDropdownOpen] = useState(false);
 
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
-  const currentUser = JSON.parse(localStorage.getItem('adminUser') || '{}') || { ownerName: 'Super Admin', mobile: '9848081875' };
+  const currentUser = adminUser || { ownerName: 'Admin', mobile: '', role: '' };
+
+  const isFetchingNotifsRef = React.useRef(false);
 
   const fetchUnreadNotifications = async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (isFetchingNotifsRef.current) return;
+    isFetchingNotifsRef.current = true;
     try {
       const notifs = await adminApiService.getUnreadSupportNotifications();
       setUnreadNotifications(notifs || []);
     } catch (_err) {
       // Ignore polling errors
+    } finally {
+      isFetchingNotifsRef.current = false;
     }
   };
 
   useEffect(() => {
     fetchUnreadNotifications();
-    const interval = setInterval(fetchUnreadNotifications, 10000); // Poll every 10s
-    return () => clearInterval(interval);
+    // Every 30 s (was 10 s); a tab coming back into view refreshes at once
+    const interval = setInterval(fetchUnreadNotifications, 30000);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchUnreadNotifications();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, []);
 
   // Update expanded submenu state and auto-close mobile drawer when route changes
@@ -79,11 +106,7 @@ export default function AdminLayout() {
     } catch (_err) {
       // Ignore network errors
     } finally {
-      localStorage.removeItem('accessToken');
-      localStorage.removeItem('adminToken');
-      localStorage.removeItem('adminUser');
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
+      clearAdminSession();
       setIsLogoutModalOpen(false);
       navigate('/admin/login', { replace: true });
     }
@@ -106,52 +129,57 @@ export default function AdminLayout() {
     }
   };
 
-  // Grouped Navigation Structure as per spec
+  // Grouped Navigation Structure aligned with backend RBAC in admin.routes.js & backup.routes.js
   const navGroups = [
     {
       groupTitle: 'OVERVIEW',
       items: [
-        { label: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard },
+        { label: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard, allowedRoles: ALL_ADMIN_ROLES },
       ],
     },
     {
       groupTitle: 'MANAGEMENT',
       items: [
-        { label: 'Users', path: '/admin/users', icon: Users },
-        { label: 'Subscriptions', path: '/admin/subscriptions', icon: Sparkles },
-        { label: 'Payments', path: '/admin/payments', icon: WalletCards },
+        { label: 'Users', path: '/admin/users', icon: Users, allowedRoles: ALL_ADMIN_ROLES },
+        { label: 'Subscriptions', path: '/admin/subscriptions', icon: Sparkles, allowedRoles: FINANCE_ROLES },
+        { label: 'Payments', path: '/admin/payments', icon: WalletCards, allowedRoles: FINANCE_ROLES },
       ],
     },
     {
       groupTitle: 'GROWTH',
       items: [
-        { label: 'Website Analytics', path: '/admin/analytics/visitors', icon: TrendingUp },
+        { label: 'Website Analytics', path: '/admin/analytics/visitors', icon: TrendingUp, allowedRoles: ALL_ADMIN_ROLES },
       ],
     },
     {
       groupTitle: 'FINANCE',
       items: [
-        { label: 'Revenue Analytics', path: '/admin/revenue', icon: IndianRupee },
+        { label: 'Revenue Analytics', path: '/admin/revenue', icon: IndianRupee, allowedRoles: FINANCE_ROLES },
       ],
     },
     {
       groupTitle: 'OPERATIONS',
       items: [
-        { label: 'Backups & Recovery', path: '/admin/backups', icon: DatabaseBackup },
-        { label: 'Reports', path: '/admin/reports', icon: FileBarChart },
-        { label: 'Notifications', path: '/admin/notifications', icon: Bell },
-        { label: 'Support Tickets', path: '/admin/support', icon: LifeBuoy, badgeCount: unreadNotifications.length },
+        { label: 'Backups & Recovery', path: '/admin/backups', icon: DatabaseBackup, allowedRoles: CORE_ADMIN_ROLES },
+        { label: 'Reports', path: '/admin/reports', icon: FileBarChart, allowedRoles: ALL_ADMIN_ROLES },
+        { label: 'Notifications', path: '/admin/notifications', icon: Bell, allowedRoles: CORE_ADMIN_ROLES },
+        { label: 'Support Tickets', path: '/admin/support', icon: LifeBuoy, badgeCount: unreadNotifications.length, allowedRoles: ALL_ADMIN_ROLES },
       ],
     },
     {
       groupTitle: 'ADMINISTRATION',
       items: [
-        { label: 'Admins & Roles', path: '/admin/admins', icon: ShieldCheck },
-        { label: 'Audit Logs', path: '/admin/audit-logs', icon: History },
-        { label: 'System Settings', path: '/admin/settings', icon: Settings },
+        { label: 'Admins & Roles', path: '/admin/admins', icon: ShieldCheck, allowedRoles: CORE_ADMIN_ROLES },
+        { label: 'Audit Logs', path: '/admin/audit-logs', icon: History, allowedRoles: CORE_ADMIN_ROLES },
+        { label: 'System Settings', path: '/admin/settings', icon: Settings, allowedRoles: CORE_ADMIN_ROLES },
       ],
     },
-  ];
+  ]
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => hasAllowedAdminRole(currentUser.role, item.allowedRoles)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   const currentFullPath = location.pathname + location.search;
 

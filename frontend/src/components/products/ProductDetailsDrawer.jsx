@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { X, Edit, Trash2, Tag, Clock, History, CheckCircle2, Save } from 'lucide-react';
+import { X, Edit, Trash2, Tag, Clock, CheckCircle2 } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { productService } from '../../services/productService';
 import { authService } from '../../services/authService';
@@ -21,8 +21,8 @@ export default function ProductDetailsDrawer({
   const [editModal, setEditModal] = useState({ isOpen: false, mode: 'selling', batch: null });
   const [editPriceInput, setEditPriceInput] = useState('');
 
-  const longPressTimerRef = React.useRef(null);
-  const touchStartCoordsRef = React.useRef({ x: 0, y: 0 });
+  const longPressTimerRef = useRef(null);
+  const touchStartCoordsRef = useRef({ x: 0, y: 0 });
 
   const queryClient = useQueryClient();
   const currentUser = authService.getCurrentUser();
@@ -112,7 +112,6 @@ export default function ProductDetailsDrawer({
 
   const effectiveGstRateText = `${effectiveGstRate}%`;
   const effectiveDiscountText = `${effectiveDiscObj.discount}${effectiveDiscObj.discountType === 'Amount' ? ' ₹' : '%'}`;
-  const gstRate = effectiveGstRateText;
   const descriptionText = detailProduct.description || product.description || null;
   const createdDateStr = detailProduct.createdAt ? new Date(detailProduct.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null;
 

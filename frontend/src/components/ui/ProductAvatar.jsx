@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { getImageUrl } from '../../utils/imageUtils';
 
 // Curated professional palette for dynamic letter avatars
@@ -20,7 +20,7 @@ const AVATAR_PALETTES = [
  * - "Advanta ADV 768" -> "A"
  * - "Coragen" -> "C"
  */
-export function getProductFirstLetter(str) {
+function getProductFirstLetter(str) {
   if (!str || typeof str !== 'string') return 'P';
   const trimmed = str.trim();
   if (!trimmed) return 'P';
@@ -65,17 +65,20 @@ export default function ProductAvatar({
   const isHasValidSrc = Boolean(fullSrc && fullSrc.trim() && !imageError);
 
   if (isHasValidSrc) {
+    // No white box, border or shadow behind the picture: a transparent product cutout (PNG/WebP)
+    // shows the page or card background directly. object-contain keeps the whole pack, undistorted.
     return (
       <div
         style={sizeStyle}
-        className={`rounded-xl overflow-hidden bg-white p-0.5 shrink-0 flex items-center justify-center border border-gray-200/80 shadow-2xs ${className}`}
+        className={`overflow-hidden shrink-0 flex items-center justify-center bg-transparent ${className}`}
       >
         <img
           src={fullSrc}
           alt={name}
           loading="lazy"
+          decoding="async"
           onError={() => setImageError(true)}
-          className={`w-full h-full object-contain rounded-lg transition-opacity duration-200 ${imgClassName}`}
+          className={`w-full h-full object-contain transition-opacity duration-200 ${imgClassName}`}
         />
       </div>
     );

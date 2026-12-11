@@ -82,7 +82,7 @@ export const customerController = {
       const payment = await customerService.recordPayment(req.params.id, req.body, userId);
       return sendSuccess(res, 'Payment recorded and persisted successfully', { payment }, HTTP_STATUS.CREATED);
     } catch (err) {
-      return res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
     }
   },
 
@@ -92,7 +92,7 @@ export const customerController = {
       const payment = await customerService.updatePayment(req.params.paymentId, req.body, userId);
       return sendSuccess(res, 'Payment updated successfully', { payment }, HTTP_STATUS.OK);
     } catch (err) {
-      return res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
     }
   },
 
@@ -102,7 +102,7 @@ export const customerController = {
       const result = await customerService.deletePayment(req.params.paymentId, userId);
       return sendSuccess(res, result.message, result, HTTP_STATUS.OK);
     } catch (err) {
-      return res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
     }
   },
 

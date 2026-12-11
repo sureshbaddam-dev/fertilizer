@@ -1,5 +1,11 @@
 import { VEDIXA_LOGO_BASE64 } from './vedixaLogoBase64';
 
+/** GST heads to show: all three when the period mixes local and interstate documents. */
+const gstHeadKeys = (gstSummary) => {
+  if (gstSummary?.hasMixedHeads) return ['cgst', 'sgst', 'igst'];
+  return gstSummary?.isIgst || gstSummary?.gstType === 'IGST' ? ['igst'] : ['cgst', 'sgst'];
+};
+
 /**
  * Export Executive Analytics Report to PDF
  */
@@ -11,7 +17,6 @@ export const exportReportToPDF = async (biData, dateRangeText = 'All Time', repo
   const callAutoTable = (opts) => (typeof doc.autoTable === 'function' ? doc.autoTable(opts) : autoTable(doc, opts));
 
   const sales = biData?.sales || {};
-  const purchases = biData?.purchases || {};
   const stock = biData?.stock || {};
   const shopName = (shopSettings?.shopName || shopSettings?.name || 'Agri Solutions Store').trim();
 
@@ -117,6 +122,48 @@ export const exportReportToPDF = async (biData, dateRangeText = 'All Time', repo
     styles: { fontSize: 9, cellPadding: 3 },
   });
 
+  // 4. Statutory Tax & GST Assessment (Dynamic - Only when actual tax transactions exist)
+  const gstSummary = biData?.gstSummary || biData?.overallBusiness?.gstSummary || biData?.sales?.gstSummary;
+  if (gstSummary?.hasTaxData) {
+    const lastY3 = doc.lastAutoTable?.finalY || 190;
+    const taxY = lastY3 + 10;
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('4. Statutory Tax & GST Assessment', 14, taxY);
+
+    // A period can hold both local (CGST+SGST) and interstate (IGST) documents: then show all three heads
+    const headKeys = gstHeadKeys(gstSummary);
+    const rs = (v) => `Rs. ${(v || 0).toLocaleString('en-IN')}`;
+    const taxHead = [['Commercial Stream', 'Taxable Base (Rs.)', ...headKeys.map((k) => `${k.toUpperCase()} (Rs.)`), 'Total Tax (Rs.)', 'Gross Amount (Rs.)']];
+
+    const taxBody = [];
+    if (gstSummary.hasSalesTax) {
+      const s = gstSummary.sales || {};
+      taxBody.push(['Output Tax on Sales Invoices (net of credit notes)', rs(s.taxableAmount), ...headKeys.map((k) => rs(s[k])), rs(s.totalTax), rs(s.grossAmount)]);
+    }
+    if (gstSummary.hasPurchaseTax) {
+      const p = gstSummary.purchases || {};
+      taxBody.push(['Input Tax Credit (ITC) on Purchases (net of supplier returns)', rs(p.taxableAmount), ...headKeys.map((k) => rs(p[k])), rs(p.totalTax), rs(p.grossAmount)]);
+    }
+    const summaryLabel = gstSummary.hasSalesTax && gstSummary.hasPurchaseTax
+      ? (gstSummary.netTaxLiability > 0 ? `Indicative Net Tax Payable: Rs. ${gstSummary.netTaxLiability.toLocaleString('en-IN')}` : `Indicative Input Credit Surplus: Rs. ${gstSummary.itcSurplus.toLocaleString('en-IN')}`)
+      : gstSummary.hasSalesTax
+      ? `Indicative Output Tax Payable: Rs. ${(gstSummary.sales?.totalTax || 0).toLocaleString('en-IN')}`
+      : `ITC Available (indicative): Rs. ${(gstSummary.purchases?.totalTax || 0).toLocaleString('en-IN')}`;
+
+    taxBody.push(['Net Statutory Tax Settlement (indicative, verify with CA)', '-', ...headKeys.map(() => '-'), summaryLabel, '-']);
+
+    callAutoTable({
+      startY: taxY + 4,
+      head: taxHead,
+      body: taxBody,
+      theme: 'grid',
+      headStyles: { fillColor: [4, 120, 87], textColor: [255, 255, 255] },
+      styles: { fontSize: 8.5, cellPadding: 2.5 },
+    });
+  }
+
   // Footer on all pages
   const pageCount = doc.internal.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
@@ -146,19 +193,24 @@ export const exportReportToExcel = async (biData, dateRangeText = 'All Time', re
   const transactions = biData?.latestTransactions || {};
 
   // 1. KPI Summary Sheet
+  const salesGrowth = Number(sales.salesGrowth ?? sales.monthlyGrowthPct ?? 0);
+  const purchaseGrowth = Number(purchases.purchaseGrowth ?? purchases.purchaseGrowthPct ?? 0);
+  const salesGrowthLabel = `${salesGrowth >= 0 ? '+' : ''}${salesGrowth}%`;
+  const purchaseGrowthLabel = `${purchaseGrowth >= 0 ? '+' : ''}${purchaseGrowth}%`;
+
   const kpiRows = [
     ['VEDIXA ERP - EXECUTIVE ANALYTICS SUMMARY'],
     [`Period: ${dateRangeText}`, `Exported: ${new Date().toLocaleString('en-IN')}`],
     [],
     ['KPI Metric', 'Amount (INR)', 'Growth % / Status'],
-    ['Total Sales Revenue', overall.totalSales || sales.totalSalesVal || 0, `+${sales.monthlyGrowthPct || 14.8}%`],
-    ['Total Procurement', overall.totalPurchase || purchases.totalPurchaseVal || 0, `+${purchases.purchaseGrowthPct || 10.4}%`],
+    ['Total Sales Revenue', overall.totalSales || sales.totalSalesVal || 0, salesGrowthLabel],
+    ['Total Procurement', overall.totalPurchase || purchases.totalPurchaseVal || 0, purchaseGrowthLabel],
     ['Opening Stock Value', overall.openingStockValue || 0, 'Initial Stock Valuation'],
     ['Gross Profit', overall.grossProfit || sales.profit || 0, `${overall.profitPct || 0}% Margin`],
     ['Current Inventory Value', overall.currentStockValue || stock.currentStockValue || 0, `${stock.currentStockQuantity || 0} Units`],
     ['Cash Collection', overall.cashCollection || 0, 'Total Realized Collections'],
-    ['Net Customer Receivables', overall.customerOutstanding || sales.outstandingAmount || 0, 'Customer Dues'],
-    ['Net Supplier Payables', overall.supplierOutstanding || purchases.outstandingPayable || 0, 'Supplier Dues'],
+    ['Net Customer Receivables', overall.customerOutstanding || sales.customerDue || sales.outstandingAmount || 0, 'Customer Dues'],
+    ['Net Supplier Payables', overall.supplierOutstanding || purchases.supplierPayable || purchases.outstandingPayable || 0, 'Supplier Dues'],
     ['Advance Collections', overall.advanceCollections || 0, 'Customer Advances'],
   ];
   const kpiSheet = XLSX.utils.aoa_to_sheet(kpiRows);
@@ -188,6 +240,39 @@ export const exportReportToExcel = async (biData, dateRangeText = 'All Time', re
   }));
   const txnsSheet = XLSX.utils.json_to_sheet(salesTxns);
   XLSX.utils.book_append_sheet(wb, txnsSheet, 'Latest Transactions');
+
+  // 4. Statutory GST Sheet (Dynamic - Only when actual tax transactions exist)
+  const gstSummary = biData?.gstSummary || biData?.overallBusiness?.gstSummary || biData?.sales?.gstSummary;
+  if (gstSummary?.hasTaxData) {
+    const headKeys = gstHeadKeys(gstSummary);
+    const model = headKeys.length === 3 ? 'Mixed (CGST + SGST and IGST)' : headKeys[0] === 'igst' ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)';
+    const taxRows = [
+      ['VEDIXA ERP - STATUTORY GST ASSESSMENT (indicative, not a GST return - verify with your CA)'],
+      [`Period: ${dateRangeText}`, `Model: ${model}`],
+      [],
+      ['Commercial Stream', 'Taxable Base (INR)', ...headKeys.map((k) => `${k.toUpperCase()} (INR)`), 'Total Tax (INR)', 'Gross Invoiced (INR)'],
+    ];
+
+    if (gstSummary.hasSalesTax) {
+      const s = gstSummary.sales || {};
+      taxRows.push(['Output Tax on Sales Invoices (net of credit notes)', s.taxableAmount || 0, ...headKeys.map((k) => s[k] || 0), s.totalTax || 0, s.grossAmount || 0]);
+    }
+    if (gstSummary.hasPurchaseTax) {
+      const p = gstSummary.purchases || {};
+      taxRows.push(['Input Tax Credit (ITC) on Purchases (net of supplier returns)', p.taxableAmount || 0, ...headKeys.map((k) => p[k] || 0), p.totalTax || 0, p.grossAmount || 0]);
+    }
+    const summaryLabel = gstSummary.hasSalesTax && gstSummary.hasPurchaseTax
+      ? (gstSummary.netTaxLiability > 0 ? `Indicative Net Tax Payable: INR ${gstSummary.netTaxLiability}` : `Indicative Input Credit Surplus: INR ${gstSummary.itcSurplus}`)
+      : gstSummary.hasSalesTax
+      ? `Indicative Output Tax Payable: INR ${gstSummary.sales?.totalTax || 0}`
+      : `ITC Available (indicative): INR ${gstSummary.purchases?.totalTax || 0}`;
+
+    taxRows.push([]);
+    taxRows.push(['Statutory Settlement Status', summaryLabel]);
+
+    const taxSheet = XLSX.utils.aoa_to_sheet(taxRows);
+    XLSX.utils.book_append_sheet(wb, taxSheet, 'GST Assessment');
+  }
 
   const filename = `${reportTitle.toLowerCase().replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`;
   XLSX.writeFile(wb, filename);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Store,
@@ -36,64 +36,48 @@ export default function ShopProfilePage() {
   const currentSub = subRes?.data?.subscription || subRes?.subscription || null;
   const hasActiveSub = subRes?.data?.hasActiveSubscription || subRes?.hasActiveSubscription || false;
 
+  const [nowTs] = useState(() => Date.now());
   const daysRemaining = currentSub?.expiryDate
-    ? Math.max(0, Math.ceil((new Date(currentSub.expiryDate) - new Date()) / (1000 * 60 * 60 * 24)))
+    ? Math.max(0, Math.ceil((new Date(currentSub.expiryDate).getTime() - nowTs) / (1000 * 60 * 60 * 24)))
     : 0;
 
-  const [formData, setFormData] = useState({
-    shopName: '',
-    ownerName: '',
-    mobile: '',
-    whatsappNumber: '',
-    email: '',
-    address: '',
-    gstNumber: '',
-    panNumber: '',
-    fertilizerLicense: '',
-    pesticideLicense: '',
-    seedLicense: '',
-    invoicePrefix: '',
-    financialYear: '',
-    currency: '',
-    timeZone: '',
-    dateFormat: '',
-    upiId: '',
-    upiPayeeName: '',
-  });
+  const [formDraft, setFormDraft] = useState(null);
+  const s = settings || {};
+  const hasSettings = Boolean(s && Object.keys(s).length > 0);
+  const baseFormData = {
+    shopName: hasSettings ? s.shopName || '' : '',
+    ownerName: hasSettings ? s.ownerName || '' : '',
+    mobile: hasSettings ? s.mobile || '' : '',
+    whatsappNumber: hasSettings ? s.whatsappNumber || s.mobile || '' : '',
+    email: hasSettings ? s.email || '' : '',
+    address: hasSettings ? s.address || '' : '',
+    gstNumber: hasSettings ? s.gstNumber || '' : '',
+    panNumber: hasSettings ? s.panNumber || '' : '',
+    fertilizerLicense: hasSettings ? s.fertilizerLicense || '' : '',
+    pesticideLicense: hasSettings ? s.pesticideLicense || '' : '',
+    seedLicense: hasSettings ? s.seedLicense || '' : '',
+    invoicePrefix: hasSettings ? s.invoicePrefix || 'INV-2026' : '',
+    financialYear: hasSettings ? s.financialYear || '2026-2027' : '',
+    currency: hasSettings ? s.currency || 'INR (₹)' : '',
+    timeZone: hasSettings ? s.timeZone || 'IST (UTC+05:30)' : '',
+    dateFormat: hasSettings ? s.dateFormat || 'DD/MM/YYYY' : '',
+    upiId: hasSettings ? s.upiId || '' : '',
+    upiPayeeName: hasSettings ? s.upiPayeeName || '' : '',
+    logoUrl: hasSettings ? s.logoUrl || s.shopLogo || '' : '',
+    ownerPhotoUrl: hasSettings ? s.ownerPhotoUrl || '' : '',
+  };
+  const formData = formDraft ?? baseFormData;
+  const setFormData = (updater) =>
+    setFormDraft((prev) => {
+      const current = prev ?? baseFormData;
+      return typeof updater === 'function' ? updater(current) : updater;
+    });
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
 
   const logoInputRef = React.useRef(null);
   const ownerPhotoInputRef = React.useRef(null);
-
-  useEffect(() => {
-    const s = settings || {};
-    if (s && Object.keys(s).length > 0) {
-      setFormData({
-        shopName: s.shopName || '',
-        ownerName: s.ownerName || '',
-        mobile: s.mobile || '',
-        whatsappNumber: s.whatsappNumber || s.mobile || '',
-        email: s.email || '',
-        address: s.address || '',
-        gstNumber: s.gstNumber || '',
-        panNumber: s.panNumber || '',
-        fertilizerLicense: s.fertilizerLicense || '',
-        pesticideLicense: s.pesticideLicense || '',
-        seedLicense: s.seedLicense || '',
-        invoicePrefix: s.invoicePrefix || 'INV-2026',
-        financialYear: s.financialYear || '2026-2027',
-        currency: s.currency || 'INR (₹)',
-        timeZone: s.timeZone || 'IST (UTC+05:30)',
-        dateFormat: s.dateFormat || 'DD/MM/YYYY',
-        upiId: s.upiId || '',
-        upiPayeeName: s.upiPayeeName || '',
-        logoUrl: s.logoUrl || s.shopLogo || '',
-        ownerPhotoUrl: s.ownerPhotoUrl || '',
-      });
-    }
-  }, [settings]);
 
   const handleLogoUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -169,9 +153,9 @@ export default function ShopProfilePage() {
   const saveMutation = useMutation({
     mutationFn: (data) => settingService.updateSettings(data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['shop-settings-global']);
-      queryClient.invalidateQueries(['shop-settings-profile']);
-      queryClient.invalidateQueries(['dashboard-summary']);
+      setFormDraft(null);
+      queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       toast.success('Shop Profile & Logo updated successfully!');
       setSaveSuccessMsg('Shop Profile & Logo updated and saved permanently to database!');
       setSaveErrorMsg('');

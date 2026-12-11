@@ -9,6 +9,12 @@ const getBackendBase = () => {
     }
     return envUrl;
   }
+  // Production builds are stopped at build time without VITE_API_URL (build-tools/apiUrlCheck.mjs);
+  // should one slip through, use this site's own address rather than a localhost one.
+  if (import.meta.env.PROD) {
+    console.error('API address is not configured for this build');
+    return '';
+  }
   const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
   return `http://${host}:5000`;
 };
@@ -16,30 +22,170 @@ const getBackendBase = () => {
 const BACKEND_BASE = getBackendBase();
 const API_BASE_URL = `${BACKEND_BASE}/api/v1/admin`;
 
+export const VALID_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
+
+export const normalizeAdminRole = (role) =>
+  typeof role === 'string' ? role.toLowerCase().trim() : '';
+
+export const hasAllowedAdminRole = (role, allowedRoles = VALID_ADMIN_ROLES) => {
+  const normalized = normalizeAdminRole(role);
+  if (!normalized || !VALID_ADMIN_ROLES.includes(normalized)) return false;
+  if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) return true;
+  return allowedRoles.map((r) => normalizeAdminRole(r)).includes(normalized);
+};
+
+// The admin access token is short-lived and kept in memory only (never in localStorage, where any
+// script on the page could read it). After a reload it is obtained again from the refresh cookie.
+let memoryAccessToken = null;
+
+export const clearAdminSession = () => {
+  memoryAccessToken = null;
+  try {
+    localStorage.removeItem('adminAccessToken');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('adminToken');
+    localStorage.removeItem('adminUser');
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+  } catch (_err) {
+    // Ignore storage errors
+  }
+};
+
+export const isAdminTokenExpired = (token) => {
+  if (!token || typeof token !== 'string') return true;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => `%${(`00${c.charCodeAt(0).toString(16)}`).slice(-2)}`)
+        .join('')
+    );
+    const decoded = JSON.parse(jsonPayload);
+    if (!decoded || typeof decoded.exp !== 'number') return true;
+    return decoded.exp * 1000 <= Date.now();
+  } catch (_err) {
+    return true;
+  }
+};
+
 axios.defaults.withCredentials = true;
+axios.defaults.xsrfCookieName = 'XSRF-TOKEN';
+axios.defaults.xsrfHeaderName = 'X-XSRF-TOKEN';
+
+let memoryCsrfToken = null;
+let csrfRequest = null;
+// The API usually runs on another domain, so its XSRF cookie cannot be read here: fetch the token instead
+const ensureCsrfToken = async () => {
+  if (readCookie('XSRF-TOKEN') || memoryCsrfToken) return;
+  csrfRequest ||= axios.get(`${BACKEND_BASE}/api/v1/auth/csrf-token`, { withCredentials: true, __skipAuthRetry: true })
+    .then((res) => { memoryCsrfToken = res.data?.data?.csrfToken || null; })
+    .catch(() => {})
+    .finally(() => { csrfRequest = null; });
+  await csrfRequest;
+};
+const readCookie = (name) => {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+};
+
+axios.interceptors.request.use(async (config) => {
+  const method = String(config.method || 'get').toUpperCase();
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    await ensureCsrfToken();
+    const xsrf = readCookie('XSRF-TOKEN') || memoryCsrfToken;
+    if (xsrf && !config.headers['X-XSRF-TOKEN'] && !config.headers['x-xsrf-token']) {
+      config.headers['X-XSRF-TOKEN'] = xsrf;
+    }
+  }
+  return config;
+});
+
+let isHandlingUnauthorized = false;
+
+let refreshRequest = null;
 
 // Interceptor to handle 401 Unauthorized globally and avoid request loops
 axios.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const original = error.config || {};
+    const url = String(original.url || '');
+    // A replaced CSRF token: fetch the current one and repeat once (the server did nothing)
+    if (error.response?.status === 403 && /csrf token/i.test(String(error.response?.data?.message || '')) && !original.__csrfRetry) {
+      original.__csrfRetry = true;
+      memoryCsrfToken = null;
+      await ensureCsrfToken();
+      return axios(original);
+    }
+    // An expired access token: get a new one with the refresh cookie and repeat the request once
+    if (error.response?.status === 401 && !original.__authRetry && !original.__skipAuthRetry && !/\/auth\/(login|logout|refresh)/.test(url)) {
+      original.__authRetry = true;
+      try {
+        refreshRequest ||= axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, __skipAuthRetry: true })
+          .finally(() => { refreshRequest = null; });
+        const refreshed = await refreshRequest;
+        const data = refreshed.data?.data;
+        if (data?.csrfToken) memoryCsrfToken = data.csrfToken;
+        if (data?.accessToken) {
+          memoryAccessToken = data.accessToken;
+          original.headers = { ...(original.headers || {}), Authorization: `Bearer ${memoryAccessToken}` };
+          return axios(original);
+        }
+      } catch (_refreshErr) {
+        // fall through to the normal sign-out below
+      }
+    }
     if (error.response && error.response.status === 401) {
-      const isAuthPath = typeof window !== 'undefined' && (window.location.pathname.includes('/auth') || window.location.pathname.includes('/login'));
-      if (!isAuthPath) {
-        localStorage.removeItem('adminAccessToken');
-        localStorage.removeItem('accessToken');
-        window.location.href = '/login';
+      const reqUrl = String(error.config?.url || '');
+      const isLoginRequest = reqUrl.includes('/auth/login');
+      const isLogoutRequest = reqUrl.includes('/auth/logout');
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      const isLoginRoute =
+        currentPath === '/' ||
+        currentPath === '/login' ||
+        currentPath === '/admin/login' ||
+        currentPath.includes('/auth');
+
+      if (!isLoginRequest && !isLogoutRequest) {
+        clearAdminSession();
+        if (!isHandlingUnauthorized && !isLoginRoute && typeof window !== 'undefined') {
+          isHandlingUnauthorized = true;
+          axios
+            .post(`${API_BASE_URL}/auth/logout`, {}, { withCredentials: true })
+            .catch(() => {})
+            .finally(() => {
+              window.location.replace('/admin/login');
+            });
+        }
       }
     }
     return Promise.reject(error);
   }
 );
 
+export const getStoredAdminToken = () => memoryAccessToken;
+
+export const getStoredAdminUser = () => {
+  try {
+    const raw = localStorage.getItem('adminUser');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_err) {
+    return null;
+  }
+};
+
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('accessToken');
+  const token = getStoredAdminToken();
   return {
-    headers: {
-      Authorization: token ? `Bearer ${token}` : '',
-    },
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
     withCredentials: true,
   };
 };
@@ -47,26 +193,31 @@ const getAuthHeaders = () => {
 export const adminApiService = {
   // Auth
   adminLogin: async (credentials = {}) => {
-    const payload =
-      typeof credentials === 'string'
-        ? { username: 'admin.vedixa', password: credentials }
-        : { username: credentials.username || 'admin.vedixa', password: credentials.password };
+    const payload = {
+      username: typeof credentials?.username === 'string' ? credentials.username.trim() : '',
+      password: typeof credentials?.password === 'string' ? credentials.password : '',
+    };
     const res = await axios.post(`${API_BASE_URL}/auth/login`, payload);
     const data = res.data?.data;
-    if (data?.accessToken) {
-      localStorage.setItem('adminAccessToken', data.accessToken);
-      localStorage.setItem('accessToken', data.accessToken);
+    if (data?.csrfToken) memoryCsrfToken = data.csrfToken;
+    clearAdminSession();
+    memoryAccessToken = data?.accessToken || null;
+    if (data?.user) {
+      localStorage.setItem('adminUser', JSON.stringify(data.user));
     }
+    isHandlingUnauthorized = false;
     return data;
   },
 
   refreshAdminToken: async () => {
-    const res = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, getAuthHeaders());
+    const res = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, __skipAuthRetry: true });
     const data = res.data?.data;
-    if (data?.accessToken) {
-      localStorage.setItem('adminAccessToken', data.accessToken);
-      localStorage.setItem('accessToken', data.accessToken);
+    if (data?.csrfToken) memoryCsrfToken = data.csrfToken;
+    if (data?.accessToken) memoryAccessToken = data.accessToken;
+    if (data?.user) {
+      localStorage.setItem('adminUser', JSON.stringify(data.user));
     }
+    isHandlingUnauthorized = false;
     return data;
   },
 
@@ -74,8 +225,8 @@ export const adminApiService = {
     try {
       await axios.post(`${API_BASE_URL}/auth/logout`, {}, getAuthHeaders());
     } finally {
-      localStorage.removeItem('adminAccessToken');
-      localStorage.removeItem('accessToken');
+      memoryCsrfToken = null;
+      clearAdminSession();
     }
   },
 
@@ -136,12 +287,11 @@ export const adminApiService = {
   },
 
   downloadBackup: async (backupId, fileName = 'DATABASE_BACKUP.json') => {
-    const token = localStorage.getItem('accessToken');
-    const response = await fetch(`${API_BASE_URL}/backups/${backupId}/download`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const response = await axios.get(`${API_BASE_URL}/backups/${backupId}/download`, {
+      ...getAuthHeaders(),
+      responseType: 'blob',
     });
-    if (!response.ok) throw new Error('Backup payload download failed');
-    const blob = await response.blob();
+    const blob = response.data instanceof Blob ? response.data : new Blob([response.data]);
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

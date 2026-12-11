@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Search, Plus, Check, ChevronDown, Loader2 } from 'lucide-react';
 
 export default function SmartMasterSelect({

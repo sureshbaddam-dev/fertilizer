@@ -1,4 +1,3 @@
-import React from 'react';
 import { Sliders, Save } from 'lucide-react';
 
 export default function PreferencesPage() {

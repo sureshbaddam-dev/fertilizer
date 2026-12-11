@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { ArrowLeft, Check, X, ChevronDown, Loader2 } from 'lucide-react';
 import ImageUpload from '../ui/ImageUpload';
 import { applySelectedImageMetadata } from '../../utils/imageMetadataHelper';
@@ -6,9 +6,96 @@ import { toInputValue } from '../../utils/imageUtils';
 import { isConfigured } from '../../utils/pricing';
 import { toast } from '../../contexts/ToastContext';
 
+const getRawBatches = (product) => {
+  if (!product) return [];
+  const bList = Array.isArray(product.batches) ? product.batches : [];
+  return bList.filter((b) => b && b.isDeleted !== true);
+};
+
+const getStockAvailableBatches = (rawBatches) => {
+  const available = rawBatches.filter((b) => {
+    const stock = Number(b.currentStock ?? b.quantityRemaining ?? b.quantity ?? 0);
+    return stock > 0;
+  });
+  return available.length > 0 ? available : rawBatches;
+};
+
+const getBatchGstInitial = (b, p) => {
+  if (!b || !isConfigured(b.gstRate)) return '';
+  const num = Number(b.gstRate);
+  if (num > 0) return String(num);
+  if (b.isExplicitGstZero === true || b.isExplicitZero === true) return '0';
+  if (p && isConfigured(p.gstRate) && Number(p.gstRate) > 0) return '';
+  return '';
+};
+
+const getBatchDiscInitial = (b, p) => {
+  if (!b || !isConfigured(b.discount)) return '';
+  const num = Number(b.discount);
+  if (num > 0) return String(num);
+  if (b.isExplicitDiscountZero === true || b.isExplicitZero === true) return '0';
+  if (p && isConfigured(p.discount) && Number(p.discount) > 0) return '';
+  return '';
+};
+
+const buildInitialFormData = (product) => ({
+  image: product.image || '',
+  name: product.name || '',
+  categoryId: product.categoryId?._id || product.categoryId || '',
+  brandId: product.brandId?._id || product.brandId || '',
+  unitId: product.defaultUnitId?._id || product.unitId?._id || product.defaultUnitId || product.unitId || '',
+  description: product.description || '',
+  lowStockAlert: Number(product.minimumStockAlert ?? product.lowStockAlert ?? 10),
+  hsnCode: product.hsnCode || '',
+  trackExpiry: product.trackExpiry ? 'Yes' : 'No',
+  notes: product.notes || '',
+  discount: isConfigured(product.discount) ? String(product.discount) : '0',
+  discountType: product.discountType || 'Percentage',
+  gstRate: isConfigured(product.gstRate) ? String(product.gstRate) : '0',
+});
+
+const buildBatchFormData = (batch, product, useTotalFallback = false) => {
+  if (!batch) {
+    return {
+      purchasePrice: isConfigured(product.defaultPurchaseRate) ? String(product.defaultPurchaseRate) : '',
+      sellingPrice: isConfigured(product.defaultSellingPrice) ? String(product.defaultSellingPrice) : '',
+      mrp: isConfigured(product.defaultMrp) ? String(product.defaultMrp) : '',
+      discount: '',
+      discountType: 'Percentage',
+      gstRate: '',
+      currentStock: Number(product.totalStock ?? product.currentStock ?? 0),
+    };
+  }
+  const pPrice = batch.purchaseRate ?? batch.purchasePrice ?? product.defaultPurchaseRate;
+  const sPrice = batch.sellingPrice ?? product.defaultSellingPrice;
+  const mrpVal = batch.mrp ?? product.defaultMrp;
+  const discTypeVal = batch.discountType || 'Percentage';
+
+  return {
+    purchasePrice: isConfigured(pPrice) ? String(pPrice) : '',
+    sellingPrice: isConfigured(sPrice) ? String(sPrice) : '',
+    mrp: isConfigured(mrpVal) ? String(mrpVal) : '',
+    discount: getBatchDiscInitial(batch, product),
+    discountType: discTypeVal,
+    gstRate: getBatchGstInitial(batch, product),
+    currentStock: Number(
+      batch.currentStock ?? batch.quantityRemaining ?? (useTotalFallback ? product.currentStock : 0) ?? 0
+    ),
+  };
+};
+
 export default function EditProductDrawer({
   isOpen,
   product = null,
+  ...rest
+}) {
+  if (!isOpen || !product) return null;
+  const drawerKey = product._id || product.id || product.productId || 'edit-product';
+  return <EditProductDrawerContent key={drawerKey} product={product} {...rest} />;
+}
+
+function EditProductDrawerContent({
+  product,
   brands = [],
   categories = [],
   units = [],
@@ -18,22 +105,7 @@ export default function EditProductDrawer({
   isEmbedded = false,
   isSaving = false,
 }) {
-  const [formData, setFormData] = useState({
-    image: '',
-    name: '',
-    categoryId: '',
-    brandId: '',
-    unitId: '',
-    description: '',
-    lowStockAlert: 10,
-    hsnCode: '',
-    trackExpiry: 'No',
-    notes: '',
-  });
-
-  const [unmatchedBrand, setUnmatchedBrand] = useState('');
-  const [unmatchedCategory, setUnmatchedCategory] = useState('');
-  const [unmatchedUnit, setUnmatchedUnit] = useState('');
+  const [formData, setFormData] = useState(() => buildInitialFormData(product));
 
   const handleSharedImageSelect = (imgData) => {
     if (!imgData) return;
@@ -47,22 +119,30 @@ export default function EditProductDrawer({
           return next;
         });
       },
-      { setUnmatchedBrand, setUnmatchedCategory, setUnmatchedUnit }
+      {}
     );
   };
 
-  const [selectedBatchId, setSelectedBatchId] = useState('');
-  const [isBatchDropdownOpen, setIsBatchDropdownOpen] = useState(false);
-  const batchDropdownRef = React.useRef(null);
+  // Extract all batches for product
+  const rawBatches = useMemo(() => getRawBatches(product), [product]);
 
-  const [batchFormData, setBatchFormData] = useState({
-    purchasePrice: '',
-    sellingPrice: '',
-    mrp: '',
-    discount: '',
-    discountType: 'Percentage',
-    gstRate: '',
-    currentStock: 0,
+  // Filter ONLY stock-available batches (Remaining Qty > 0)
+  const stockAvailableBatches = useMemo(() => getStockAvailableBatches(rawBatches), [rawBatches]);
+
+  const [selectedBatchId, setSelectedBatchId] = useState(() => {
+    const initialRaw = getRawBatches(product);
+    const initialAvail = getStockAvailableBatches(initialRaw);
+    const initialBatch = initialAvail[0] || initialRaw[0] || null;
+    return initialBatch ? initialBatch._id || initialBatch.id || initialBatch.batchNumber || '' : '';
+  });
+  const [isBatchDropdownOpen, setIsBatchDropdownOpen] = useState(false);
+  const batchDropdownRef = useRef(null);
+
+  const [batchFormData, setBatchFormData] = useState(() => {
+    const initialRaw = getRawBatches(product);
+    const initialAvail = getStockAvailableBatches(initialRaw);
+    const initialBatch = initialAvail[0] || initialRaw[0] || null;
+    return buildBatchFormData(initialBatch, product, true);
   });
 
   // Close batch dropdown menu on outside click
@@ -76,135 +156,14 @@ export default function EditProductDrawer({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Extract all batches for product
-  const rawBatches = useMemo(() => {
-    if (!product) return [];
-    const bList = Array.isArray(product.batches) ? product.batches : [];
-    return bList.filter((b) => b && b.isDeleted !== true);
-  }, [product]);
-
-  // Filter ONLY stock-available batches (Remaining Qty > 0)
-  const stockAvailableBatches = useMemo(() => {
-    const available = rawBatches.filter((b) => {
-      const stock = Number(b.currentStock ?? b.quantityRemaining ?? b.quantity ?? 0);
-      return stock > 0;
-    });
-    // Fallback if no stock available batches exist
-    return available.length > 0 ? available : rawBatches;
-  }, [rawBatches]);
-
-  // Sync basic info & initial selected batch when product or drawer state changes
-  useEffect(() => {
-    if (product) {
-      setFormData({
-        image: product.image || '',
-        name: product.name || '',
-        categoryId: product.categoryId?._id || product.categoryId || '',
-        brandId: product.brandId?._id || product.brandId || '',
-        unitId: product.defaultUnitId?._id || product.unitId?._id || product.defaultUnitId || product.unitId || '',
-        description: product.description || '',
-        lowStockAlert: Number(product.minimumStockAlert ?? product.lowStockAlert ?? 10),
-        hsnCode: product.hsnCode || '',
-        trackExpiry: product.trackExpiry ? 'Yes' : 'No',
-        notes: product.notes || '',
-        discount: isConfigured(product.discount) ? String(product.discount) : '0',
-        discountType: product.discountType || 'Percentage',
-        gstRate: isConfigured(product.gstRate) ? String(product.gstRate) : '0',
-      });
-
-      const initialBatch = stockAvailableBatches[0] || rawBatches[0] || null;
-      if (initialBatch) {
-        const bId = initialBatch._id || initialBatch.id || initialBatch.batchNumber || '';
-        setSelectedBatchId(bId);
-
-        const pPrice = initialBatch.purchaseRate ?? initialBatch.purchasePrice ?? product.defaultPurchaseRate;
-        const sPrice = initialBatch.sellingPrice ?? product.defaultSellingPrice;
-        const mrpVal = initialBatch.mrp ?? product.defaultMrp;
-        const discTypeVal = initialBatch.discountType || 'Percentage';
-
-        const getBatchGstInitial = (b, p) => {
-          if (!b || !isConfigured(b.gstRate)) return '';
-          const num = Number(b.gstRate);
-          if (num > 0) return String(num);
-          if (b.isExplicitGstZero === true || b.isExplicitZero === true) return '0';
-          if (p && isConfigured(p.gstRate) && Number(p.gstRate) > 0) return '';
-          return '';
-        };
-
-        const getBatchDiscInitial = (b, p) => {
-          if (!b || !isConfigured(b.discount)) return '';
-          const num = Number(b.discount);
-          if (num > 0) return String(num);
-          if (b.isExplicitDiscountZero === true || b.isExplicitZero === true) return '0';
-          if (p && isConfigured(p.discount) && Number(p.discount) > 0) return '';
-          return '';
-        };
-
-        setBatchFormData({
-          purchasePrice: isConfigured(pPrice) ? String(pPrice) : '',
-          sellingPrice: isConfigured(sPrice) ? String(sPrice) : '',
-          mrp: isConfigured(mrpVal) ? String(mrpVal) : '',
-          discount: getBatchDiscInitial(initialBatch, product),
-          discountType: discTypeVal,
-          gstRate: getBatchGstInitial(initialBatch, product),
-          currentStock: Number(initialBatch.currentStock ?? initialBatch.quantityRemaining ?? product.currentStock ?? 0),
-        });
-      } else {
-        setSelectedBatchId('');
-        setBatchFormData({
-          purchasePrice: isConfigured(product.defaultPurchaseRate) ? String(product.defaultPurchaseRate) : '',
-          sellingPrice: isConfigured(product.defaultSellingPrice) ? String(product.defaultSellingPrice) : '',
-          mrp: isConfigured(product.defaultMrp) ? String(product.defaultMrp) : '',
-          discount: '',
-          discountType: 'Percentage',
-          gstRate: '',
-          currentStock: Number(product.totalStock ?? product.currentStock ?? 0),
-        });
-      }
-    }
-  }, [product?._id, product?.id, isOpen]);
-
   // When user switches batch in dropdown
   const handleBatchSelect = (bId) => {
     setSelectedBatchId(bId);
     const target = rawBatches.find((b) => (b._id || b.id || b.batchNumber) === bId) || stockAvailableBatches[0] || null;
     if (target) {
-      const pPrice = target.purchaseRate ?? target.purchasePrice ?? product.defaultPurchaseRate;
-      const sPrice = target.sellingPrice ?? product.defaultSellingPrice;
-      const mrpVal = target.mrp ?? product.defaultMrp;
-      const discTypeVal = target.discountType || 'Percentage';
-
-      const getBatchGstInitial = (b, p) => {
-        if (!b || !isConfigured(b.gstRate)) return '';
-        const num = Number(b.gstRate);
-        if (num > 0) return String(num);
-        if (b.isExplicitGstZero === true || b.isExplicitZero === true) return '0';
-        if (p && isConfigured(p.gstRate) && Number(p.gstRate) > 0) return '';
-        return '';
-      };
-
-      const getBatchDiscInitial = (b, p) => {
-        if (!b || !isConfigured(b.discount)) return '';
-        const num = Number(b.discount);
-        if (num > 0) return String(num);
-        if (b.isExplicitDiscountZero === true || b.isExplicitZero === true) return '0';
-        if (p && isConfigured(p.discount) && Number(p.discount) > 0) return '';
-        return '';
-      };
-
-      setBatchFormData({
-        purchasePrice: isConfigured(pPrice) ? String(pPrice) : '',
-        sellingPrice: isConfigured(sPrice) ? String(sPrice) : '',
-        mrp: isConfigured(mrpVal) ? String(mrpVal) : '',
-        discount: getBatchDiscInitial(target, product),
-        discountType: discTypeVal,
-        gstRate: getBatchGstInitial(target, product),
-        currentStock: Number(target.currentStock ?? target.quantityRemaining ?? 0),
-      });
+      setBatchFormData(buildBatchFormData(target, product, false));
     }
   };
-
-  if (!isOpen || !product) return null;
 
   const handleProductChange = (field, val) => {
     const updated = { ...formData, [field]: val };
@@ -245,6 +204,8 @@ export default function EditProductDrawer({
 
         // Common product-level (basic) information
         name: formData.name,
+        // Product image chosen in this drawer (uploaded, background-removed cutout, or picked from the library)
+        image: formData.image || '',
         categoryId: formData.categoryId,
         brandId: formData.brandId,
         defaultUnitId: formData.unitId,
@@ -357,10 +318,7 @@ export default function EditProductDrawer({
               <div className="relative">
                 <select
                   value={formData.categoryId}
-                  onChange={(e) => {
-                    handleProductChange('categoryId', e.target.value);
-                    if (e.target.value) setUnmatchedCategory('');
-                  }}
+                  onChange={(e) => handleProductChange('categoryId', e.target.value)}
                   className="w-full px-2 pr-6 h-7 bg-white border border-gray-300 rounded text-gray-800 text-[11px] appearance-none focus:outline-none focus:border-[#047857] focus:ring-1 focus:ring-[#047857]"
                 >
                   <option value="">-- Select Category --</option>
@@ -379,10 +337,7 @@ export default function EditProductDrawer({
               <div className="relative">
                 <select
                   value={formData.brandId}
-                  onChange={(e) => {
-                    handleProductChange('brandId', e.target.value);
-                    if (e.target.value) setUnmatchedBrand('');
-                  }}
+                  onChange={(e) => handleProductChange('brandId', e.target.value)}
                   className="w-full px-2 pr-6 h-7 bg-white border border-gray-300 rounded text-gray-800 text-[11px] appearance-none focus:outline-none focus:border-[#047857] focus:ring-1 focus:ring-[#047857] font-semibold"
                 >
                   <option value="">-- Select Brand --</option>
@@ -401,10 +356,7 @@ export default function EditProductDrawer({
               <div className="relative">
                 <select
                   value={formData.unitId}
-                  onChange={(e) => {
-                    handleProductChange('unitId', e.target.value);
-                    if (e.target.value) setUnmatchedUnit('');
-                  }}
+                  onChange={(e) => handleProductChange('unitId', e.target.value)}
                   className="w-full px-2 pr-6 h-7 bg-white border border-gray-300 rounded text-gray-800 text-[11px] appearance-none focus:outline-none focus:border-[#047857] focus:ring-1 focus:ring-[#047857]"
                 >
                   <option value="">-- Select Unit --</option>

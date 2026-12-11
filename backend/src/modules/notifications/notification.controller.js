@@ -17,6 +17,6 @@ export const subscribePush = asyncHandler(async (req, res) => {
 
 export const unsubscribePush = asyncHandler(async (req, res) => {
   const { endpoint } = req.body;
-  await pushNotificationService.removeSubscription(endpoint);
+  await pushNotificationService.removeSubscription(req.user._id, endpoint);
   return sendSuccess(res, 'Push subscription removed successfully', null, HTTP_STATUS.OK);
 });

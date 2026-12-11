@@ -1,4 +1,3 @@
-import React from 'react';
 import vedixaLogoImg from '../../assets/vedixa_logo.webp';
 
 export default function BrandLogo({

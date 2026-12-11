@@ -8,6 +8,7 @@ const customerSchema = new mongoose.Schema(
     village: { type: String, default: '' },
     mandal: { type: String, default: '' },
     district: { type: String, default: '' },
+    state: { type: String, default: '' },
     address: { type: String, default: '' },
     customerType: { type: String, enum: ['ADDED', 'GENERAL', 'Registered', 'Walk-in', 'regular', 'walkin'], default: 'ADDED', index: true },
     type: { type: String, default: 'Regular' }, // Regular, Wholesale

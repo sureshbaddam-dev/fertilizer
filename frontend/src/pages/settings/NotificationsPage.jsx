@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bell, Save, MessageSquare, CheckCircle2, AlertCircle, Volume2, VolumeX, ShieldCheck, Smartphone, Check, X } from 'lucide-react';
 import { settingService } from '../../services/settingService';
@@ -19,41 +19,41 @@ export default function NotificationsPage() {
   const [notifSound, setNotifSound] = useState(() => {
     try {
       return localStorage.getItem(soundStorageKey) || 'ON';
-    } catch (e) {
+    } catch (_e) {
       return 'ON';
     }
   });
 
-  const [templates, setTemplates] = useState({
-    invoiceWhatsappTemplate: '',
-    ledgerWhatsappTemplate: '',
-    outstandingReminderTemplate: '',
-  });
+  const [templatesDraft, setTemplatesDraft] = useState(null);
+
+  const defaultTemplates = {
+    invoiceWhatsappTemplate:
+      s?.invoiceWhatsappTemplate ||
+      'Dear {{CUSTOMER_NAME}},\n\nThank you for purchasing from {{SHOP_NAME}}.\n\nInvoice No: {{INVOICE_NO}}\nInvoice Amount: ₹ {{AMOUNT}}\n\nPayment Link:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
+    ledgerWhatsappTemplate:
+      s?.ledgerWhatsappTemplate ||
+      '🌾 {{SHOP_NAME}}\n\nDear {{CUSTOMER_NAME}},\n\nPlease find your ledger statement summary (Period: {{PERIOD}}):\n\nTotal Purchases: ₹ {{TOTAL_PURCHASES}}\nTotal Paid: ₹ {{TOTAL_PAID}}\nOutstanding Amount: ₹ {{OUTSTANDING}}\n\nTo make payment instantly, click the link below:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
+    outstandingReminderTemplate:
+      s?.outstandingReminderTemplate ||
+      '🌾 {{SHOP_NAME}}\n\nDear {{CUSTOMER_NAME}},\n\nThis is a friendly reminder regarding your outstanding bill balance of ₹ {{OUTSTANDING}}.\n\nPayment Link:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
+  };
+  const templates = templatesDraft ?? defaultTemplates;
+  const setTemplates = (updater) =>
+    setTemplatesDraft((prev) => {
+      const current = prev ?? defaultTemplates;
+      return typeof updater === 'function' ? updater(current) : updater;
+    });
 
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-
-  useEffect(() => {
-    if (s && Object.keys(s).length > 0) {
-      setTemplates({
-        invoiceWhatsappTemplate:
-          s.invoiceWhatsappTemplate ||
-          'Dear {{CUSTOMER_NAME}},\n\nThank you for purchasing from {{SHOP_NAME}}.\n\nInvoice No: {{INVOICE_NO}}\nInvoice Amount: ₹ {{AMOUNT}}\n\nPayment Link:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
-        ledgerWhatsappTemplate:
-          s.ledgerWhatsappTemplate ||
-          '🌾 {{SHOP_NAME}}\n\nDear {{CUSTOMER_NAME}},\n\nPlease find your ledger statement summary (Period: {{PERIOD}}):\n\nTotal Purchases: ₹ {{TOTAL_PURCHASES}}\nTotal Paid: ₹ {{TOTAL_PAID}}\nOutstanding Amount: ₹ {{OUTSTANDING}}\n\nTo make payment instantly, click the link below:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
-        outstandingReminderTemplate:
-          s.outstandingReminderTemplate ||
-          '🌾 {{SHOP_NAME}}\n\nDear {{CUSTOMER_NAME}},\n\nThis is a friendly reminder regarding your outstanding bill balance of ₹ {{OUTSTANDING}}.\n\nPayment Link:\n{{UPI_PAYMENT_LINK}}\n\nThank you.\n{{SHOP_NAME}}\nPhone: {{SHOP_MOBILE}}',
-      });
-    }
-  }, [s]);
 
   const toggleSound = (mode) => {
     setNotifSound(mode);
     try {
       localStorage.setItem(soundStorageKey, mode);
-    } catch (e) {}
+    } catch (_e) {
+      /* ignore localStorage quota/access error */
+    }
     toast.info(`Notification sound preference set to ${mode}`);
     setSuccessMsg(`Notification sound preference set to ${mode}!`);
     setTimeout(() => setSuccessMsg(''), 3000);
@@ -62,7 +62,8 @@ export default function NotificationsPage() {
   const saveMutation = useMutation({
     mutationFn: (data) => settingService.updateSettings(data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['shop-settings-profile']);
+      setTemplatesDraft(null);
+      queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
       toast.success('Notification settings updated successfully');
       setSuccessMsg('Settings updated successfully!');
       setErrorMsg('');

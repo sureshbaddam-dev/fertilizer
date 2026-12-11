@@ -52,16 +52,16 @@ export const pushNotificationService = {
         userAgent,
         deviceType,
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     logger.info(`📱 Push subscription saved/updated for User ${userId} (${deviceType})`);
     return updatedSub;
   },
 
-  async removeSubscription(endpoint) {
-    if (!endpoint) return;
-    await PushSubscription.deleteOne({ endpoint });
+  async removeSubscription(userId, endpoint) {
+    if (!userId || typeof endpoint !== 'string' || !endpoint) return;
+    await PushSubscription.deleteOne({ endpoint, userId });
     logger.info(`🗑️ Removed push subscription: ${endpoint.slice(-15)}`);
   },
 
@@ -137,7 +137,7 @@ export const pushNotificationService = {
     } else if (targetAudience === 'DEMO_USERS') {
       const demoSubs = await UserSubscription.find({
         status: 'ACTIVE',
-        activationType: 'DEMO',
+        $or: [{ subscriptionType: 'DEMO' }, { paymentStatus: 'DEMO' }],
       }).select('userId');
       const demoUserIds = demoSubs.map((s) => s.userId);
       if (demoUserIds.length === 0) return;

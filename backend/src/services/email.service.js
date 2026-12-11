@@ -115,7 +115,7 @@ export const emailService = {
     if (!brevoApiKey) {
       const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
       if (isDev) {
-        logger.info(`[Signup OTP Dev Console] Recipient: ${cleanToEmail} | OTP Code: ${otp}`);
+        logger.info(`[Signup OTP Dev Console] Recipient: ${cleanToEmail} | OTP dispatched`);
         return { sent: true, provider: 'dev_console' };
       }
       throw new Error('BREVO_API_KEY is missing in backend environment configuration.');
@@ -162,6 +162,15 @@ export const emailService = {
       logger.error(`[Brevo API] Execution failed for ${cleanToEmail}: ${apiErr.message}`);
       throw apiErr;
     }
+  },
+
+  async sendPasswordResetOtpEmail({ toEmail, toName, otp }) {
+    if (!toEmail || typeof toEmail !== 'string' || !toEmail.trim() || !toEmail.includes('@')) {
+      throw new Error('Valid recipient email address (toEmail) is required for password reset OTP delivery');
+    }
+    const cleanToEmail = toEmail.trim().toLowerCase();
+    logger.info(`[Password Reset OTP] Initiating reset OTP email delivery to recipient: ${cleanToEmail}`);
+    return await this.sendBrevoOtpEmail({ toEmail: cleanToEmail, toName, otp });
   },
 
   async sendVerificationEmail(toEmail, verifyUrl) {

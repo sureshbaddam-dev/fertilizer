@@ -1,4 +1,3 @@
-import React from 'react';
 import { Plus } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { resolveEffectiveDiscount } from '../../utils/pricing';
@@ -21,15 +20,12 @@ export default function ProductCard({ product, onQuickAdd }) {
 
   const hasDiscount = discountVal > 0;
 
-  let discountedPrice = priceVal;
   let discountBadgeText = '';
 
   if (hasDiscount) {
     if (discountType === 'Percentage') {
-      discountedPrice = priceVal - (priceVal * discountVal / 100);
       discountBadgeText = `${discountVal}% OFF`;
     } else {
-      discountedPrice = Math.max(0, priceVal - discountVal);
       discountBadgeText = `₹${discountVal} OFF`;
     }
   }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, X, AlertTriangle, Clock, AlertOctagon, PackageX } from 'lucide-react';
 import { productService } from '../../services/productService';

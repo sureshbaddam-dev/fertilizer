@@ -1,21 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   ThumbsUp,
   ThumbsDown,
   CheckCircle2,
   FileText,
-  Package,
   Plus,
   Search,
   Printer,
   Share2,
-  CreditCard,
   Percent,
   Check,
-  HelpCircle,
-  Clock,
-  UserCheck,
 } from 'lucide-react';
 import { HELP_ARTICLES } from '../data/helpArticlesData';
 import BrandLogo from '../../../components/common/BrandLogo';

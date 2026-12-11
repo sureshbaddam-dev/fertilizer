@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus, X, AlertCircle, Check } from 'lucide-react';
 import { customerService } from '../../services/customerService';
@@ -13,6 +13,8 @@ export default function AddCustomerModal({ isOpen, onClose, onCustomerCreated })
     village: '',
     mandal: '',
     district: '',
+    openingBalance: '',
+    openingBalanceType: 'DUE',
   });
 
   const [saving, setSaving] = useState(false);
@@ -66,6 +68,9 @@ export default function AddCustomerModal({ isOpen, onClose, onCustomerCreated })
         mandal: trimmedMandal,
         district: trimmedDistrict,
         customerType: 'ADDED',
+        ...(Number(formData.openingBalance) > 0
+          ? { openingBalance: Number(formData.openingBalance), openingBalanceType: formData.openingBalanceType }
+          : {}),
       });
 
       const newCustomer = response?.data?.customer || response?.data?.data?.customer;
@@ -215,7 +220,32 @@ export default function AddCustomerModal({ isOpen, onClose, onCustomerCreated })
             </div>
           </div>
 
-
+          {/* Opening balance from before using VEDIXA */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-gray-700 block">Opening Balance (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={formData.openingBalance}
+                onChange={(e) => setFormData({ ...formData, openingBalance: e.target.value })}
+                placeholder="0"
+                className={commonInputClass}
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-gray-700 block">Balance Type</label>
+              <select
+                value={formData.openingBalanceType}
+                onChange={(e) => setFormData({ ...formData, openingBalanceType: e.target.value })}
+                className={commonInputClass}
+              >
+                <option value="DUE">Customer owes (Due)</option>
+                <option value="ADVANCE">Customer paid in advance</option>
+              </select>
+            </div>
+          </div>
 
           {/* Action Buttons */}
           <div className="pt-3 flex items-center justify-end gap-2 border-t border-gray-100">

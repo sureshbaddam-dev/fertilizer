@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search, X, Image as ImageIcon, Check, Loader2, Sparkles, AlertCircle, RefreshCw } from 'lucide-react';
 import { productService } from '../../services/productService';
@@ -12,15 +12,29 @@ export default function CloudinaryProductImageModal({
   category = '',
   onSelectImage,
 }) {
+  if (!isOpen) return null;
+
+  return (
+    <CloudinaryProductImageModalContent
+      key={`${initialQuery}-${brand}-${category}`}
+      onClose={onClose}
+      initialQuery={initialQuery}
+      brand={brand}
+      category={category}
+      onSelectImage={onSelectImage}
+    />
+  );
+}
+
+function CloudinaryProductImageModalContent({
+  onClose,
+  initialQuery = '',
+  brand = '',
+  category = '',
+  onSelectImage,
+}) {
   const [searchTerm, setSearchTerm] = useState(initialQuery);
   const debouncedSearch = useDebounce(searchTerm, 300);
-
-  // Sync initial query when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setSearchTerm(initialQuery);
-    }
-  }, [isOpen, initialQuery]);
 
   // Fetch images from Cloudinary shared product images
   const {
@@ -33,13 +47,11 @@ export default function CloudinaryProductImageModal({
   } = useQuery({
     queryKey: ['cloudinary-product-images-search', debouncedSearch, brand, category],
     queryFn: () => productService.searchCloudinaryProductImages({ query: debouncedSearch, brand, category, limit: 24 }),
-    enabled: Boolean(isOpen),
+    enabled: true,
     staleTime: 0,
     refetchOnMount: 'always',
     retry: 1,
   });
-
-  if (!isOpen) return null;
 
   const images = libraryData?.data?.images || libraryData?.images || [];
   const totalResults = libraryData?.data?.total ?? libraryData?.total ?? images.length;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Outlet, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import PageLayout from '../components/layout/PageLayout';
 import PageTracker from '../components/PageTracker';
@@ -19,30 +19,17 @@ export default function MainLayout() {
   const [quickAddedProduct, setQuickAddedProduct] = useState(null);
 
   const isDashboardRoute = location.pathname === '/' || location.pathname === '/dashboard';
+  const effectiveIsBillingOpen = isDashboardRoute && (isBillingOpen || Boolean(location.state?.openBillingDrawer));
 
   // Open billing drawer + navigate to dashboard if triggered on another route
-  const triggerGlobalBilling = () => {
+  const triggerGlobalBilling = useCallback(() => {
     if (!isDashboardRoute) {
       navigate('/dashboard', { state: { openBillingDrawer: true } });
     }
     setIsBillingOpen(true);
-  };
+  }, [isDashboardRoute, navigate]);
 
-  // 1. Consume navigation state to open drawer on dashboard mount (UNCONDITIONAL HOOK)
-  useEffect(() => {
-    if (isDashboardRoute && location.state?.openBillingDrawer) {
-      setIsBillingOpen(true);
-    }
-  }, [isDashboardRoute, location.state]);
-
-  // 2. Automatically close Billing Drawer whenever user navigates away from Dashboard (UNCONDITIONAL HOOK)
-  useEffect(() => {
-    if (!isDashboardRoute && isBillingOpen) {
-      setIsBillingOpen(false);
-    }
-  }, [isDashboardRoute, isBillingOpen]);
-
-  // 3. Global F2 Key Listener (UNCONDITIONAL HOOK)
+  // Global F2 Key Listener (UNCONDITIONAL HOOK)
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'F2') {
@@ -52,7 +39,7 @@ export default function MainLayout() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [location.pathname, isDashboardRoute]);
+  }, [triggerGlobalBilling]);
 
   const handleToggleSidebar = () => {
     setSidebarOpen((prev) => !prev);
@@ -68,6 +55,9 @@ export default function MainLayout() {
 
   const handleCloseNewBill = () => {
     setIsBillingOpen(false);
+    if (location.state?.openBillingDrawer) {
+      navigate(location.pathname, { replace: true, state: {} });
+    }
   };
 
   const handleQuickAddProduct = (product) => {
@@ -115,7 +105,7 @@ export default function MainLayout() {
   return (
     <PageLayout
       sidebarOpen={sidebarOpen}
-      isBillingOpen={isBillingOpen}
+      isBillingOpen={effectiveIsBillingOpen}
       onToggleSidebar={handleToggleSidebar}
       onCloseSidebarMobile={handleCloseSidebarMobile}
       onOpenNewBill={handleOpenNewBill}
@@ -124,7 +114,7 @@ export default function MainLayout() {
       quickAddedProduct={quickAddedProduct}
     >
       <PageTracker />
-      <Outlet context={{ onOpenNewBill: handleOpenNewBill, onQuickAddProduct: handleQuickAddProduct, isBillingOpen }} />
+      <Outlet context={{ onOpenNewBill: handleOpenNewBill, onQuickAddProduct: handleQuickAddProduct, isBillingOpen: effectiveIsBillingOpen }} />
     </PageLayout>
   );
 }

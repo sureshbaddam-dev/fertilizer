@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 import { User } from '../../auth/user.model.js';
 import { UserSubscription } from '../../subscription/userSubscription.model.js';
 import { SubscriptionPlan } from '../../subscription/subscriptionPlan.model.js';
@@ -19,6 +20,8 @@ import { pushNotificationService } from '../../notifications/services/pushNotifi
 import { getHourlyAnalyticsToday, getTopPagesBreakdown, getRecentActivityTimeline } from '../middlewares/visitorTracking.middleware.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
+import { createSafeSearchRegex, sanitizeSearchInput } from '../../../utils/regex.utils.js';
+import { redisService } from '../../../services/redis.service.js';
 
 export const logAdminAuditAction = async ({
   adminId,
@@ -34,8 +37,8 @@ export const logAdminAuditAction = async ({
   req = null,
 }) => {
   try {
-    const ipAddress = req?.headers['x-forwarded-for'] || req?.socket?.remoteAddress || '';
-    const userAgent = req?.headers['user-agent'] || '';
+    const ipAddress = req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '';
+    const userAgent = req?.headers?.['user-agent'] || '';
 
     await AdminAuditLog.create({
       adminId,
@@ -108,7 +111,8 @@ export const getOrCreateSubscriptionSettings = async () => {
 const ADMIN_ROLES = ['admin', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
 
 export const getMerchantUserFilter = () => {
-  const envAdminPhone = process.env.ADMIN_PHONE_NUMBER || '+919848081875';
+  const envAdminPhone = (process.env.ADMIN_PHONE_NUMBER || '').trim();
+  if (!envAdminPhone) return { role: { $nin: ADMIN_ROLES } };
   const cleanAdminPhone = envAdminPhone.replace(/\D/g, '');
   const last10AdminPhone = cleanAdminPhone.slice(-10);
 
@@ -234,15 +238,15 @@ export const adminService = {
     const now = new Date();
 
     if (search) {
-      const cleanSearch = String(search).trim();
-      const escapedSearch = cleanSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const searchRegex = new RegExp(escapedSearch, 'i');
+      const cleanSearch = sanitizeSearchInput(search, 100, 'Search query');
+      const searchRegex = createSafeSearchRegex(cleanSearch, 'i', 100, 'Search query');
 
-      query.$or = [
-        { ownerName: searchRegex },
-        { mobile: searchRegex },
-        { email: searchRegex },
-      ];
+      if (searchRegex) {
+        query.$or = [
+          { ownerName: searchRegex },
+          { mobile: searchRegex },
+          { email: searchRegex },
+        ];
 
       // Safe canonical User _id search
       if (mongoose.Types.ObjectId.isValid(cleanSearch)) {
@@ -260,6 +264,7 @@ export const adminService = {
         }
       } catch (_e) {
         // Ignore shop lookup error
+      }
       }
     }
 
@@ -406,12 +411,42 @@ export const adminService = {
   },
 
   toggleUserStatus: async (userId, isActive, adminUser, req) => {
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      throw new AppError('Invalid user ID', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (typeof isActive !== 'boolean') {
+      throw new AppError('isActive must be a boolean', HTTP_STATUS.BAD_REQUEST);
+    }
+
     const user = await User.findById(userId);
-    if (!user) throw new Error('User not found');
+    if (!user) throw new AppError('User not found', HTTP_STATUS.NOT_FOUND);
+
+    // Prevent self-deactivation
+    if (String(user._id) === String(adminUser._id)) {
+      throw new AppError('Cannot deactivate your own account', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    // If target user is an admin, only super_admin can modify their status
+    const ADMIN_ROLES = ['admin', 'super_admin', 'finance_admin', 'support_admin'];
+    if (ADMIN_ROLES.includes(user.role)) {
+      const callerRole = String(adminUser?.role || '').toLowerCase().trim();
+      if (callerRole !== 'super_admin') {
+        throw new AppError('Only super admin can modify status of an admin account', HTTP_STATUS.FORBIDDEN);
+      }
+    }
 
     const oldVal = user.isActive;
     user.isActive = isActive;
     await user.save();
+
+    if (!isActive) {
+      await Promise.all([
+        redisService.del(`cache:sub:${userId}`).catch(() => {}),
+        redisService.del(`refresh_token:${userId}`).catch(() => {}),
+      ]);
+    } else {
+      await redisService.del(`cache:sub:${userId}`).catch(() => {});
+    }
 
     await logAdminAuditAction({
       adminId: adminUser._id,
@@ -427,7 +462,9 @@ export const adminService = {
       req,
     });
 
-    return user;
+    const sanitized = user.toObject ? user.toObject() : { ...user };
+    delete sanitized.passwordHash;
+    return sanitized;
   },
 
   // 4. ADMIN-GRANTED SUBSCRIPTION & DEMOS
@@ -454,10 +491,12 @@ export const adminService = {
     const durationLabel = `${durationMonths} Month${durationMonths > 1 ? 's' : ''}`;
 
     if (sub) {
+      sub.subscriptionType = 'ADMIN_GRANTED';
       sub.planId = plan._id;
       sub.planCode = 'FERTILIZER_ERP';
       sub.planName = 'Fertilizer ERP';
       sub.status = 'ACTIVE';
+      sub.subscriptionStatus = 'SUBSCRIPTION_ACTIVE';
       sub.startDate = sub.startDate || now;
       sub.expiryDate = expiryDate;
       sub.amountPaid = amountPaid;
@@ -470,10 +509,12 @@ export const adminService = {
     } else {
       sub = await UserSubscription.create({
         userId: user._id,
+        subscriptionType: 'ADMIN_GRANTED',
         planId: plan._id,
         planCode: 'FERTILIZER_ERP',
         planName: 'Fertilizer ERP',
         status: 'ACTIVE',
+        subscriptionStatus: 'SUBSCRIPTION_ACTIVE',
         startDate: now,
         expiryDate,
         amountPaid,
@@ -514,6 +555,12 @@ export const adminService = {
       details: `Granted ${durationLabel} subscription extension to ${user.ownerName} (${user.mobile}) for ₹${amountPaid}. Reason: ${reason}`,
       req,
     });
+
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
 
     return sub;
   },
@@ -564,11 +611,12 @@ export const adminService = {
     const durationLabel = `${finalDemoDays} Days Demo`;
 
     if (sub) {
+      sub.subscriptionType = 'DEMO';
       sub.planId = plan._id;
       sub.planCode = 'FERTILIZER_ERP';
       sub.planName = `Fertilizer ERP (${finalDemoDays}-Day Demo)`;
       sub.status = 'ACTIVE';
-      sub.subscriptionStatus = 'TRIAL_ACTIVE';
+      sub.subscriptionStatus = 'SUBSCRIPTION_ACTIVE';
       sub.startDate = now;
       sub.expiryDate = expiryDate;
       sub.trialExpiresAt = expiryDate;
@@ -582,11 +630,12 @@ export const adminService = {
     } else {
       sub = await UserSubscription.create({
         userId: user._id,
+        subscriptionType: 'DEMO',
         planId: plan._id,
         planCode: 'FERTILIZER_ERP',
         planName: `Fertilizer ERP (${finalDemoDays}-Day Demo)`,
         status: 'ACTIVE',
-        subscriptionStatus: 'TRIAL_ACTIVE',
+        subscriptionStatus: 'SUBSCRIPTION_ACTIVE',
         startDate: now,
         expiryDate,
         trialStartedAt: now,
@@ -631,6 +680,12 @@ export const adminService = {
       req,
     });
 
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
+
     return sub;
   },
 
@@ -659,6 +714,12 @@ export const adminService = {
       req,
     });
 
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
+
     return sub;
   },
 
@@ -686,6 +747,12 @@ export const adminService = {
       newValue: 'ACTIVE',
       req,
     });
+
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
 
     return sub;
   },
@@ -716,6 +783,12 @@ export const adminService = {
       req,
     });
 
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
+
     return sub;
   },
 
@@ -744,6 +817,12 @@ export const adminService = {
       newValue: 'REVOKED',
       req,
     });
+
+    try {
+      await redisService.del(`cache:sub:${userId}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
 
     return sub;
   },
@@ -833,7 +912,21 @@ export const adminService = {
     const todayVisitor = await VisitorAnalytics.findOne({ dateStr: todayStr });
     const hourlyToday = getHourlyAnalyticsToday();
 
+    // Aggregates both modern uniqueVisitors counter and historical visitorIps arrays safely
     const totalVisitorsAgg = await VisitorAnalytics.aggregate([
+      {
+        $project: {
+          totalHits: 1,
+          uniqueVisitors: {
+            $cond: {
+              if: { $gt: [{ $ifNull: ['$uniqueVisitors', 0] }, 0] },
+              then: '$uniqueVisitors',
+              else: { $size: { $ifNull: ['$visitorIps', []] } },
+            },
+          },
+          returningVisitors: 1,
+        },
+      },
       {
         $group: {
           _id: null,
@@ -847,8 +940,9 @@ export const adminService = {
     const totalRegistrations = await User.countDocuments(getMerchantUserFilter());
     const totalPaidUsers = await UserSubscription.countDocuments({ status: 'ACTIVE', amountPaid: { $gt: 0 } });
 
+    const todayUniqueCountVal = todayVisitor?.uniqueVisitors || (Array.isArray(todayVisitor?.visitorIps) ? todayVisitor.visitorIps.length : 0);
     const totalHitsCount = totalVisitorsAgg[0]?.totalHits || todayVisitor?.totalHits || 0;
-    const totalUniqueCount = totalVisitorsAgg[0]?.uniqueVisitors || todayVisitor?.uniqueVisitors || 0;
+    const totalUniqueCount = totalVisitorsAgg[0]?.uniqueVisitors || todayUniqueCountVal || 0;
     const totalReturningCount = totalVisitorsAgg[0]?.returningVisitors || todayVisitor?.returningVisitors || 0;
 
     const regConversionRate = totalHitsCount > 0 ? ((totalRegistrations / Math.max(1, totalUniqueCount)) * 100).toFixed(1) : '0.0';
@@ -867,11 +961,24 @@ export const adminService = {
       timeSeriesData = last7.reverse().map((v) => ({
         label: v.dateStr,
         hits: v.totalHits,
-        unique: v.uniqueVisitors,
+        unique: v.uniqueVisitors || (Array.isArray(v.visitorIps) ? v.visitorIps.length : 0),
         returning: v.returningVisitors,
       }));
     } else if (period === 'YEAR') {
       const last12Months = await VisitorAnalytics.aggregate([
+        {
+          $project: {
+            dateStr: 1,
+            totalHits: 1,
+            uniqueVisitors: {
+              $cond: {
+                if: { $gt: [{ $ifNull: ['$uniqueVisitors', 0] }, 0] },
+                then: '$uniqueVisitors',
+                else: { $size: { $ifNull: ['$visitorIps', []] } },
+              },
+            },
+          },
+        },
         {
           $group: {
             _id: { $substr: ['$dateStr', 0, 7] }, // YYYY-MM
@@ -893,7 +1000,7 @@ export const adminService = {
       timeSeriesData = last30.reverse().map((v) => ({
         label: v.dateStr,
         hits: v.totalHits,
-        unique: v.uniqueVisitors,
+        unique: v.uniqueVisitors || (Array.isArray(v.visitorIps) ? v.visitorIps.length : 0),
         returning: v.returningVisitors,
       }));
     }
@@ -902,7 +1009,7 @@ export const adminService = {
       topPages: getTopPagesBreakdown(),
       recentActivity: getRecentActivityTimeline(),
       todayHits: todayVisitor?.totalHits || 0,
-      todayUnique: todayVisitor?.uniqueVisitors || 0,
+      todayUnique: todayUniqueCountVal,
       todayReturning: todayVisitor?.returningVisitors || 0,
       totalHits: totalHitsCount,
       totalUnique: totalUniqueCount,
@@ -940,17 +1047,48 @@ export const adminService = {
   },
 
   createAdminUser: async (adminData, currentAdmin, req) => {
-    const existing = await User.findOne({ mobile: adminData.mobile });
-    if (existing) throw new Error('Mobile number already registered');
+    const callerRole = String(currentAdmin?.role || '').toLowerCase().trim();
+    if (!['super_admin', 'admin'].includes(callerRole)) {
+      throw new AppError('Unauthorized to create admin users', HTTP_STATUS.FORBIDDEN);
+    }
 
-    const passwordHash = await User.schema.methods.comparePassword ? await (await import('bcryptjs')).default.hash(adminData.password, 10) : '';
+    if (!adminData?.ownerName || !adminData?.mobile || !adminData?.password) {
+      throw new AppError('Name, mobile, and password are required', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const targetRole = String(adminData.role || 'admin').toLowerCase().trim();
+    const ALLOWED_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
+    if (!ALLOWED_ADMIN_ROLES.includes(targetRole)) {
+      throw new AppError(`Invalid admin role. Must be one of: ${ALLOWED_ADMIN_ROLES.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+
+    // Role escalation prevention: only super_admin can create admin or super_admin
+    if (callerRole !== 'super_admin' && (targetRole === 'super_admin' || targetRole === 'admin')) {
+      throw new AppError('Only super admin can create admin or super admin accounts', HTTP_STATUS.FORBIDDEN);
+    }
+
+    const mobile = String(adminData.mobile).trim();
+    const existing = await User.findOne({ mobile });
+    if (existing) {
+      throw new AppError('Mobile number already registered', HTTP_STATUS.CONFLICT);
+    }
+
+    if (adminData.email) {
+      const email = String(adminData.email).trim().toLowerCase();
+      const existingEmail = await User.findOne({ email });
+      if (existingEmail) {
+        throw new AppError('Email already registered', HTTP_STATUS.CONFLICT);
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(adminData.password, 10);
 
     const newAdmin = await User.create({
-      ownerName: adminData.ownerName,
-      mobile: adminData.mobile,
-      email: adminData.email || '',
+      ownerName: String(adminData.ownerName).trim(),
+      mobile,
+      email: adminData.email ? String(adminData.email).trim().toLowerCase() : '',
       passwordHash,
-      role: adminData.role || 'admin',
+      role: targetRole,
       isMobileVerified: true,
       isActive: true,
     });
@@ -967,7 +1105,161 @@ export const adminService = {
       req,
     });
 
-    return newAdmin;
+    const sanitized = newAdmin.toObject ? newAdmin.toObject() : { ...newAdmin };
+    delete sanitized.passwordHash;
+    return sanitized;
+  },
+
+  updateAdminRole: async (adminId, role, currentAdmin, req) => {
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      throw new AppError('Invalid admin ID', HTTP_STATUS.BAD_REQUEST);
+    }
+    const callerRole = String(currentAdmin?.role || '').toLowerCase().trim();
+    if (callerRole !== 'super_admin') {
+      throw new AppError('Only super admin can modify admin roles', HTTP_STATUS.FORBIDDEN);
+    }
+
+    const targetAdmin = await User.findById(adminId);
+    if (!targetAdmin) {
+      throw new AppError('Admin user not found', HTTP_STATUS.NOT_FOUND);
+    }
+
+    const ALLOWED_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
+    if (!ALLOWED_ADMIN_ROLES.includes(String(targetAdmin.role).toLowerCase())) {
+      throw new AppError('Target user is not an admin', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    if (String(targetAdmin._id) === String(currentAdmin._id)) {
+      throw new AppError('Cannot modify your own admin role', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const newRole = String(role || '').toLowerCase().trim();
+    if (!ALLOWED_ADMIN_ROLES.includes(newRole)) {
+      throw new AppError(`Invalid role. Must be one of: ${ALLOWED_ADMIN_ROLES.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const oldRole = targetAdmin.role;
+    targetAdmin.role = newRole;
+    await targetAdmin.save();
+
+    await Promise.all([
+      redisService.del(`cache:sub:${targetAdmin._id}`).catch(() => {}),
+      redisService.del(`refresh_token:${targetAdmin._id}`).catch(() => {}),
+    ]);
+
+    await logAdminAuditAction({
+      adminId: currentAdmin._id,
+      adminName: currentAdmin.ownerName,
+      adminRole: currentAdmin.role,
+      action: 'UPDATE_ADMIN_ROLE',
+      targetType: 'ADMIN',
+      targetId: targetAdmin._id,
+      targetName: targetAdmin.ownerName,
+      details: `Super Admin ${currentAdmin.ownerName} changed role of ${targetAdmin.ownerName} from ${oldRole} to ${newRole}.`,
+      oldValue: oldRole,
+      newValue: newRole,
+      req,
+    });
+
+    const sanitized = targetAdmin.toObject ? targetAdmin.toObject() : { ...targetAdmin };
+    delete sanitized.passwordHash;
+    return sanitized;
+  },
+
+  updateAdminStatus: async (adminId, isActive, currentAdmin, req) => {
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      throw new AppError('Invalid admin ID', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (typeof isActive !== 'boolean') {
+      throw new AppError('isActive must be a boolean', HTTP_STATUS.BAD_REQUEST);
+    }
+    const callerRole = String(currentAdmin?.role || '').toLowerCase().trim();
+    if (callerRole !== 'super_admin') {
+      throw new AppError('Only super admin can modify admin account status', HTTP_STATUS.FORBIDDEN);
+    }
+
+    const targetAdmin = await User.findById(adminId);
+    if (!targetAdmin) {
+      throw new AppError('Admin user not found', HTTP_STATUS.NOT_FOUND);
+    }
+
+    if (String(targetAdmin._id) === String(currentAdmin._id)) {
+      throw new AppError('Cannot deactivate your own admin account', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const oldStatus = targetAdmin.isActive;
+    targetAdmin.isActive = isActive;
+    await targetAdmin.save();
+
+    await Promise.all([
+      redisService.del(`cache:sub:${targetAdmin._id}`).catch(() => {}),
+      ...(isActive ? [] : [redisService.del(`refresh_token:${targetAdmin._id}`).catch(() => {})]),
+    ]);
+
+    await logAdminAuditAction({
+      adminId: currentAdmin._id,
+      adminName: currentAdmin.ownerName,
+      adminRole: currentAdmin.role,
+      action: isActive ? 'ADMIN_ACTIVATED' : 'ADMIN_DEACTIVATED',
+      targetType: 'ADMIN',
+      targetId: targetAdmin._id,
+      targetName: targetAdmin.ownerName,
+      details: `Super Admin ${currentAdmin.ownerName} set status of ${targetAdmin.ownerName} to ${isActive ? 'Active' : 'Deactivated'}.`,
+      oldValue: oldStatus,
+      newValue: isActive,
+      req,
+    });
+
+    const sanitized = targetAdmin.toObject ? targetAdmin.toObject() : { ...targetAdmin };
+    delete sanitized.passwordHash;
+    return sanitized;
+  },
+
+  deleteAdminUser: async (adminId, currentAdmin, req) => {
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      throw new AppError('Invalid admin ID', HTTP_STATUS.BAD_REQUEST);
+    }
+    const callerRole = String(currentAdmin?.role || '').toLowerCase().trim();
+    if (callerRole !== 'super_admin') {
+      throw new AppError('Only super admin can delete admin users', HTTP_STATUS.FORBIDDEN);
+    }
+
+    const targetAdmin = await User.findById(adminId);
+    if (!targetAdmin) {
+      throw new AppError('Admin user not found', HTTP_STATUS.NOT_FOUND);
+    }
+
+    if (String(targetAdmin._id) === String(currentAdmin._id)) {
+      throw new AppError('Cannot delete your own admin account', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    if (targetAdmin.role === 'super_admin') {
+      const superAdminCount = await User.countDocuments({ role: 'super_admin' });
+      if (superAdminCount <= 1) {
+        throw new AppError('Cannot delete the last remaining super admin', HTTP_STATUS.BAD_REQUEST);
+      }
+    }
+
+    await User.findByIdAndDelete(adminId);
+
+    await Promise.all([
+      redisService.del(`cache:sub:${targetAdmin._id}`).catch(() => {}),
+      redisService.del(`refresh_token:${targetAdmin._id}`).catch(() => {}),
+    ]);
+
+    await logAdminAuditAction({
+      adminId: currentAdmin._id,
+      adminName: currentAdmin.ownerName,
+      adminRole: currentAdmin.role,
+      action: 'DELETE_ADMIN_USER',
+      targetType: 'ADMIN',
+      targetId: targetAdmin._id,
+      targetName: targetAdmin.ownerName,
+      details: `Super Admin ${currentAdmin.ownerName} deleted admin user ${targetAdmin.ownerName} (role: ${targetAdmin.role}).`,
+      req,
+    });
+
+    return { success: true, message: 'Admin deleted successfully' };
   },
 
   // 9. NOTIFICATIONS
@@ -1126,10 +1418,15 @@ export const adminService = {
   },
 
   updateSystemSetting: async (key, value, adminUser, req) => {
+    const callerRole = String(adminUser?.role || '').toLowerCase().trim();
+    if (callerRole !== 'super_admin') {
+      throw new AppError('Only super admin can update system settings', HTTP_STATUS.FORBIDDEN);
+    }
+
     const setting = await SystemSetting.findOneAndUpdate(
       { key },
       { key, value },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     // Sync subscriptionSystemEnabled with SubscriptionSettings document as well

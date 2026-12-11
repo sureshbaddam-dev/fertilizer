@@ -40,6 +40,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       select: false,
     },
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
     isMobileVerified: {
       type: Boolean,
       default: false,
@@ -60,12 +64,22 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['admin', 'owner', 'staff', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'],
+      enum: ['admin', 'owner', 'staff', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN', 'finance_admin', 'support_admin'],
       default: 'owner',
     },
     isActive: {
       type: Boolean,
       default: true,
+    },
+    // Admin sessions: raising the version ends all of them; only the latest refresh token (hashed) is valid
+    adminSessionVersion: {
+      type: Number,
+      default: 0,
+    },
+    adminRefreshJtiHash: {
+      type: String,
+      default: null,
+      select: false,
     },
     currentRefreshToken: {
       type: String,

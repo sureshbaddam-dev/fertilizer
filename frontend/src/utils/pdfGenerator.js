@@ -1,12 +1,46 @@
-import { getItemUnitPrice, formatItemDiscount, normalizeMoney } from './pricing.js';
-import { formatCustomerLedgerAddress } from './statementCalculator.js';
+import { getItemUnitPrice, formatItemDiscount, normalizeMoney, formatCurrency } from './pricing.js';
+import { formatCustomerLedgerAddress, formatInvoiceCustomerAddress } from './statementCalculator.js';
+import { buildFullShopAddress } from './invoicePrintHelper.js';
 import { VEDIXA_LOGO_BASE64 } from './vedixaLogoBase64.js';
+
+export { buildFullShopAddress };
 
 async function getJsPdf() {
   const { default: jsPDF } = await import('jspdf');
   const autoTableModule = await import('jspdf-autotable');
   const autoTable = autoTableModule.default || autoTableModule;
   return { jsPDF, autoTable };
+}
+
+function printPdfDoc(doc) {
+  const blobUrl = doc.output('bloburl');
+
+  let iframe = document.getElementById('vedixa-pdf-print-iframe');
+  if (!iframe) {
+    iframe = document.createElement('iframe');
+    iframe.id = 'vedixa-pdf-print-iframe';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0px';
+    iframe.style.height = '0px';
+    iframe.style.border = 'none';
+    document.body.appendChild(iframe);
+  }
+
+  return new Promise((resolve) => {
+    iframe.src = blobUrl;
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+        resolve(true);
+      } catch (err) {
+        console.error('Print iframe error:', err);
+        resolve(false);
+      }
+    };
+  });
 }
 
 /**
@@ -111,9 +145,6 @@ export async function buildLedgerPdfDoc(custArg, shopSettingsArg = {}, txsArg = 
   const shopName = (shopSettings?.shopName || shopSettings?.name || 'Agri Solutions Store').trim();
   const custName = customer?.name || customer?.customerName || 'Valued Customer';
   const custMobile = customer?.mobile || customer?.phone || 'N/A';
-  const custVillage = customer?.village || customer?.area || '';
-  const custMandal = customer?.mandal || '';
-  const custDistrict = customer?.district || '';
   const custGstin = customer?.gstin || customer?.gstNumber || '';
 
   const custAddress = formatCustomerLedgerAddress(customer);
@@ -143,12 +174,6 @@ export async function buildLedgerPdfDoc(custArg, shopSettingsArg = {}, txsArg = 
   doc.text(`Customer Phone : ${custMobile}`, 8, 47);
   doc.text(`Customer Address: ${custAddress}`, 8, 52);
   doc.text(`Statement Period: ${periodStr || 'All Time'} | Generated: ${todayFormatted}${custGstin ? ` | GSTIN: ${custGstin}` : ''}`, 8, 57);
-
-  const formatCurrency = (value) =>
-    `Rs. ${Math.round(Number(value || 0)).toLocaleString('en-IN', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    })}`;
 
   // 3. ACCOUNT FINANCIAL SUMMARY BOX
   const totPurchases = Number(totals?.totalPurchases ?? (customer?.totalPurchases ?? 0));
@@ -350,30 +375,7 @@ export async function generateLedgerPdf(customer, shopSettings, filteredTransact
  */
 export async function printLedgerPdf(customer, shopSettings, filteredTransactions, totals, periodStr) {
   const doc = await buildLedgerPdfDoc(customer, shopSettings, filteredTransactions, totals, periodStr);
-  const blobUrl = doc.output('bloburl');
-
-  let iframe = document.getElementById('vedixa-pdf-print-iframe');
-  if (!iframe) {
-    iframe = document.createElement('iframe');
-    iframe.id = 'vedixa-pdf-print-iframe';
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0px';
-    iframe.style.height = '0px';
-    iframe.style.border = 'none';
-    document.body.appendChild(iframe);
-  }
-
-  iframe.src = blobUrl;
-  iframe.onload = () => {
-    try {
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-    } catch (err) {
-      console.error('Print iframe error:', err);
-    }
-  };
+  return printPdfDoc(doc);
 }
 
 /**
@@ -389,25 +391,12 @@ export async function buildMonthlyStatementPdfDoc(customerArg = {}, shopSettings
   const monthlyData = monthlyDataArg || {};
 
   const shopName = (shopSettings.shopName || shopSettings.name || 'Agri Solutions Store').trim();
-  const address = (shopSettings.address || '').trim();
-  const mobile = (shopSettings.mobile || shopSettings.phone || '').trim();
-  const gstin = (shopSettings.gstNumber || shopSettings.gstin || '').trim();
-  const email = (shopSettings.email || '').trim();
 
   const custName = customer?.name || customer?.customerName || 'Valued Customer';
   const custMobile = customer?.mobile || customer?.phone || 'N/A';
-  const custVillage = customer?.village || customer?.area || '';
-  const custMandal = customer?.mandal || '';
-  const custDistrict = customer?.district || '';
   const custAddress = formatCustomerLedgerAddress(customer);
 
   const monthLabel = (monthlyData.monthLabel || new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })).toUpperCase();
-
-  const formatCurrency = (val) =>
-    `Rs. ${Math.round(Number(val || 0)).toLocaleString('en-IN', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    })}`;
 
   const openBal = Number(monthlyData.openingBalance || 0);
   const newPurchases = Number(monthlyData.newPurchases || 0);
@@ -601,49 +590,7 @@ export async function generateMonthlyStatementPdf(customer, shopSettings, monthl
  */
 export async function printMonthlyStatementPdf(customer, shopSettings, monthlyData) {
   const doc = await buildMonthlyStatementPdfDoc(customer, shopSettings, monthlyData);
-  const blobUrl = doc.output('bloburl');
-
-  let iframe = document.getElementById('vedixa-pdf-print-iframe');
-  if (!iframe) {
-    iframe = document.createElement('iframe');
-    iframe.id = 'vedixa-pdf-print-iframe';
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0px';
-    iframe.style.height = '0px';
-    iframe.style.border = 'none';
-    document.body.appendChild(iframe);
-  }
-
-  iframe.src = blobUrl;
-  iframe.onload = () => {
-    try {
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-    } catch (err) {
-      console.error('Print iframe error:', err);
-    }
-  };
-}
-
-export function buildFullShopAddress(shopSettings = {}) {
-  const parts = [];
-  const rawAddr = shopSettings.address || shopSettings.shopAddress || shopSettings.addressLine || '';
-  const village = shopSettings.village || shopSettings.area || '';
-  const mandal = shopSettings.mandal || '';
-  const district = shopSettings.district || '';
-  const state = shopSettings.state || '';
-  const pincode = shopSettings.pincode || shopSettings.pinCode || '';
-
-  if (rawAddr) parts.push(rawAddr.trim());
-  if (village && (!rawAddr || !rawAddr.toLowerCase().includes(village.toLowerCase()))) parts.push(village.trim());
-  if (mandal && (!rawAddr || !rawAddr.toLowerCase().includes(mandal.toLowerCase()))) parts.push(mandal.trim());
-  if (district && (!rawAddr || !rawAddr.toLowerCase().includes(district.toLowerCase()))) parts.push(district.trim());
-  if (state && (!rawAddr || !rawAddr.toLowerCase().includes(state.toLowerCase()))) parts.push(state.trim());
-  if (pincode && (!rawAddr || !rawAddr.includes(String(pincode)))) parts.push(String(pincode).trim());
-
-  return parts.length > 0 ? parts.join(', ') : '-';
+  return printPdfDoc(doc);
 }
 
 /**
@@ -666,13 +613,7 @@ export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
 
   const custName = invoice.customerName || invoice.customer?.name || 'Walk-in Customer';
   const custMobile = invoice.customerMobile || invoice.customer?.mobile || invoice.customer?.phone || 'N/A';
-  const custAddress = invoice.customerAddress || invoice.customer?.address || '';
-
-  const formatCurrency = (value) =>
-    `Rs. ${Math.round(Number(value || 0)).toLocaleString('en-IN', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    })}`;
+  const custAddress = formatInvoiceCustomerAddress(invoice, 'N/A');
 
   // 1. TOP HEADER: SHOP & VEDIXA BRANDING
   drawPdfDocumentHeader(doc, shopSettings);
@@ -730,12 +671,22 @@ export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
     const rate = getItemUnitPrice(it);
     const itemGross = qty * rate;
 
-    let disc = Number(it.discountAmount || it.discount || 0);
-    if (disc <= 0 && totalBillDiscount > 0 && rawSubtotal > 0) {
-      disc = Math.round((itemGross / rawSubtotal) * totalBillDiscount * 100) / 100;
+    const disc = Number(it.discountAmount !== undefined && it.discountAmount !== null ? it.discountAmount : (it.discount || 0));
+    let total;
+    if (it.lineTotal !== undefined && it.lineTotal !== null) {
+      total = Number(it.lineTotal);
+    } else if (it.totalAmount !== undefined && it.totalAmount !== null) {
+      total = Number(it.totalAmount);
+    } else if (it.taxableAmount !== undefined && it.taxableAmount !== null) {
+      total = Number(it.taxableAmount) + Number(it.gstAmount || it.taxAmount || 0);
+    } else {
+      let fallbackDisc = disc;
+      if (fallbackDisc <= 0 && totalBillDiscount > 0 && rawSubtotal > 0) {
+        fallbackDisc = Math.round((itemGross / rawSubtotal) * totalBillDiscount * 100) / 100;
+      }
+      total = Math.max(0, itemGross - fallbackDisc);
     }
 
-    const total = Math.max(0, itemGross - disc);
     const discountDisplay = formatItemDiscount(it, disc);
 
     return [
@@ -803,7 +754,17 @@ export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
   const paidAmount = Number(invoice.paidAmount !== undefined ? invoice.paidAmount : (invoice.paid || (statusStr === 'PAID' ? grandTotal : 0)));
   const dueAmount = Number(invoice.dueAmount !== undefined ? invoice.dueAmount : (invoice.due || Math.max(0, grandTotal - paidAmount)));
 
-  const summaryRows = 4 + (productDiscount > 0 ? 1 : 0) + (billDiscount > 0 ? 1 : (discountVal > 0 && productDiscount <= 0 ? 1 : 0)) + 1 + (taxAmount > 0 ? 1 : 0);
+  const hasCgstSgst = Number(invoice.cgstAmount) > 0 || Number(invoice.sgstAmount) > 0;
+  const hasIgst = Number(invoice.igstAmount) > 0;
+  const hasRoundOff = Number(invoice.roundOff || 0) !== 0;
+  const summaryRows =
+    5 +
+    (productDiscount > 0 ? 1 : (discountVal > 0 && billDiscount <= 0 ? 1 : 0)) +
+    (billDiscount > 0 ? 1 : 0) +
+    (taxAmount > 0 ? 1 : 0) +
+    (hasCgstSgst ? 2 : 0) +
+    (hasIgst ? 1 : 0) +
+    (hasRoundOff ? 1 : 0);
   const summaryHeight = 8 + summaryRows * 5;
 
   doc.setFillColor(248, 250, 248);
@@ -842,7 +803,7 @@ export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
   if (billDiscount > 0) {
     currentLineY += 5;
     doc.setTextColor(71, 85, 105);
-    doc.text('Bill Discount:', 114, currentLineY);
+    doc.text(invoice?.billDiscountSource === 'shop' ? 'Shop Discount:' : 'Bill Discount:', 114, currentLineY);
     doc.setTextColor(220, 38, 38);
     doc.text(`- ${formatCurrency(billDiscount)}`, 198, currentLineY, { align: 'right' });
   }
@@ -860,6 +821,22 @@ export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
     doc.text(gstRateDisplay ? `GST / Tax (${gstRateDisplay}):` : 'GST / Tax:', 114, currentLineY);
     doc.setTextColor(15, 23, 42);
     doc.text(`+ ${formatCurrency(taxAmount)}`, 198, currentLineY, { align: 'right' });
+  }
+
+  const summaryLine = (label, value) => {
+    currentLineY += 5;
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, 114, currentLineY);
+    doc.setTextColor(15, 23, 42);
+    doc.text(value, 198, currentLineY, { align: 'right' });
+  };
+  if (Number(invoice.cgstAmount) > 0 || Number(invoice.sgstAmount) > 0) {
+    summaryLine('   CGST:', formatCurrency(invoice.cgstAmount));
+    summaryLine('   SGST:', formatCurrency(invoice.sgstAmount));
+  }
+  if (Number(invoice.igstAmount) > 0) summaryLine('   IGST:', formatCurrency(invoice.igstAmount));
+  if (Number(invoice.roundOff)) {
+    summaryLine('Round Off:', `${Number(invoice.roundOff) > 0 ? '+' : '-'} ${formatCurrency(Math.abs(Number(invoice.roundOff)))}`);
   }
 
   currentLineY += 5;
@@ -921,34 +898,7 @@ export async function generateInvoicePdf(invoice, shopSettings) {
  */
 export async function printInvoicePdf(invoice, shopSettings) {
   const doc = await buildInvoicePdfDoc(invoice, shopSettings);
-  const blobUrl = doc.output('bloburl');
-
-  let iframe = document.getElementById('vedixa-pdf-print-iframe');
-  if (!iframe) {
-    iframe = document.createElement('iframe');
-    iframe.id = 'vedixa-pdf-print-iframe';
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0px';
-    iframe.style.height = '0px';
-    iframe.style.border = 'none';
-    document.body.appendChild(iframe);
-  }
-
-  return new Promise((resolve) => {
-    iframe.src = blobUrl;
-    iframe.onload = () => {
-      try {
-        iframe.contentWindow.focus();
-        iframe.contentWindow.print();
-        resolve(true);
-      } catch (err) {
-        console.error('Print iframe error:', err);
-        resolve(false);
-      }
-    };
-  });
+  return printPdfDoc(doc);
 }
 
 /**
@@ -1004,12 +954,6 @@ export async function buildInvoiceHistoryPdfDoc(invoices = [], summary = {}, sho
     unit: 'mm',
     format: 'a4',
   });
-
-  const shopName = shopSettings.shopName || shopSettings.businessName || shopSettings.name || 'Agri Store';
-  const address = shopSettings.address || 'Main Road, Guntur Market Yard, Andhra Pradesh - 522001';
-  const mobile = shopSettings.mobile || shopSettings.phone || '9848081875';
-  const gstin = shopSettings.gstNumber || shopSettings.gstin || '';
-  const email = shopSettings.email || '';
 
   const todayFormatted = new Date().toLocaleDateString('en-IN', {
     day: '2-digit',
@@ -1165,11 +1109,17 @@ export async function buildInvoiceHistoryPdfDoc(invoices = [], summary = {}, sho
 /**
  * Opens the Invoice History PDF Statement in a new browser tab for preview.
  */
-export function previewInvoiceHistoryPdf(invoices, summary, shopSettings, appliedFilters) {
-  const doc = buildInvoiceHistoryPdfDoc(invoices, summary, shopSettings, appliedFilters);
-  const blob = doc.output('blob');
-  const blobUrl = URL.createObjectURL(blob);
-  window.open(blobUrl, '_blank');
+export async function previewInvoiceHistoryPdf(invoices, summary, shopSettings, appliedFilters) {
+  try {
+    const doc = await buildInvoiceHistoryPdfDoc(invoices, summary, shopSettings, appliedFilters);
+    const blob = doc.output('blob');
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank');
+    return blob;
+  } catch (err) {
+    console.error('Failed to preview Invoice History PDF:', err);
+    throw err;
+  }
 }
 
 /**
@@ -1196,11 +1146,6 @@ export async function buildGeneralCustomersPdfDoc(customersList = [], shopSettin
   });
 
   const shopName = shopSettings.shopName || shopSettings.businessName || shopSettings.name || 'Agri Solutions Store';
-  const rawAddr = buildFullShopAddress(shopSettings);
-  const address = rawAddr !== '-' ? rawAddr : (shopSettings.address || '');
-  const mobile = shopSettings.mobile || shopSettings.phone || '';
-  const gstin = shopSettings.gstNumber || shopSettings.gstin || '';
-  const email = shopSettings.email || '';
 
   const todayFormatted = new Date().toLocaleDateString('en-IN', {
     day: '2-digit',
@@ -1232,12 +1177,6 @@ export async function buildGeneralCustomersPdfDoc(customersList = [], shopSettin
   } else {
     doc.text(`Generated Date: ${todayFormatted} | Total Records: ${customersList.length}`, 10, 44);
   }
-
-  const formatCurrency = (val) =>
-    `Rs. ${Math.round(Number(val || 0)).toLocaleString('en-IN', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    })}`;
 
   // 3. COMPUTATIONS FOR ACCOUNT SUMMARY & TABLE ROWS
   let totalCustomersCount = customersList.length;
@@ -1424,30 +1363,7 @@ export async function generateGeneralCustomersPdf(customersList, shopSettings, f
  */
 export async function printGeneralCustomersPdf(customersList, shopSettings, filterInfo) {
   const doc = await buildGeneralCustomersPdfDoc(customersList, shopSettings, filterInfo);
-  const blobUrl = doc.output('bloburl');
-
-  let iframe = document.getElementById('vedixa-pdf-print-iframe');
-  if (!iframe) {
-    iframe = document.createElement('iframe');
-    iframe.id = 'vedixa-pdf-print-iframe';
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0px';
-    iframe.style.height = '0px';
-    iframe.style.border = 'none';
-    document.body.appendChild(iframe);
-  }
-
-  iframe.src = blobUrl;
-  iframe.onload = () => {
-    try {
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-    } catch (err) {
-      console.error('Print iframe error:', err);
-    }
-  };
+  return printPdfDoc(doc);
 }
 
 

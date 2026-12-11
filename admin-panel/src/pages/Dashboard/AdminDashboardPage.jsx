@@ -14,7 +14,8 @@ import {
   Store,
   Clock,
 } from 'lucide-react';
-import { adminApiService } from '../../services/adminApiService';
+import { adminApiService, hasAllowedAdminRole } from '../../services/adminApiService';
+import { useAdminAuth } from '../../routes/AdminProtectedRoute';
 import StatusBadge from '../../components/StatusBadge';
 import { formatCurrentISTDateHeader, formatISTDate, formatRelativeTimeIST } from '../../utils/adminDateUtils';
 import {
@@ -29,6 +30,8 @@ import {
 
 export default function AdminDashboardPage() {
   const navigate = useNavigate();
+  const { adminUser } = useAdminAuth();
+  const canManageSubscriptions = hasAllowedAdminRole(adminUser?.role, ['super_admin', 'admin', 'finance_admin']);
 
   // State
   const [stats, setStats] = useState({
@@ -54,13 +57,14 @@ export default function AdminDashboardPage() {
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const [selectedUserForDemo, setSelectedUserForDemo] = useState('');
   const [demoDuration, setDemoDuration] = useState('7');
+  const [demoReason, setDemoReason] = useState('Customer Trial');
   const [isSubmittingDemo, setIsSubmittingDemo] = useState(false);
   const [demoSuccessMsg, setDemoSuccessMsg] = useState('');
   const [demoErrorMsg, setDemoErrorMsg] = useState('');
 
   useEffect(() => {
     fetchDashboardData();
-  }, []);
+  }, [canManageSubscriptions]);
 
   const fetchDashboardData = async () => {
     setIsLoading(true);
@@ -69,7 +73,9 @@ export default function AdminDashboardPage() {
         adminApiService.getDashboardStats(),
         adminApiService.getUsersList({ page: 1, limit: 6 }),
         adminApiService.getDashboardAnalytics(),
-        adminApiService.getSubscriptionSettings().catch(() => null),
+        canManageSubscriptions
+          ? adminApiService.getSubscriptionSettings().catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (statsRes) setStats(statsRes);
@@ -93,9 +99,9 @@ export default function AdminDashboardPage() {
   const handleGrantDemoSubmit = async (e) => {
     e.preventDefault();
     if (!selectedUserForDemo) return;
-    const parsedDays = parseInt(demoDuration, 10);
-    if (isNaN(parsedDays) || parsedDays < 1) {
-      setDemoErrorMsg('Please enter a valid whole number of days (at least 1).');
+    const parsedDays = Number(demoDuration);
+    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      setDemoErrorMsg('Custom demo days must be a positive whole integer between 1 and 365 days.');
       return;
     }
 
@@ -105,7 +111,8 @@ export default function AdminDashboardPage() {
     try {
       await adminApiService.grantCustomDemoSubscription({
         userId: selectedUserForDemo,
-        days: parsedDays,
+        demoDays: parsedDays,
+        reason: demoReason.trim() || 'Customer Trial',
       });
       setDemoSuccessMsg(`Successfully granted ${parsedDays}-day demo subscription!`);
       setTimeout(() => {
@@ -274,22 +281,26 @@ export default function AdminDashboardPage() {
             <span className="text-[10px] text-slate-400 font-medium">1-Click Shortcuts</span>
           </div>
           <div className="grid grid-cols-2 min-[440px]:grid-cols-3 sm:flex sm:flex-wrap gap-2">
-            <button
-              onClick={() => {
-                if (!allowCustomAdminDemoGrants) return;
-                setIsDemoModalOpen(true);
-              }}
-              disabled={!allowCustomAdminDemoGrants}
-              title={!allowCustomAdminDemoGrants ? 'Custom demo grants are disabled in Subscription Settings' : 'Grant demo subscription to a user'}
-              className={`px-3 py-2 font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition text-center min-h-[38px] ${
-                allowCustomAdminDemoGrants
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-60'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>+ Give Demo</span>
-            </button>
+            {canManageSubscriptions && (
+              <button
+                onClick={() => {
+                  if (!allowCustomAdminDemoGrants) return;
+                  setDemoErrorMsg('');
+                  setDemoSuccessMsg('');
+                  setIsDemoModalOpen(true);
+                }}
+                disabled={!allowCustomAdminDemoGrants}
+                title={!allowCustomAdminDemoGrants ? 'Custom demo grants are disabled in Subscription Settings' : 'Grant demo subscription to a user'}
+                className={`px-3 py-2 font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition text-center min-h-[38px] ${
+                  allowCustomAdminDemoGrants
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>+ Give Demo</span>
+              </button>
+            )}
             <button
               onClick={() => navigate('/admin/support')}
               className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-xs rounded-xl border border-blue-200 flex items-center justify-center gap-1.5 cursor-pointer transition text-center min-h-[38px]"
@@ -311,13 +322,15 @@ export default function AdminDashboardPage() {
               <TrendingUp className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Analytics</span>
             </button>
-            <button
-              onClick={() => navigate('/admin/payments')}
-              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition text-center min-h-[38px] col-span-2 min-[440px]:col-span-1 sm:col-span-auto"
-            >
-              <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              <span>Payments</span>
-            </button>
+            {canManageSubscriptions && (
+              <button
+                onClick={() => navigate('/admin/payments')}
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition text-center min-h-[38px] col-span-2 min-[440px]:col-span-1 sm:col-span-auto"
+              >
+                <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                <span>Payments</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -555,6 +568,7 @@ export default function AdminDashboardPage() {
                 <input
                   type="number"
                   min="1"
+                  max="365"
                   step="1"
                   value={demoDuration}
                   onChange={(e) => {
@@ -581,6 +595,19 @@ export default function AdminDashboardPage() {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Reason / Note
+                </label>
+                <input
+                  type="text"
+                  value={demoReason}
+                  onChange={(e) => setDemoReason(e.target.value)}
+                  placeholder="e.g. Customer Trial"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 font-semibold focus:outline-none focus:border-emerald-600"
+                />
               </div>
 
               <div className="pt-2 flex items-center justify-end space-x-3">

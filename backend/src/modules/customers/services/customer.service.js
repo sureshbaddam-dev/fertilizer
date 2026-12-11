@@ -2,29 +2,61 @@ import mongoose from 'mongoose';
 import { Customer } from '../models/customer.model.js';
 import { CustomerPayment } from '../models/customerPayment.model.js';
 import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
-import { ShopSettings } from '../../settings/models/shopSettings.model.js';
+import { getShopPrefixLetter } from '../../../utils/shopSettingsCache.utils.js';
 import { logger } from '../../../config/logger.config.js';
-import { calculateInvoicePaymentStatus } from '../../../utils/pricingUtils.js';
+import { calculateInvoicePaymentStatus, normalizeMoney } from '../../../utils/pricingUtils.js';
+import { AppError } from '../../../utils/appError.js';
+import { HTTP_STATUS } from '../../../common/httpStatuses.js';
+import { RECEIPT_PAYMENT_MODES } from '../../../common/paymentModes.js';
+import { settleCustomerAccount, creditLimitOf } from '../customerLedger.js';
+import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
+import { runExclusive } from '../../../utils/exclusive.utils.js';
+import { roundPaise } from '../../../utils/money.js';
+import { createSafeSearchRegex, createSafeExactRegex } from '../../../utils/regex.utils.js';
 
-export async function generateNextPaymentReference(userId) {
+const assertReceiptMode = (mode) => {
+  if (!RECEIPT_PAYMENT_MODES.includes(mode)) {
+    throw new AppError(`Invalid payment mode. Use one of: ${RECEIPT_PAYMENT_MODES.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+  }
+};
+
+/** Checks and normalises an opening balance given when creating or editing a customer. */
+const readOpeningBalance = (data) => {
+  const out = {};
+  if (data.openingBalance !== undefined && data.openingBalance !== '') {
+    const amount = roundPaise(Number(data.openingBalance));
+    if (!Number.isFinite(Number(data.openingBalance)) || amount < 0) {
+      throw new AppError('Opening balance must be zero or more', HTTP_STATUS.BAD_REQUEST);
+    }
+    out.openingBalance = amount;
+  }
+  if (data.openingBalanceType !== undefined) {
+    if (!['DUE', 'ADVANCE'].includes(data.openingBalanceType)) {
+      throw new AppError('Opening balance type must be DUE or ADVANCE', HTTP_STATUS.BAD_REQUEST);
+    }
+    out.openingBalanceType = data.openingBalanceType;
+  }
+  if (data.openingBalanceDate) {
+    const date = new Date(data.openingBalanceDate);
+    if (Number.isNaN(date.getTime())) throw new AppError('Invalid opening balance date', HTTP_STATUS.BAD_REQUEST);
+    out.openingBalanceDate = date;
+  }
+  if (data.openingBalanceNotes !== undefined) out.openingBalanceNotes = String(data.openingBalanceNotes).trim().slice(0, 500);
+  return out;
+};
+
+const readCreditLimit = (value) => {
+  const limit = Number(value);
+  if (value === '' || !Number.isFinite(limit) || limit < 0) {
+    throw new AppError('Credit limit must be zero or more (0 means no credit)', HTTP_STATUS.BAD_REQUEST);
+  }
+  return roundPaise(limit);
+};
+
+export async function generateNextPaymentReference(userId, session = null) {
   if (!userId) throw new Error('userId is required');
 
-  // 1. Dynamic Shop Name & First Alphabet Extraction (Priority: Shop Name -> Fallback 'V')
-  let shopName = '';
-  try {
-    const settings = await ShopSettings.findOne({ userId }).lean().exec();
-    shopName = (settings?.shopName || settings?.name || '').trim();
-  } catch (err) {
-    logger.warn(`Could not fetch ShopSettings for payment prefix for user ${userId}:`, err);
-  }
-
-  let shopLetter = 'V';
-  if (shopName) {
-    const match = shopName.match(/[a-zA-Z]/);
-    if (match && match[0]) {
-      shopLetter = match[0].toUpperCase();
-    }
-  }
+  const shopLetter = await getShopPrefixLetter(userId, 'V');
 
   // 2. Year & Month (P + SHOP_INITIAL + YY + MM)
   const now = new Date();
@@ -45,6 +77,7 @@ export async function generateNextPaymentReference(userId) {
     ],
   })
     .select('refNo')
+    .session(session)
     .lean()
     .exec();
 
@@ -73,18 +106,21 @@ export const customerService = {
     const filter = { userId, isActive: { $ne: false }, customerType: 'ADDED' };
 
     if (query.status && query.status !== 'all') {
-      filter.status = new RegExp(`^${query.status.trim()}$`, 'i');
+      const statusRegex = createSafeExactRegex(query.status, 'i', 50, 'Status filter');
+      if (statusRegex) filter.status = statusRegex;
     }
 
     if (query.search) {
-      const searchRegex = new RegExp(query.search.trim(), 'i');
-      filter.$or = [
-        { name: searchRegex },
-        { mobile: searchRegex },
-        { village: searchRegex },
-        { mandal: searchRegex },
-        { district: searchRegex },
-      ];
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.$or = [
+          { name: searchRegex },
+          { mobile: searchRegex },
+          { village: searchRegex },
+          { mandal: searchRegex },
+          { district: searchRegex },
+        ];
+      }
     }
 
     const userObjId = new mongoose.Types.ObjectId(userId);
@@ -123,7 +159,6 @@ export const customerService = {
       else activeCustomers += cnt;
     });
 
-    const outOfSyncCustomerIds = [];
     customers.forEach((c) => {
       const totalDebits = Number(c.totalPurchases) || 0;
       const totalCredits = Number(c.totalPaid) || 0;
@@ -133,24 +168,8 @@ export const customerService = {
       if (c.outstandingBalance !== expectedDue || c.advanceBalance !== expectedAdv) {
         c.outstandingBalance = expectedDue;
         c.advanceBalance = expectedAdv;
-        outOfSyncCustomerIds.push({
-          id: c._id,
-          outstandingBalance: expectedDue,
-          advanceBalance: expectedAdv,
-        });
       }
     });
-
-    if (outOfSyncCustomerIds.length > 0) {
-      Customer.bulkWrite(
-        outOfSyncCustomerIds.map((item) => ({
-          updateOne: {
-            filter: { _id: item.id },
-            update: { $set: { outstandingBalance: item.outstandingBalance, advanceBalance: item.advanceBalance } },
-          },
-        }))
-      ).catch((err) => logger.warn(`Error syncing customer balances in getAllCustomers: ${err.message}`));
-    }
 
     const totalOutstanding = customers.reduce((acc, c) => acc + (c.outstandingBalance || 0), 0);
     const customersWithDue = customers.filter((c) => (c.outstandingBalance || 0) > 0).length;
@@ -194,12 +213,14 @@ export const customerService = {
     };
 
     if (query.search) {
-      const searchRegex = new RegExp(query.search.trim(), 'i');
-      filter.$or = [
-        { invoiceNumber: searchRegex },
-        { customerName: searchRegex },
-        { customerMobile: searchRegex },
-      ];
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.$or = [
+          { invoiceNumber: searchRegex },
+          { customerName: searchRegex },
+          { customerMobile: searchRegex },
+        ];
+      }
     }
 
     const generalInvoices = await SalesInvoice.find(filter)
@@ -277,25 +298,8 @@ export const customerService = {
           updatedAt: master.updatedAt,
         };
       } else {
-        // Synchronize master document ID if available
+        // Synchronize master document ID in response without mutating DB during GET
         customerGroupMap[key]._id = master._id.toString();
-        // Authoritative update of master document in DB if out of sync
-        if (
-          master.totalPurchases !== customerGroupMap[key].totalPurchases ||
-          master.totalPaid !== customerGroupMap[key].totalPaid ||
-          master.outstandingBalance !== customerGroupMap[key].outstandingBalance
-        ) {
-          Customer.updateOne(
-            { _id: master._id },
-            {
-              $set: {
-                totalPurchases: customerGroupMap[key].totalPurchases,
-                totalPaid: customerGroupMap[key].totalPaid,
-                outstandingBalance: customerGroupMap[key].outstandingBalance,
-              },
-            }
-          ).catch((err) => logger.warn(`Failed to sync general master customer balance: ${err.message}`));
-        }
       }
     }
 
@@ -319,15 +323,21 @@ export const customerService = {
     };
   },
 
-  async calculateCustomerBalance(customerId, userId) {
+  /**
+   * Recalculates a customer's balances from bills and payments and stores them, together with each
+   * bill's paid / advance adjusted / due amounts. Pass the session when inside a transaction.
+   */
+  async calculateCustomerBalance(customerId, userId, session = null) {
     if (!userId) throw new Error('userId is required');
-    const customer = await Customer.findOne({ _id: customerId, userId }).exec();
+    const opt = session ? { session } : {};
+    const customer = await Customer.findOne({ _id: customerId, userId }, null, opt).exec();
     if (!customer || customer.customerType === 'GENERAL') return null;
 
     const invoices = await SalesInvoice.find(
       {
         userId,
         isDeleted: { $ne: true },
+        status: { $ne: 'Cancelled' },
         $or: [
           { customerId: customer._id },
           { customerMobile: customer.mobile, customerType: 'ADDED' },
@@ -348,13 +358,18 @@ export const customerService = {
         paymentMode: 1,
         status: 1,
         dueStatus: 1,
-      }
+        advanceAdjusted: 1,
+        paymentsTracked: 1,
+        returnedAmount: 1,
+      },
+      opt
     ).sort({ date: 1, createdAt: 1 }).lean().exec();
 
     const payments = await CustomerPayment.find(
       {
         userId,
         isDeleted: { $ne: true },
+        status: { $ne: 'Cancelled' },
         $or: [
           { customer: customer._id },
           { customerMobile: customer.mobile },
@@ -371,94 +386,55 @@ export const customerService = {
         createdAt: 1,
         refNo: 1,
         notes: 1,
-      }
+      },
+      opt
     ).sort({ date: 1, createdAt: 1 }).lean().exec();
 
-    let legacyPaidTotal = 0;
-    const directInvoicePaymentMap = new Map();
-    let advancePaymentSum = 0;
+    const { SalesReturn } = await import('../../sales/models/salesReturn.model.js');
+    const creditNotes = await SalesReturn.find({ userId, customerId: customer._id }, 'creditNoteNumber date totalAmount refundAmount refundMode invoiceNumber reason', opt).lean();
+    const settlement = settleCustomerAccount({ customer, invoices, payments, creditNotes });
+    const { totalPurchases, totalPaid, outstandingBalance, advanceBalance } = settlement;
+    const creditLimit = creditLimitOf(customer);
+    const availableLimit = Math.max(0, creditLimit - outstandingBalance);
 
-    payments.forEach((p) => {
-      const amt = Number(p.amount) || 0;
-      if (amt <= 0) return;
-
-      let linkedInvId = p.invoiceId ? p.invoiceId.toString() : null;
-      if (!linkedInvId && p.invoiceNumber) {
-        const matched = invoices.find((i) => (i.invoiceNumber || '').trim() === p.invoiceNumber.trim());
-        if (matched) linkedInvId = matched._id.toString();
+    // Store what each bill shows, so lists, reports and the bill itself agree with the ledger
+    const invoiceUpdates = [];
+    for (const inv of invoices) {
+      const result = settlement.invoiceResults.get(String(inv._id));
+      const changes = {};
+      if (result.paymentsTracked && Number(inv.paidAmount || 0) !== result.paid) changes.paidAmount = result.paid;
+      if (result.paymentsTracked && !inv.paymentsTracked) changes.paymentsTracked = true;
+      if (Number(inv.advanceAdjusted || 0) !== result.advanceAdjusted) changes.advanceAdjusted = result.advanceAdjusted;
+      if (Number(inv.dueAmount || 0) !== result.dueAmount) changes.dueAmount = result.dueAmount;
+      if (inv.status !== result.status) changes.status = result.status;
+      if (inv.dueStatus !== result.dueStatus) changes.dueStatus = result.dueStatus;
+      if (Object.keys(changes).length > 0) {
+        invoiceUpdates.push({ updateOne: { filter: { _id: inv._id, userId }, update: { $set: changes } } });
+        Object.assign(inv, changes);
       }
-      if (!linkedInvId && p.refNo?.startsWith('PAY-BILL-')) {
-        const invNum = p.refNo.replace('PAY-BILL-', '').trim();
-        const matched = invoices.find((i) => (i.invoiceNumber || '').trim() === invNum);
-        if (matched) linkedInvId = matched._id.toString();
-      }
-
-      const pType = p.paymentType || (linkedInvId ? 'INVOICE_PAYMENT' : 'GENERAL_PAYMENT');
-
-      if (pType === 'ADVANCE') {
-        advancePaymentSum += amt;
-      } else if (linkedInvId) {
-        const curr = directInvoicePaymentMap.get(linkedInvId) || 0;
-        directInvoicePaymentMap.set(linkedInvId, curr + amt);
-      } else {
-        advancePaymentSum += amt;
-      }
-    });
-
-    let totalInvoiceDueSum = 0;
-    let totalInvoicePaidSum = 0;
-
-    invoices.forEach((inv) => {
-      const invIdStr = inv._id.toString();
-      const invTotal = Math.max(0, Number(inv.totalAmount || 0));
-      let invPaid = 0;
-      if (directInvoicePaymentMap.has(invIdStr)) {
-        invPaid = directInvoicePaymentMap.get(invIdStr);
-      } else {
-        invPaid = Math.max(0, Number(inv.paidAmount || 0));
-        legacyPaidTotal += invPaid;
-      }
-      const invDue = Math.max(0, invTotal - invPaid);
-      totalInvoicePaidSum += invPaid;
-      totalInvoiceDueSum += invDue;
-    });
-
-    const totalPurchases = Math.round(invoices.reduce((acc, inv) => acc + (Number(inv.totalAmount) || 0), 0));
-    const totalPaymentsSum = payments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-    const totalPaid = Math.round(totalPaymentsSum + legacyPaidTotal);
-
-    const netBalance = totalPurchases - totalPaid;
-    const outstandingBalance = Math.round(Math.max(0, netBalance));
-    const advanceBalance = Math.round(Math.max(0, -netBalance));
-
-    const creditLimit = Number(customer.creditLimit || 50000);
-    const availableLimit = Math.max(0, creditLimit - outstandingBalance + advanceBalance);
+    }
+    if (invoiceUpdates.length > 0) await SalesInvoice.bulkWrite(invoiceUpdates, opt);
 
     customer.totalPurchases = totalPurchases;
     customer.totalPaid = totalPaid;
     customer.outstandingBalance = outstandingBalance;
     customer.advanceBalance = advanceBalance;
-
     await Customer.updateOne(
-      { _id: customer._id },
-      {
-        $set: {
-          totalPurchases,
-          totalPaid,
-          outstandingBalance,
-          advanceBalance,
-        },
-      }
+      { _id: customer._id, userId },
+      { $set: { totalPurchases, totalPaid, outstandingBalance, advanceBalance } },
+      opt
     );
 
     return {
       customer,
       invoices,
       payments,
+      settlement,
+      creditNotes,
       totalPurchases,
       totalPaid,
-      totalInvoicePaid: totalInvoicePaidSum,
-      totalInvoiceDue: totalInvoiceDueSum,
+      totalInvoicePaid: settlement.totalInvoicePaid,
+      totalInvoiceDue: settlement.totalInvoiceDue,
       outstandingBalance,
       advanceBalance,
       creditLimit,
@@ -475,6 +451,8 @@ export const customerService = {
       customer,
       invoices,
       payments,
+      settlement,
+      creditNotes,
       totalPurchases,
       totalPaid,
       totalInvoicePaid,
@@ -485,36 +463,7 @@ export const customerService = {
       availableLimit,
     } = calcData;
 
-    // Map payments to linked invoices (by invoiceId, invoiceNumber, or PAY-BILL- refNo)
-    const invoicePaymentMap = new Map();
-    const otherPayments = [];
-
-    payments.forEach((p) => {
-      const amt = Number(p.amount) || 0;
-      if (amt <= 0) return;
-
-      let matchedInv = null;
-      if (p.invoiceId) {
-        matchedInv = invoices.find((i) => i._id.toString() === p.invoiceId.toString());
-      }
-      if (!matchedInv && p.invoiceNumber) {
-        matchedInv = invoices.find((i) => (i.invoiceNumber || '').trim() === p.invoiceNumber.trim());
-      }
-      if (!matchedInv && p.refNo?.startsWith('PAY-BILL-')) {
-        const invNum = p.refNo.replace('PAY-BILL-', '').trim();
-        matchedInv = invoices.find((i) => (i.invoiceNumber || '').trim() === invNum);
-      }
-
-      if (matchedInv) {
-        const invIdStr = matchedInv._id.toString();
-        const existing = invoicePaymentMap.get(invIdStr) || { totalPayment: 0, paymentRecords: [] };
-        existing.totalPayment += amt;
-        existing.paymentRecords.push(p);
-        invoicePaymentMap.set(invIdStr, existing);
-      } else {
-        otherPayments.push(p);
-      }
-    });
+    const otherPayments = settlement.unlinkedPayments;
 
     const invoiceTransactions = [];
     const paymentTransactions = [];
@@ -522,23 +471,12 @@ export const customerService = {
     invoices.forEach((inv) => {
       const invTotal = Number(inv.totalAmount) || 0;
       const invIdStr = inv._id.toString();
-      const paymentInfo = invoicePaymentMap.get(invIdStr);
-
-      let allocatedCredit = 0;
-      let paymentModeVal = inv.paymentMode || 'Cash';
-
-      if (paymentInfo) {
-        allocatedCredit = paymentInfo.totalPayment;
-        if (paymentInfo.paymentRecords.length > 0 && paymentInfo.paymentRecords[0].paymentMode) {
-          paymentModeVal = paymentInfo.paymentRecords[0].paymentMode;
-        }
-      } else {
-        allocatedCredit = Math.min(invTotal, Number(inv.paidAmount || 0));
-      }
-
-      const invPaid = allocatedCredit;
-      const invDue = Math.max(0, invTotal - invPaid);
-      const currentStatus = calculateInvoicePaymentStatus(invTotal, invPaid, invDue, inv.status);
+      const result = settlement.invoiceResults.get(invIdStr);
+      const paymentModeVal = result.paymentRecords[0]?.paymentMode || inv.paymentMode || 'Cash';
+      // "paid" in the ledger row is money paid for this bill; money from an advance appears as its own row
+      const invPaid = result.received;
+      const invDue = result.dueAmount;
+      const currentStatus = result.status;
 
       inv.currentPaid = invPaid;
       inv.currentDue = invDue;
@@ -566,6 +504,7 @@ export const customerService = {
         debit: invTotal,
         credit: invPaid,
         dueAmount: invDue,
+        advanceAdjusted: result.advanceAdjusted,
         paymentMode: paymentModeVal,
         status: currentStatus,
         items: inv.items || [],
@@ -618,14 +557,46 @@ export const customerService = {
       }
     });
 
-    // Ledger transactions contain ONLY Invoices, Payments, and Advances (Starts at balance = 0)
-    const allTx = [...invoiceTransactions, ...paymentTransactions];
+    // The opening balance is the first line of the ledger
+    const openingTransactions = [];
+    if (settlement.opening || (customer.openingBalanceType === 'ADVANCE' && Number(customer.openingBalance) > 0)) {
+      const amount = Number(customer.openingBalance) || 0;
+      const isAdvance = customer.openingBalanceType === 'ADVANCE';
+      const rawDate = customer.openingBalanceDate || customer.createdAt;
+      openingTransactions.push({
+        id: `opening-${customer._id}`,
+        date: new Date(rawDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+        time: '',
+        rawDate: new Date(new Date(rawDate).getTime() - 1),
+        refNo: 'OPENING',
+        type: 'Opening Balance',
+        particulars: customer.openingBalanceNotes || (isAdvance ? 'Opening advance' : 'Opening balance due'),
+        amount,
+        paid: 0,
+        debit: isAdvance ? 0 : amount,
+        credit: isAdvance ? amount : 0,
+        dueAmount: settlement.opening?.due ?? 0,
+      });
+    }
+
+    // Returns and refunds appear as their own lines
+    const returnTransactions = [];
+    for (const cn of creditNotes) {
+      const date = new Date(cn.date);
+      const shared = { date: date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), time: date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }), rawDate: cn.date, amount: 0, paid: 0 };
+      returnTransactions.push({ ...shared, id: `cn-${cn._id}`, refNo: cn.creditNoteNumber, type: 'Credit Note', particulars: `Goods returned (bill ${cn.invoiceNumber}): ${cn.reason}`, debit: 0, credit: Number(cn.totalAmount) || 0 });
+      if (Number(cn.refundAmount) > 0) {
+        returnTransactions.push({ ...shared, id: `refund-${cn._id}`, refNo: cn.creditNoteNumber, type: 'Refund', particulars: `Refund for returned goods (${cn.refundMode || 'Cash'})`, debit: Number(cn.refundAmount), credit: 0, paymentMode: cn.refundMode || 'Cash' });
+      }
+    }
+
+    const allTx = [...openingTransactions, ...invoiceTransactions, ...paymentTransactions, ...returnTransactions];
+    // Same moment: the bill first, then its return, payments, and refunds last
+    const typeOrder = { 'Opening Balance': 0, Invoice: 1, 'Credit Note': 2, Payment: 3, Advance: 3, Refund: 4 };
     allTx.sort((a, b) => {
       const diff = new Date(a.rawDate) - new Date(b.rawDate);
       if (diff !== 0) return diff;
-      if (a.type === 'Invoice' && b.type === 'Payment') return -1;
-      if (a.type === 'Payment' && b.type === 'Invoice') return 1;
-      return 0;
+      return (typeOrder[a.type] ?? 3) - (typeOrder[b.type] ?? 3);
     });
 
     let runningBalance = 0;
@@ -655,6 +626,10 @@ export const customerService = {
         mandal: customer.mandal,
         district: customer.district,
         state: customer.state,
+        openingBalance: customer.openingBalance || 0,
+        openingBalanceType: customer.openingBalanceType || 'DUE',
+        openingBalanceDate: customer.openingBalanceDate,
+        openingBalanceNotes: customer.openingBalanceNotes || '',
         customerCode: customer.customerCode,
         type: customer.type,
         status: customer.status,
@@ -689,99 +664,156 @@ export const customerService = {
 
   async recordPayment(customerId, paymentData, userId) {
     if (!userId) throw new Error('userId is required');
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      throw new AppError('Invalid customer ID format', HTTP_STATUS.BAD_REQUEST);
+    }
     const customer = await Customer.findOne({ _id: customerId, userId }).exec();
     if (!customer) {
-      throw new Error('Customer not found');
+      throw new AppError('Customer not found or access denied', HTTP_STATUS.NOT_FOUND);
     }
 
-    const amount = parseFloat(paymentData.amount);
-    if (isNaN(amount) || amount <= 0) {
-      throw new Error('Payment amount must be greater than 0');
+    const amount = roundPaise(parseFloat(paymentData.amount));
+    if (!Number.isFinite(parseFloat(paymentData.amount)) || amount <= 0) {
+      throw new AppError('Payment amount must be greater than 0', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const refNo = (paymentData.refNo || '').trim() || (await generateNextPaymentReference(userId));
+    const givenRefNo = (paymentData.refNo || '').trim();
     const paymentMode = paymentData.paymentMode || 'Cash';
+    assertReceiptMode(paymentMode);
     const invoiceId = paymentData.invoiceId || null;
     const invoiceNumber = (paymentData.invoiceNumber || '').trim();
     let paymentType = paymentData.paymentType || (invoiceId || invoiceNumber ? 'INVOICE_PAYMENT' : 'GENERAL_PAYMENT');
     let notes = (paymentData.notes || '').trim();
 
-    if (paymentType === 'INVOICE_PAYMENT' && !notes && invoiceNumber) {
-      notes = `Payment on Sales Bill #${invoiceNumber}`;
+    // Verify invoice if invoiceId or invoiceNumber is supplied
+    let targetInvoice = null;
+    if (invoiceId) {
+      if (!mongoose.Types.ObjectId.isValid(invoiceId)) {
+        throw new AppError('Invalid invoice ID format', HTTP_STATUS.BAD_REQUEST);
+      }
+      targetInvoice = await SalesInvoice.findOne({ _id: invoiceId, userId }).exec();
+      if (!targetInvoice) {
+        throw new AppError('Invoice not found or access denied', HTTP_STATUS.NOT_FOUND);
+      }
+    } else if (invoiceNumber) {
+      targetInvoice = await SalesInvoice.findOne({ invoiceNumber, userId }).exec();
+      if (!targetInvoice) {
+        throw new AppError('Invoice not found or access denied', HTTP_STATUS.NOT_FOUND);
+      }
+    }
+
+    if (targetInvoice) {
+      if (targetInvoice.customerId && targetInvoice.customerId.toString() !== customer._id.toString()) {
+        throw new AppError('Invoice does not belong to this customer', HTTP_STATUS.BAD_REQUEST);
+      }
+      if (targetInvoice.status === 'Cancelled') {
+        throw new AppError('Cannot record payment for a cancelled invoice', HTTP_STATUS.BAD_REQUEST);
+      }
+      const dueAmt = Math.max(0, normalizeMoney(Number(targetInvoice.dueAmount ?? (targetInvoice.totalAmount - (targetInvoice.paidAmount || 0)))));
+      if (targetInvoice.status === 'Paid' || dueAmt <= 0.01) {
+        throw new AppError('Invoice is already fully paid', HTTP_STATUS.BAD_REQUEST);
+      }
+      if (amount > dueAmt + 0.01) {
+        throw new AppError(`Payment amount (₹${amount}) cannot exceed the invoice due amount (₹${dueAmt})`, HTTP_STATUS.BAD_REQUEST);
+      }
+    }
+
+    if (paymentType === 'INVOICE_PAYMENT' && !notes && (invoiceNumber || targetInvoice?.invoiceNumber)) {
+      notes = `Payment on Sales Bill #${targetInvoice?.invoiceNumber || invoiceNumber}`;
     } else if (!notes) {
       notes = 'Payment Received';
     }
 
-    if (refNo) {
-      const existingPay = await CustomerPayment.findOne({ userId, customer: customer._id, refNo }).exec();
-      if (existingPay) {
-        logger.warn(`⚠️ Duplicate payment submit blocked for RefNo: ${refNo}`);
-        return existingPay;
+    // Payments of a shop are saved one after another; a reference number given by the screen makes a
+    // repeated click return the payment already saved.
+    const payment = await runExclusive(userId, () => withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      if (givenRefNo) {
+        const existingPay = await CustomerPayment.findOne({ userId, customer: customer._id, refNo: givenRefNo }, null, opt).exec();
+        if (existingPay) {
+          logger.warn(`⚠️ Duplicate payment submit blocked for RefNo: ${givenRefNo}`);
+          return existingPay;
+        }
       }
-    }
+      if (targetInvoice) {
+        const fresh = await SalesInvoice.findOne({ _id: targetInvoice._id, userId }, 'dueAmount status', opt).lean();
+        if (amount > Number(fresh?.dueAmount || 0) + 0.001) {
+          throw new AppError(`Payment amount (₹${amount}) cannot exceed the invoice due amount (₹${Number(fresh?.dueAmount || 0)})`, HTTP_STATUS.BAD_REQUEST);
+        }
+      }
+      const [created] = await CustomerPayment.create([{
+        userId,
+        customer: customer._id,
+        customerName: customer.name,
+        customerMobile: customer.mobile,
+        invoiceId: targetInvoice ? targetInvoice._id : null,
+        invoiceNumber: targetInvoice ? targetInvoice.invoiceNumber : invoiceNumber,
+        paymentType,
+        amount,
+        paymentMode,
+        refNo: givenRefNo || (await generateNextPaymentReference(userId, session)),
+        notes,
+        date: paymentData.date ? new Date(paymentData.date) : new Date(),
+      }], opt);
+      await this.calculateCustomerBalance(customer._id, userId, session);
+      return created;
+    }));
 
-    const payment = await CustomerPayment.create({
-      userId,
-      customer: customer._id,
-      customerName: customer.name,
-      customerMobile: customer.mobile,
-      invoiceId,
-      invoiceNumber,
-      paymentType,
-      amount,
-      paymentMode,
-      refNo,
-      notes,
-      date: paymentData.date ? new Date(paymentData.date) : new Date(),
-    });
-
-    await this.calculateCustomerBalance(customer._id, userId);
-
-    logger.info(`💰 Payment recorded: ₹${amount} (${paymentType}) for Customer ${customer.name} (Ref: ${refNo})`);
+    logger.info(`💰 Payment recorded: ₹${amount} (${paymentType}) for Customer ${customer.name} (Ref: ${payment.refNo})`);
     return payment;
   },
 
   async updatePayment(paymentId, updateData, userId) {
     if (!userId) throw new Error('userId is required');
+    if (!paymentId || !mongoose.Types.ObjectId.isValid(paymentId)) {
+      throw new AppError('Invalid payment ID format', HTTP_STATUS.BAD_REQUEST);
+    }
     const payment = await CustomerPayment.findOne({ _id: paymentId, userId }).exec();
     if (!payment) {
-      throw new Error('Payment record not found');
+      throw new AppError('Payment record not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    const newAmount = updateData.amount !== undefined ? parseFloat(updateData.amount) : payment.amount;
+    const oldAmount = Number(payment.amount) || 0;
+    const newAmount = updateData.amount !== undefined ? roundPaise(parseFloat(updateData.amount)) : oldAmount;
 
-    if (isNaN(newAmount) || newAmount <= 0) {
-      throw new Error('Payment amount must be greater than 0');
+    if (!Number.isFinite(newAmount) || newAmount <= 0) {
+      throw new AppError('Payment amount must be greater than 0', HTTP_STATUS.BAD_REQUEST);
     }
+    if (updateData.paymentMode) assertReceiptMode(updateData.paymentMode);
 
-    if (updateData.paymentMode) payment.paymentMode = updateData.paymentMode;
-    if (updateData.refNo) payment.refNo = updateData.refNo.trim();
-    if (updateData.notes !== undefined) payment.notes = updateData.notes.trim();
-    if (updateData.date) payment.date = new Date(updateData.date);
-    payment.amount = newAmount;
-    await payment.save();
-
-    if (payment.customer) {
-      await this.calculateCustomerBalance(payment.customer, userId);
-    }
-
-    return payment;
+    return await runExclusive(userId, () => withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      const fresh = await CustomerPayment.findOne({ _id: paymentId, userId }, null, opt).exec();
+      if (!fresh) throw new AppError('Payment record not found', HTTP_STATUS.NOT_FOUND);
+      if (fresh.invoiceId && newAmount > Number(fresh.amount)) {
+        const inv = await SalesInvoice.findOne({ _id: fresh.invoiceId, userId }, 'dueAmount', opt).lean();
+        const room = Number(inv?.dueAmount || 0) + Number(fresh.amount);
+        if (newAmount > room + 0.001) {
+          throw new AppError(`Payment amount (₹${newAmount}) cannot exceed the invoice due amount (₹${room})`, HTTP_STATUS.BAD_REQUEST);
+        }
+      }
+      if (updateData.paymentMode) fresh.paymentMode = updateData.paymentMode;
+      if (updateData.refNo) fresh.refNo = String(updateData.refNo).trim();
+      if (updateData.notes !== undefined) fresh.notes = String(updateData.notes).trim();
+      if (updateData.date) fresh.date = new Date(updateData.date);
+      fresh.amount = newAmount;
+      await fresh.save(opt);
+      if (fresh.customer) await this.calculateCustomerBalance(fresh.customer, userId, session);
+      return fresh;
+    }));
   },
 
   async deletePayment(paymentId, userId) {
     if (!userId) throw new Error('userId is required');
-    const payment = await CustomerPayment.findOne({ _id: paymentId, userId }).exec();
-    if (!payment) {
-      throw new Error('Payment record not found');
+    if (!paymentId || !mongoose.Types.ObjectId.isValid(paymentId)) {
+      throw new AppError('Invalid payment ID format', HTTP_STATUS.BAD_REQUEST);
     }
-
-    const customerId = payment.customer;
-    await CustomerPayment.findOneAndDelete({ _id: paymentId, userId }).exec();
-
-    if (customerId) {
-      await this.calculateCustomerBalance(customerId, userId);
-    }
-
+    await runExclusive(userId, () => withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      const payment = await CustomerPayment.findOneAndDelete({ _id: paymentId, userId }, opt).exec();
+      if (!payment) throw new AppError('Payment record not found', HTTP_STATUS.NOT_FOUND);
+      if (payment.customer) await this.calculateCustomerBalance(payment.customer, userId, session);
+    }));
     return { success: true, message: 'Payment deleted successfully and ledger recalculated' };
   },
 
@@ -809,37 +841,80 @@ export const customerService = {
 
     const nameTrimmed = (data.name || '').trim();
 
+    const text = (key) => (data[key] === undefined || data[key] === null ? undefined : String(data[key]).trim());
     const customer = await Customer.create({
-      ...data,
       userId,
       name: nameTrimmed || `Customer ${mobileTrimmed.slice(-4)}`,
       mobile: mobileTrimmed,
+      village: text('village'),
+      mandal: text('mandal'),
+      district: text('district'),
+      state: text('state'),
+      address: text('address'),
+      gstin: text('gstin')?.toUpperCase(),
+      type: text('type'),
       customerType: 'ADDED',
       status: 'Active',
-      totalPurchases: 0,
-      totalPaid: 0,
-      outstandingBalance: 0,
-      advanceBalance: 0,
-      creditLimit: data.creditLimit || 50000,
+      ...readOpeningBalance(data),
+      creditLimit: data.creditLimit === undefined || data.creditLimit === null ? 50000 : readCreditLimit(data.creditLimit),
     });
 
     await this.calculateCustomerBalance(customer._id, userId);
 
-    return await Customer.findById(customer._id).lean().exec();
+    return await Customer.findOne({ _id: customer._id, userId }).lean().exec();
   },
 
   async updateCustomer(id, data, userId) {
     if (!userId) throw new Error('userId is required');
-    const cleanData = { ...data };
-    delete cleanData.userId;
-    delete cleanData._id;
-
-    const updated = await Customer.findOneAndUpdate({ _id: id, userId }, { $set: cleanData }, { new: true, runValidators: true }).exec();
-    if (updated) {
-      await this.calculateCustomerBalance(updated._id, userId);
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError('Invalid Customer ID format', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new AppError('Invalid update payload', HTTP_STATUS.BAD_REQUEST);
     }
 
-    return await Customer.findById(id).lean().exec();
+    const ALLOWED_FIELDS = ['name', 'mobile', 'village', 'mandal', 'district', 'state', 'address', 'gstin', 'type', 'creditLimit', 'openingBalance', 'openingBalanceType', 'openingBalanceDate', 'openingBalanceNotes'];
+    const disallowed = Object.keys(data).filter((k) => !ALLOWED_FIELDS.includes(k));
+    if (disallowed.length > 0) {
+      throw new AppError(`Disallowed field(s) in customer update: ${disallowed.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const payload = {};
+    if (data.name !== undefined) {
+      const trimmed = String(data.name).trim();
+      if (!trimmed) throw new AppError('Customer name cannot be empty', HTTP_STATUS.BAD_REQUEST);
+      payload.name = trimmed;
+    }
+    if (data.mobile !== undefined) {
+      const trimmedMobile = String(data.mobile).trim();
+      if (!trimmedMobile) throw new AppError('Customer mobile cannot be empty', HTTP_STATUS.BAD_REQUEST);
+      const existing = await Customer.findOne({ _id: { $ne: id }, userId, mobile: trimmedMobile, customerType: 'ADDED', isActive: { $ne: false } }).lean().exec();
+      if (existing) {
+        throw new AppError(`Customer with mobile number ${trimmedMobile} already exists`, HTTP_STATUS.CONFLICT);
+      }
+      payload.mobile = trimmedMobile;
+    }
+    if (data.village !== undefined) payload.village = String(data.village).trim();
+    if (data.mandal !== undefined) payload.mandal = String(data.mandal).trim();
+    if (data.district !== undefined) payload.district = String(data.district).trim();
+    if (data.state !== undefined) payload.state = String(data.state).trim();
+    if (data.address !== undefined) payload.address = String(data.address).trim();
+    if (data.gstin !== undefined) payload.gstin = String(data.gstin).trim().toUpperCase();
+    if (data.type !== undefined) payload.type = String(data.type).trim();
+    if (data.creditLimit !== undefined) payload.creditLimit = readCreditLimit(data.creditLimit);
+    Object.assign(payload, readOpeningBalance(data));
+
+    if (Object.keys(payload).length === 0) {
+      throw new AppError('No valid fields provided for update', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const updated = await Customer.findOneAndUpdate({ _id: id, userId }, { $set: payload }, { returnDocument: 'after', runValidators: true }).exec();
+    if (!updated) {
+      throw new AppError('Customer not found', HTTP_STATUS.NOT_FOUND);
+    }
+
+    await this.calculateCustomerBalance(updated._id, userId);
+    return await Customer.findOne({ _id: id, userId }).lean().exec();
   },
 
   async deleteCustomer(id, userId) {

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -9,7 +9,6 @@ import {
   UserCheck,
   Lock,
   RotateCcw,
-  FileText,
   Image as ImageIcon,
   AlertCircle,
 } from 'lucide-react';

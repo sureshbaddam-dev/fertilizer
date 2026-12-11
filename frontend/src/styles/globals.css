@@ -617,7 +617,10 @@
   .app-sidebar,
   .app-modal-backdrop,
   .customer-ledger-screen-ui,
+  .customer-list-screen-ui,
   .supplier-ledger-screen-ui,
+  .reports-screen-ui,
+  .app-page-header,
   [class*="Sidebar"],
   [class*="BillingDrawer"],
   [data-sonner-toaster],
@@ -644,6 +647,8 @@
   .printable-invoice-paper,
   .printable-ledger-document,
   .customer-ledger-print,
+  .customer-list-print,
+  .printable-customer-list-document,
   .supplier-ledger-print {
     display: block !important;
     position: relative !important;
@@ -661,6 +666,67 @@
     box-sizing: border-box !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
+  }
+
+  .customer-list-print table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  .customer-list-print thead {
+    display: table-header-group !important;
+  }
+
+  .customer-list-print tfoot {
+    display: table-footer-group !important;
+  }
+
+  .customer-list-print tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* Printable Corporate Report Document (A4 Portrait 186mm Width) */
+  .corporate-report-print {
+    display: block !important;
+    position: relative !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 186mm !important;
+    max-width: 186mm !important;
+    min-width: 186mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #202b38 !important;
+    box-shadow: none !important;
+    border: none !important;
+    box-sizing: border-box !important;
+  }
+
+  .corporate-report-print table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  .corporate-report-print thead {
+    display: table-header-group !important;
+  }
+
+  .corporate-report-print tfoot {
+    display: table-footer-group !important;
+  }
+
+  .corporate-report-print tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .corporate-report-print h2,
+  .corporate-report-print h3,
+  .corporate-report-print h4 {
+    page-break-after: avoid !important;
+    break-after: avoid !important;
   }
 
   /* Printable Customer Ledger Table Layout (Fixed A4 width 194mm) */

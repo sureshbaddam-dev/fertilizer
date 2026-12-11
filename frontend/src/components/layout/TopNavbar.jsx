@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Bell, CheckCheck, Menu, Plus, Search, Store, MessageSquare, Megaphone, ChevronDown, ChevronRight, User, LogOut } from 'lucide-react';
+import { Bell, CheckCheck, Menu, Plus, Search, MessageSquare, Megaphone, ChevronDown, ChevronRight, User, LogOut } from 'lucide-react';
 import BrandLogo from '../common/BrandLogo';
 import ProductAvatar from '../ui/ProductAvatar';
 import UserAvatar from '../ui/UserAvatar';
@@ -17,7 +17,7 @@ import { formatRelativeTimeIST, formatISTDate, calculateRemainingDays, getTrialC
 
 const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements'];
 
-export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddProduct, isBillingOpen, onBlockNav }) {
+export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddProduct }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { settings } = useSettings();
@@ -41,7 +41,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const [readNotifIds, setReadNotifIds] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('vedixa_read_notifs') || '[]');
-    } catch (e) {
+    } catch (_e) {
       return [];
     }
   });
@@ -54,7 +54,6 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const notifRef = useRef(null);
   const profileRef = useRef(null);
   const topbarInputRef = useRef(null);
-  const prevUnreadCountRef = useRef(0);
 
   // Fetch Current Logged In User Profile
   const { data: userProfileRes } = useQuery({
@@ -94,19 +93,12 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     settings?.shopLogo ||
     '';
 
-  const getInitials = (name) => {
-    if (!name) return 'BS';
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + (parts[1]?.[0] || '')).toUpperCase();
-  };
-
-  const userInitials = getInitials(userName);
-
   const subData = subRes?.data || subRes || {};
   const hasActiveSub = subData?.hasActiveSubscription || false;
   const currentSub = subData?.subscription || null;
-  const isTrial = hasActiveSub && currentSub && (currentSub.paymentStatus === 'DEMO' || currentSub.couponCode === 'DEMO');
+  const isTrial = subData?.isTrial !== undefined
+    ? Boolean(subData.isTrial)
+    : (hasActiveSub && currentSub && (currentSub.subscriptionType === 'SYSTEM_TRIAL' || (currentSub.paymentStatus === 'DEMO' && !currentSub.activatedByAdmin)));
   const remainingDays = currentSub?.expiryDate ? calculateRemainingDays(currentSub.expiryDate) : 0;
   const trialCountdown = currentSub?.expiryDate ? getTrialCountdown(currentSub.expiryDate) : null;
   const planName = isTrial
@@ -117,7 +109,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const handleSignOut = async () => {
     try {
       await authLogout();
-    } catch (_err) {}
+    } catch (_err) {
+      /* ignore sign-out API errors and still navigate to login */
+    }
     navigate('/login', { replace: true });
   };
 
@@ -127,33 +121,6 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
       return;
     }
     onOpenNewBill?.();
-  };
-
-  // Web Audio Chime Helper (Plays only when Notification Sound = ON)
-  const playNotifSound = () => {
-    try {
-      const soundPref = localStorage.getItem(soundStorageKey) || 'ON';
-      if (soundPref !== 'ON') return;
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.15);
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.3);
-    } catch (e) {
-      // Browser autoplay restriction handled gracefully
-    }
   };
 
   useEffect(() => {
@@ -191,17 +158,21 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
   const searchResults = searchData?.data?.products || searchData?.products || [];
 
-  // Full System Notifications Query (Polls live every 60 seconds with 30s cache)
+  // Full System Notifications Query (Polls every 60s when tab is active and visible)
   const { data: notifData } = useQuery({
     queryKey: ['dashboard-notifications'],
     queryFn: () => dashboardService.getNotifications(),
     staleTime: 30 * 1000,
-    refetchInterval: 60 * 1000,
-    refetchOnWindowFocus: false,
+    refetchInterval: () => (typeof document !== 'undefined' && document.hidden ? false : 60 * 1000),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
 
   // Extract notifications array accurately from API response data
-  const rawNotifications = notifData?.data?.notifications || notifData?.notifications || [];
+  const rawNotifications = useMemo(
+    () => notifData?.data?.notifications || notifData?.notifications || [],
+    [notifData]
+  );
 
   const notificationsList = rawNotifications.map((n) => ({
     ...n,
@@ -273,7 +244,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     setReadNotifIds(nextIds);
     try {
       localStorage.setItem('vedixa_read_notifs', JSON.stringify(nextIds));
-    } catch (e) {}
+    } catch (_e) {
+      /* ignore localStorage quota/access error */
+    }
   };
 
   const handleMarkAllRead = () => {
@@ -281,7 +254,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     setReadNotifIds(allIds);
     try {
       localStorage.setItem('vedixa_read_notifs', JSON.stringify(allIds));
-    } catch (e) {}
+    } catch (_e) {
+      /* ignore localStorage quota/access error */
+    }
   };
 
   const handleNotifClick = (notif) => {

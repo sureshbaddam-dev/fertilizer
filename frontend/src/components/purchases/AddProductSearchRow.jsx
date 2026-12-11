@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { Search, Plus, ScanLine } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 
@@ -24,76 +24,58 @@ export default function AddProductSearchRow({
 
   const query = searchQuery.trim().toLowerCase();
 
-  // Build searchable items list (Each Product or Product + Batch is an individual searchable item)
-  const searchableItems = [];
+  // Build searchable items list once per products array change
+  const searchableItems = useMemo(() => {
+    const items = [];
+    products.forEach((p) => {
+      const brandName = p.brandId?.name || p.companyId?.name || p.brand || p.company || 'Brand';
+      const categoryName = p.categoryId?.name || p.category || 'Category';
 
-  products.forEach((p) => {
-    const brandName = p.brandId?.name || p.companyId?.name || p.brand || p.company || 'Brand';
-    const categoryName = p.categoryId?.name || p.category || 'Category';
+      const batchList = Array.isArray(p.batches)
+        ? p.batches
+        : p.batchCode || p.batchNumber
+        ? [{ batchNumber: p.batchCode || p.batchNumber }]
+        : [];
 
-    // Extract all batches for product p
-    const batchList = Array.isArray(p.batches)
-      ? p.batches
-      : p.batchCode || p.batchNumber
-      ? [{ batchNumber: p.batchCode || p.batchNumber }]
-      : [];
+      const validBatches = [];
+      const seenBatches = new Set();
 
-    const validBatches = [];
-    const seenBatches = new Set();
-
-    batchList.forEach((b) => {
-      const bCode = (b.batchNumber || b.batchCode || '').toString().trim();
-      const isAutoBatch = bCode.toUpperCase().startsWith('BATCH-') || bCode.toUpperCase().startsWith('AUTO');
-      if (bCode && !isAutoBatch && !seenBatches.has(bCode.toLowerCase())) {
-        seenBatches.add(bCode.toLowerCase());
-        validBatches.push(bCode);
-      }
-    });
-
-    if (validBatches.length > 0) {
-      // Create separate searchable item for each Batch
-      validBatches.forEach((bCode) => {
-        searchableItems.push({
-          id: `${p._id || p.id}-batch-${bCode}`,
-          product: p,
-          batchCode: bCode,
-          productName: p.name,
-          brandName,
-          categoryName,
-          hasBatch: true,
-          searchStr: `${p.name} ${bCode} ${brandName} ${categoryName}`.toLowerCase(),
-        });
+      batchList.forEach((b) => {
+        const bCode = (b.batchNumber || b.batchCode || '').toString().trim();
+        const isAutoBatch = bCode.toUpperCase().startsWith('BATCH-') || bCode.toUpperCase().startsWith('AUTO');
+        if (bCode && !isAutoBatch && !seenBatches.has(bCode.toLowerCase())) {
+          seenBatches.add(bCode.toLowerCase());
+          validBatches.push(bCode);
+        }
       });
-    } else {
-      // Create item for Product WITHOUT batch
-      searchableItems.push({
-        id: `${p._id || p.id}-nobatch`,
+
+      // One entry per product. Its existing batches are shown and searchable, but a purchase line never
+      // reuses one: every delivery becomes a new batch (typed supplier number, or a new number from the shop's series).
+      items.push({
+        id: `${p._id || p.id}`,
         product: p,
-        batchCode: '',
         productName: p.name,
         brandName,
         categoryName,
-        hasBatch: false,
-        searchStr: `${p.name} ${brandName} ${categoryName}`.toLowerCase(),
+        existingBatches: validBatches,
+        searchStr: `${p.name} ${validBatches.join(' ')} ${brandName} ${categoryName}`.toLowerCase(),
       });
-    }
-  });
+    });
+    return items;
+  }, [products]);
 
-  // Filter items matching the search query
-  const filteredSuggestions = query
-    ? searchableItems.filter((item) => item.searchStr.includes(query))
-    : searchableItems;
+  const filteredSuggestions = useMemo(
+    () => (query ? searchableItems.filter((item) => item.searchStr.includes(query)) : searchableItems),
+    [searchableItems, query]
+  );
 
-  const showCreateOption =
-    query.length > 0 &&
-    !products.some((p) => p.name.toLowerCase() === query);
+  const showCreateOption = useMemo(
+    () => query.length > 0 && !products.some((p) => (p.name || '').toLowerCase() === query),
+    [products, query]
+  );
 
   const handleSelectOption = (option) => {
-    onSelectProduct({
-      ...option.product,
-      batchCode: option.batchCode || '',
-      batchNumber: option.batchCode || '',
-    });
+    onSelectProduct(option.product);
     setSearchQuery('');
     setIsOpen(false);
   };
@@ -179,9 +161,9 @@ export default function AddProductSearchRow({
                       <span className="text-[11px] font-normal text-gray-500 block truncate">
                         {opt.brandName} • {opt.categoryName}
                       </span>
-                      {opt.hasBatch && (
-                        <span className="text-[10px] font-normal text-gray-500 block truncate font-mono">
-                          Batch: {opt.batchCode}
+                      {opt.existingBatches.length > 0 && (
+                        <span className="text-[10px] font-normal text-gray-500 block truncate font-mono" title="Batches already in stock. This purchase adds a new batch.">
+                          In stock: {opt.existingBatches.slice(0, 3).join(', ')}{opt.existingBatches.length > 3 ? ` +${opt.existingBatches.length - 3}` : ''}
                         </span>
                       )}
                     </div>

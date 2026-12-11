@@ -166,14 +166,20 @@ export const cloudinaryProductImageService = {
         }
       }
 
-      const trimmedBrand = (brand || '').trim();
-      if (trimmedBrand) {
-        expressions.push(`context.brand:${trimmedBrand}`);
+      const sanitizeFilterValue = (val) =>
+        (val || '')
+          .toString()
+          .replace(/[^\w\s-]/g, '')
+          .trim();
+
+      const cleanBrand = sanitizeFilterValue(brand);
+      if (cleanBrand) {
+        expressions.push(`context.brand:"${cleanBrand}"`);
       }
 
-      const trimmedCategory = (category || '').trim();
-      if (trimmedCategory) {
-        expressions.push(`context.category:${trimmedCategory}`);
+      const cleanCategory = sanitizeFilterValue(category);
+      if (cleanCategory) {
+        expressions.push(`context.category:"${cleanCategory}"`);
       }
 
       const finalExpression = expressions.join(' AND ');
@@ -242,7 +248,7 @@ export const cloudinaryProductImageService = {
   /**
    * Register or update context metadata on a Cloudinary product image asset
    */
-  async registerImage({ imageUrl, cloudinaryPublicId, searchableName, brand = '', category = '', unit = '', sha256 = '' }) {
+  async registerImage({ imageUrl, cloudinaryPublicId, searchableName, brand = '', category = '', unit = '', sha256 = '', extraContext = null }) {
     return await this.enrichImageLibraryRecord({
       imageUrl,
       cloudinaryPublicId,
@@ -251,6 +257,7 @@ export const cloudinaryProductImageService = {
       category,
       unit,
       sha256,
+      extraContext,
     });
   },
 
@@ -258,7 +265,7 @@ export const cloudinaryProductImageService = {
    * Update Cloudinary asset context metadata (productName, brand, category, unit, sha256)
    * Updates existing Cloudinary asset in place without creating duplicate assets.
    */
-  async enrichImageLibraryRecord({ imageUrl, cloudinaryPublicId, searchableName, brand = '', category = '', unit = '', sha256 = '' }) {
+  async enrichImageLibraryRecord({ imageUrl, cloudinaryPublicId, searchableName, brand = '', category = '', unit = '', sha256 = '', extraContext = null }) {
     const publicId = extractPublicId(cloudinaryPublicId || imageUrl);
     if (!publicId) return null;
 
@@ -268,6 +275,10 @@ export const cloudinaryProductImageService = {
     if (category && category.trim()) contextObj.category = category.trim();
     if (unit && unit.trim()) contextObj.unit = unit.trim();
     if (sha256 && sha256.trim()) contextObj.sha256 = sha256.trim();
+    // e.g. { variant: 'cutout', originalImageUrl, originalSha256 } for a background-removed image
+    for (const [key, val] of Object.entries(extraContext || {})) {
+      if (val !== undefined && val !== null && String(val).trim()) contextObj[key] = String(val).trim();
+    }
 
     const ctxStr = Object.entries(contextObj)
       .map(([k, v]) => `${k}=${String(v).replace(/[|=]/g, ' ')}`)

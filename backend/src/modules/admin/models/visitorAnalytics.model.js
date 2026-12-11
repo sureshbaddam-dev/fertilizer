@@ -6,7 +6,6 @@ const visitorAnalyticsSchema = new mongoose.Schema(
       type: String, // format YYYY-MM-DD
       required: true,
       unique: true,
-      index: true,
     },
     totalHits: {
       type: Number,

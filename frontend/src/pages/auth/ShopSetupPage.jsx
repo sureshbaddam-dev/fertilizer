@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -28,7 +28,7 @@ export default function ShopSetupPage() {
   const queryClient = useQueryClient();
   const { user: authUser, isAuthReady, updateUser } = useAuth();
 
-  const currentUser = authUser || authService.getCurrentUser() || {};
+  const currentUser = useMemo(() => authUser || authService.getCurrentUser() || {}, [authUser]);
   const verifiedEmail = currentUser.email || '';
   const currentUserId = currentUser.id || currentUser._id;
 
@@ -60,14 +60,43 @@ export default function ShopSetupPage() {
   // Step state: 1 = Personal Details, 2 = Business Details
   const [step, setStep] = useState(1);
 
-  // Form Fields
-  const [ownerName, setOwnerName] = useState('');
-  const [mobile, setMobile] = useState('');
+  // Form Fields (draft state layered over prefilled user/settings defaults)
+  const [ownerNameDraft, setOwnerNameDraft] = useState(null);
+  const [mobileDraft, setMobileDraft] = useState(null);
   const [termsAccepted, setTermsAccepted] = useState(false);
 
-  const [shopName, setShopName] = useState('');
-  const [address, setAddress] = useState('');
-  const [gstNumber, setGstNumber] = useState('');
+  const [shopNameDraft, setShopNameDraft] = useState(null);
+  const [addressDraft, setAddressDraft] = useState(null);
+  const [gstNumberDraft, setGstNumberDraft] = useState(null);
+
+  const hasExisting = Boolean(existingData && Object.keys(existingData).length > 0);
+  const defaultOwnerName =
+    hasExisting && existingData.ownerName && existingData.ownerName !== 'Pending Setup'
+      ? existingData.ownerName
+      : currentUser?.ownerName && currentUser.ownerName !== 'Pending Setup'
+        ? currentUser.ownerName
+        : '';
+  const defaultMobile =
+    hasExisting && existingData.mobile && !existingData.mobile.startsWith('pending_')
+      ? existingData.mobile
+      : currentUser?.mobile && !currentUser.mobile.startsWith('pending_')
+        ? currentUser.mobile
+        : '';
+  const defaultShopName = (hasExisting && existingData.shopName) || currentUser?.shopName || '';
+  const defaultAddress = (hasExisting && existingData.address) || '';
+  const defaultGstNumber = (hasExisting && existingData.gstNumber) || '';
+
+  const ownerName = ownerNameDraft ?? defaultOwnerName;
+  const mobile = mobileDraft ?? defaultMobile;
+  const shopName = shopNameDraft ?? defaultShopName;
+  const address = addressDraft ?? defaultAddress;
+  const gstNumber = gstNumberDraft ?? defaultGstNumber;
+
+  const setOwnerName = setOwnerNameDraft;
+  const setMobile = setMobileDraft;
+  const setShopName = setShopNameDraft;
+  const setAddress = setAddressDraft;
+  const setGstNumber = setGstNumberDraft;
 
   // Status & Validation States
   const [serverError, setServerError] = useState('');
@@ -79,42 +108,26 @@ export default function ShopSetupPage() {
 
     const isComplete = Boolean(
       currentUser.isProfileComplete ||
-        (existingData?.ownerName &&
-          existingData.ownerName !== 'Pending Setup' &&
-          existingData?.mobile &&
-          !String(existingData.mobile).startsWith('pending_'))
+      (existingData?.ownerName &&
+        existingData.ownerName !== 'Pending Setup' &&
+        existingData?.mobile &&
+        !String(existingData.mobile).startsWith('pending_'))
     );
 
     if (isComplete) {
       navigate('/dashboard', { replace: true });
-      return;
     }
-
-    // Pre-fill existing data if present
-    if (existingData && Object.keys(existingData).length > 0) {
-      if (existingData.shopName) setShopName(existingData.shopName);
-      if (existingData.ownerName && existingData.ownerName !== 'Pending Setup') setOwnerName(existingData.ownerName);
-      else if (currentUser.ownerName && currentUser.ownerName !== 'Pending Setup') setOwnerName(currentUser.ownerName);
-      if (existingData.mobile && !existingData.mobile.startsWith('pending_')) setMobile(existingData.mobile);
-      else if (currentUser.mobile && !currentUser.mobile.startsWith('pending_')) setMobile(currentUser.mobile);
-      if (existingData.address) setAddress(existingData.address);
-      if (existingData.gstNumber) setGstNumber(existingData.gstNumber);
-    } else if (currentUser) {
-      if (currentUser.ownerName && currentUser.ownerName !== 'Pending Setup') setOwnerName(currentUser.ownerName);
-      if (currentUser.mobile && !currentUser.mobile.startsWith('pending_')) setMobile(currentUser.mobile);
-      if (currentUser.shopName) setShopName(currentUser.shopName);
-    }
-  }, [existingData, isCheckingExisting, navigate, currentUser]);
+  }, [existingData, isCheckingExisting, isAuthReady, navigate, currentUser]);
 
   // Validate Step 1: Personal Details (Owner Name *, Phone *, Terms & Conditions consent *)
   const validateStep1 = () => {
     if (!ownerName || !ownerName.trim()) return false;
-    const cleanMob = mobile.trim().replace(/[\s\-\(\)]/g, '');
+    const cleanMob = mobile.trim().replace(/[\s\-()]/g, '');
     const tenDigit = cleanMob.startsWith('+91')
       ? cleanMob.slice(3)
       : cleanMob.startsWith('91') && cleanMob.length === 12
-      ? cleanMob.slice(2)
-      : cleanMob;
+        ? cleanMob.slice(2)
+        : cleanMob;
     if (!/^[6-9]\d{9}$/.test(tenDigit)) return false;
     if (!termsAccepted) return false;
     return true;
@@ -129,12 +142,12 @@ export default function ShopSetupPage() {
       return;
     }
 
-    const cleanMob = mobile.trim().replace(/[\s\-\(\)]/g, '');
+    const cleanMob = mobile.trim().replace(/[\s\-()]/g, '');
     const tenDigit = cleanMob.startsWith('+91')
       ? cleanMob.slice(3)
       : cleanMob.startsWith('91') && cleanMob.length === 12
-      ? cleanMob.slice(2)
-      : cleanMob;
+        ? cleanMob.slice(2)
+        : cleanMob;
 
     if (!/^[6-9]\d{9}$/.test(tenDigit)) {
       setServerError('Please enter a valid 10-digit Indian mobile number.');
@@ -175,11 +188,10 @@ export default function ShopSetupPage() {
           updateUser(res.data.user);
         }
         const id = currentUser?.id || currentUser?._id;
-        queryClient.setQueryData(['shop-settings-global', id, true], res.data);
-        queryClient.invalidateQueries(['shop-settings-global']);
-        queryClient.invalidateQueries(['shop-settings-profile']);
-        queryClient.invalidateQueries(['user-profile']);
-        queryClient.invalidateQueries(['my-subscription']);
+        queryClient.setQueryData(['shop-settings-global', id], res.data);
+        queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+        queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+        queryClient.invalidateQueries({ queryKey: ['my-subscription'] });
 
         if (res.data?.subscription?.expiryDate || res.data?.trialStarted) {
           setTrialDetails(res.data?.subscription || null);

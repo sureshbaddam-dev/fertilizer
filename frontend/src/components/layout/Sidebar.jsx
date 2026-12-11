@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   Home,
-  ShoppingCart,
   FileText,
   Package,
   Users,
@@ -12,7 +11,6 @@ import {
   ShoppingBag,
   BarChart3,
   Settings,
-  Bell,
   Tag,
   X,
   Truck,
@@ -24,6 +22,7 @@ import { settingService } from '../../services/settingService';
 import { subscriptionService } from '../../services/subscriptionService';
 import { authService } from '../../services/authService';
 import { useAuth } from '../../contexts/AuthContext';
+import { isShopDiscountActive } from '../../utils/pricing';
 import UserAvatar from '../ui/UserAvatar';
 import { useSettings } from '../../contexts/SettingsContext';
 import BrandLogo from '../common/BrandLogo';
@@ -43,9 +42,8 @@ const NAV_ITEMS = [
   { name: 'Settings', path: '/settings', icon: Settings, isUnrestricted: true },
 ];
 
-export default function Sidebar({ isOpen, onCloseMobile, isBillingOpen, onBlockNav }) {
+export default function Sidebar({ isOpen, onCloseMobile }) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { settings } = useSettings();
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [subModalFeature, setSubModalFeature] = useState(null);
@@ -68,6 +66,7 @@ export default function Sidebar({ isOpen, onCloseMobile, isBillingOpen, onBlockN
 
   const { user: authUser, logout: authLogout } = useAuth();
   const currentUser = authUser || authService.getCurrentUser() || {};
+  const currentUserId = currentUser?.id || currentUser?._id;
   const userProfile = userProfileRes?.data || userProfileRes || {};
   const userName = userProfile.ownerName || currentUser.ownerName || settings?.ownerName || 'Store Owner';
   const userMobile = userProfile.mobile || currentUser.mobile || 'Not added';
@@ -102,20 +101,24 @@ export default function Sidebar({ isOpen, onCloseMobile, isBillingOpen, onBlockN
   const handleSignOut = async () => {
     try {
       await authLogout();
-    } catch (_err) {}
+    } catch (_err) {
+      /* ignore sign-out API errors and still navigate to login */
+    }
     navigate('/login', { replace: true });
   };
 
   const { data: discountRes } = useQuery({
-    queryKey: ['shop-discount'],
+    queryKey: ['shop-discount', currentUserId],
     queryFn: () => settingService.getShopDiscount(),
+    enabled: Boolean(currentUserId),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
 
   const shopDiscount = discountRes?.data?.data || discountRes?.data || discountRes;
+  const shopDiscountActive = isShopDiscountActive(shopDiscount);
 
-  const discountLabel = shopDiscount?.isEnabled
+  const discountLabel = shopDiscountActive
     ? shopDiscount.discountType === 'percentage'
       ? `Flat ${shopDiscount.discountValue}% OFF`
       : `Flat ₹${shopDiscount.discountValue} OFF`

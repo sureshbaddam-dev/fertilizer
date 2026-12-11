@@ -1,13 +1,30 @@
 const isDebug = process.env.DEBUG_LOGS === 'true';
 
-// Allowed startup & OTP messages for normal terminal output
+// Sensitive patterns to scrub from log messages
+const SENSITIVE_PATTERNS = [
+  /password["':\s=]+[^"'\s&,]+/gi,
+  /token["':\s=]+[^"'\s&,]+/gi,
+  /secret["':\s=]+[^"'\s&,]+/gi,
+  /otp["':\s=]+[^"'\s&,]+/gi,
+  /bearer\s+[a-zA-Z0-9_.-]+/gi,
+  /mongodb(?:\+srv)?:\/\/[^\s]+/gi,
+];
+
+export const redactSensitiveText = (text) => {
+  if (typeof text !== 'string') return text;
+  let redacted = text;
+  for (const pattern of SENSITIVE_PATTERNS) {
+    redacted = redacted.replace(pattern, '[REDACTED]');
+  }
+  return redacted;
+};
+
+// Allowed startup messages for normal terminal output
 function isAllowedInfo(msgStr) {
   if (!msgStr) return false;
   const str = String(msgStr).trim();
   if (str === 'MongoDB connected') return true;
   if (str.startsWith('Server running on port ')) return true;
-  if (str.startsWith('Admin OTP: ')) return true;
-  if (str.startsWith('OTP: ')) return true;
   return false;
 }
 
@@ -27,7 +44,8 @@ function formatError(arg1, arg2) {
 
   // Ensure clean single line format: ERROR: <short message>
   const singleLine = raw.replace(/^ERROR:\s*/i, '').replace(/\r?\n|\r/g, ' ').replace(/\s+/g, ' ').trim();
-  return `ERROR: ${singleLine}`;
+  const safeLine = redactSensitiveText(singleLine);
+  return `ERROR: ${safeLine}`;
 }
 
 export const logger = {
@@ -43,7 +61,7 @@ export const logger = {
 
     if (isAllowedInfo(msgStr) || isDebug) {
       if (msgStr) {
-        console.log(msgStr);
+        console.log(redactSensitiveText(msgStr));
       }
     }
   },
@@ -55,7 +73,7 @@ export const logger = {
     if (isDebug) {
       const stack = arg1?.stack || arg1?.err?.stack || arg1?.error?.stack || arg2?.stack;
       if (stack) {
-        console.error(stack);
+        console.error(redactSensitiveText(stack));
       }
     }
   },
@@ -64,7 +82,7 @@ export const logger = {
     if (isDebug) {
       const msgStr = typeof arg1 === 'string' ? arg1 : typeof arg2 === 'string' ? arg2 : arg1?.msg || arg1?.error || '';
       if (msgStr) {
-        console.warn(`WARN: ${typeof msgStr === 'object' ? JSON.stringify(msgStr) : msgStr}`);
+        console.warn(`WARN: ${redactSensitiveText(typeof msgStr === 'object' ? JSON.stringify(msgStr) : msgStr)}`);
       }
     }
   },
@@ -73,7 +91,7 @@ export const logger = {
     if (isDebug) {
       const msgStr = typeof arg1 === 'string' ? arg1 : typeof arg2 === 'string' ? arg2 : arg1?.msg || '';
       if (msgStr) {
-        console.log(`DEBUG: ${msgStr}`);
+        console.log(`DEBUG: ${redactSensitiveText(msgStr)}`);
       }
     }
   },

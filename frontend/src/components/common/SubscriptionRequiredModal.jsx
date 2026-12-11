@@ -1,4 +1,3 @@
-import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, X } from 'lucide-react';
@@ -13,7 +12,9 @@ export default function SubscriptionRequiredModal({ isOpen, onClose, featureName
 
   const subData = subRes?.data || subRes || {};
   const currentSub = subData?.subscription || null;
-  const isTrial = subData?.isTrial || (currentSub && (currentSub.paymentStatus === 'DEMO' || currentSub.couponCode === 'DEMO' || currentSub.planCode === 'FERTILIZER_ERP'));
+  const isTrial = subData?.isTrial !== undefined
+    ? Boolean(subData.isTrial)
+    : Boolean(currentSub?.subscriptionType === 'SYSTEM_TRIAL' || (currentSub && currentSub.paymentStatus === 'DEMO' && !currentSub.activatedByAdmin));
   const isExpired = subData?.isExpired || !subData?.hasActiveSubscription;
 
   if (!isOpen) return null;

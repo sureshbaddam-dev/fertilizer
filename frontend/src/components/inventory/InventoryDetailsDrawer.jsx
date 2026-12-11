@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X, ExternalLink } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
@@ -315,7 +315,6 @@ export default function InventoryDetailsDrawer({ isOpen, onClose, product }) {
                           const isOpening = sh.type === 'OPENING_STOCK';
                           const isDmg = sh.type === 'DAMAGE';
                           const isRet = sh.type === 'PURCHASE_RETURN' || sh.type === 'RETURN';
-                          const isSale = sh.type === 'SALE';
                           const isPlus = Number(sh.quantity) > 0;
                           return (
                             <tr key={sh.id} className="hover:bg-slate-50">

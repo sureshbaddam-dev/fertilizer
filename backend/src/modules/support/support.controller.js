@@ -48,7 +48,7 @@ export const getAllTicketsAdmin = asyncHandler(async (req, res) => {
 });
 
 export const getTicketByIdAdmin = asyncHandler(async (req, res) => {
-  const ticket = await supportService.getTicketById(null, req.params.id);
+  const ticket = await supportService.getTicketById(null, req.params.id, { isAdmin: true });
   return sendSuccess(res, 'Request details retrieved.', { ticket }, HTTP_STATUS.OK);
 });
 

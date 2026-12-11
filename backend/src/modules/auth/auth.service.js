@@ -38,18 +38,24 @@ export const authService = {
       throw new AppError('Google authentication token is required', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const googleClientId = process.env.GOOGLE_CLIENT_ID;
+    const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    const isPlaceholderClientId = !googleClientId || googleClientId.includes('placeholder') || googleClientId.includes('your_');
+    if (isPlaceholderClientId) {
+      throw new AppError('Google authentication is not configured on the server.', HTTP_STATUS.INTERNAL_SERVER_ERROR);
+    }
+
+    const isEmailVerified = (val) => val === true || val === 'true';
 
     // 1. Primary Check: OAuth2Client verifyIdToken
     try {
-      const client = new OAuth2Client(googleClientId || undefined);
+      const client = new OAuth2Client(googleClientId);
       const ticket = await client.verifyIdToken({
         idToken,
-        audience: googleClientId || undefined,
+        audience: googleClientId,
       });
       const payload = ticket.getPayload();
 
-      if (payload && payload.sub && payload.email) {
+      if (payload && payload.sub && payload.email && isEmailVerified(payload.email_verified)) {
         return {
           sub: payload.sub,
           email: payload.email.toLowerCase().trim(),
@@ -66,7 +72,8 @@ export const authService = {
       const fetchRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
       if (fetchRes.ok) {
         const payload = await fetchRes.json();
-        if (payload && payload.sub && payload.email) {
+        const audMatches = payload.aud === googleClientId || payload.azp === googleClientId;
+        if (payload && payload.sub && payload.email && audMatches && isEmailVerified(payload.email_verified)) {
           return {
             sub: payload.sub,
             email: payload.email.toLowerCase().trim(),
@@ -79,20 +86,27 @@ export const authService = {
       // Continue
     }
 
-    // 3. Tertiary Check: Google userinfo API (Access Token)
+    // 3. Tertiary Check: Google tokeninfo + userinfo API (Access Token)
     try {
-      const userinfoRes = await fetch(`https://www.googleapis.com/oauth2/v3/userinfo`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (userinfoRes.ok) {
-        const payload = await userinfoRes.json();
-        if (payload && payload.sub && payload.email) {
-          return {
-            sub: payload.sub,
-            email: payload.email.toLowerCase().trim(),
-            name: payload.name || payload.given_name || 'Google User',
-            picture: payload.picture || '',
-          };
+      const tokenInfoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(idToken)}`);
+      if (tokenInfoRes.ok) {
+        const tokenInfo = await tokenInfoRes.json();
+        const audMatches = tokenInfo.aud === googleClientId || tokenInfo.azp === googleClientId;
+        if (audMatches) {
+          const userinfoRes = await fetch(`https://www.googleapis.com/oauth2/v3/userinfo`, {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (userinfoRes.ok) {
+            const payload = await userinfoRes.json();
+            if (payload && payload.sub && payload.email && isEmailVerified(payload.email_verified)) {
+              return {
+                sub: payload.sub,
+                email: payload.email.toLowerCase().trim(),
+                name: payload.name || payload.given_name || 'Google User',
+                picture: payload.picture || '',
+              };
+            }
+          }
         }
       }
     } catch (_e) {
@@ -331,8 +345,17 @@ export const authService = {
       throw new AppError('An account with this email address already exists. Please log in instead.', HTTP_STATUS.CONFLICT);
     }
 
+    // Atomic cooldown lock to prevent abuse and race conditions
+    const cooldownKey = `cooldown:signup:${cleanEmail}`;
+    const acquired = await redisService.setNx(cooldownKey, { lockedAt: Date.now() }, 60);
+    if (!acquired) {
+      const lockData = await redisService.get(cooldownKey);
+      const remainingSecs = lockData?.lockedAt ? Math.max(1, Math.ceil((lockData.lockedAt + 60000 - Date.now()) / 1000)) : 60;
+      throw new AppError(`Please wait ${remainingSecs} seconds before requesting another OTP code.`, HTTP_STATUS.TOO_MANY_REQUESTS);
+    }
+
     // DO NOT CREATE THE PERMANENT USER ACCOUNT BEFORE OTP VERIFICATION
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
     const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
@@ -344,13 +367,13 @@ export const authService = {
       termsAccepted: true,
       termsAcceptedAt: new Date(),
       termsVersion: CURRENT_TERMS_VERSION,
-      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+      expiresAt: Date.now() + OTP_EXPIRY_SECONDS * 1000, // 5 minutes
       attempts: 0,
       resendCooldown: Date.now() + 60 * 1000, // 60 seconds
     };
 
     try {
-      await redisService.set(`otp:signup:${cleanEmail}`, pendingData, 600);
+      await redisService.set(`otp:signup:${cleanEmail}`, pendingData, OTP_EXPIRY_SECONDS);
       logger.info(`[Auth Service] Stored pending OTP session state for ${maskedEmail}`);
     } catch (redisErr) {
       logger.error(`[Auth Service] Redis operation failed for ${maskedEmail}: ${redisErr.message}`);
@@ -368,10 +391,11 @@ export const authService = {
       logger.info(`[Signup OTP] OTP email dispatched successfully to recipient: ${cleanEmail}`);
     } catch (sendErr) {
       logger.error(`[Auth Service] Failed to send Brevo OTP email to ${maskedEmail}: ${sendErr.message}`);
+      // Release cooldown lock and session on failure so user is not locked out
+      await redisService.del(cooldownKey);
+      await redisService.del(`otp:signup:${cleanEmail}`);
       const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-      if (isDev) {
-        logger.info(`[Dev OTP Fallback] Verification OTP Code for ${cleanEmail}: ${otpCode}`);
-      } else {
+      if (!isDev) {
         throw new AppError(
           `Unable to send verification OTP email: ${sendErr.message}. Please check your email address and try again.`,
           HTTP_STATUS.INTERNAL_SERVER_ERROR
@@ -383,41 +407,37 @@ export const authService = {
       message: 'Verification OTP sent to your email address. Please enter the 6-digit code to complete registration.',
       email: cleanEmail,
       resendCooldownSeconds: 60,
-      expiresInSeconds: 600,
+      expiresInSeconds: OTP_EXPIRY_SECONDS,
     };
   },
 
   async verifySignupOtp({ email, otp }) {
     const cleanEmail = email ? email.trim().toLowerCase() : '';
-    if (!cleanEmail) {
-      throw new AppError('Email address is required', HTTP_STATUS.BAD_REQUEST);
+    if (!cleanEmail || !otp) {
+      throw new AppError('Email address and 6-digit OTP code are required', HTTP_STATUS.BAD_REQUEST);
     }
 
     const key = `otp:signup:${cleanEmail}`;
-    let pendingData = await redisService.get(key);
+    const submittedHash = crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
 
-    if (!pendingData) {
+    // Truly atomic verification via Redis Lua script
+    const result = await redisService.verifyOtpAttempt(key, submittedHash, 5);
+
+    if (result.code === -1) {
       throw new AppError('Verification OTP code has expired or does not exist. Please request a new OTP.', HTTP_STATUS.BAD_REQUEST);
     }
-
-    if (Date.now() > pendingData.expiresAt) {
-      await redisService.del(key);
-      throw new AppError('OTP verification code has expired. Please request a new OTP.', HTTP_STATUS.BAD_REQUEST);
-    }
-
-    if (pendingData.attempts >= 5) {
+    if (result.code === -2 || result.code === 0) {
       throw new AppError('Too many failed OTP attempts. Please request a new OTP code.', HTTP_STATUS.TOO_MANY_REQUESTS);
     }
-
-    const submittedHash = crypto.createHash('sha256').update(otp.trim()).digest('hex');
-    if (submittedHash !== pendingData.otpHash) {
-      pendingData.attempts += 1;
-      await redisService.set(key, pendingData, 600);
+    if (result.code === 2) {
       throw new AppError('Invalid OTP verification code. Please check the 6-digit code and try again.', HTTP_STATUS.BAD_REQUEST);
     }
 
-    // SINGLE-USE: Delete pending OTP store
-    await redisService.del(key);
+    // OTP matched and was atomically deleted!
+    const pendingData = result.session;
+    if (!pendingData) {
+      throw new AppError('Verification session invalid. Please request a new OTP.', HTTP_STATUS.BAD_REQUEST);
+    }
 
     // CREATE PERMANENT USER ACCOUNT NOW (Pending Business Details Onboarding)
     let user;
@@ -475,26 +495,35 @@ export const authService = {
       throw new AppError('No pending signup found for this email address. Please sign up again.', HTTP_STATUS.NOT_FOUND);
     }
 
-    if (pendingData.resendCooldown && Date.now() < pendingData.resendCooldown) {
-      const remainingSecs = Math.ceil((pendingData.resendCooldown - Date.now()) / 1000);
+    // Atomic cooldown lock to prevent abuse and race conditions
+    const cooldownKey = `cooldown:signup:${cleanEmail}`;
+    const acquired = await redisService.setNx(cooldownKey, { lockedAt: Date.now() }, 60);
+    if (!acquired) {
+      const lockData = await redisService.get(cooldownKey);
+      const remainingSecs = lockData?.lockedAt ? Math.max(1, Math.ceil((lockData.lockedAt + 60000 - Date.now()) / 1000)) : 60;
       throw new AppError(`Please wait ${remainingSecs} seconds before requesting another OTP code.`, HTTP_STATUS.TOO_MANY_REQUESTS);
     }
 
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
 
     pendingData.otpHash = otpHash;
     pendingData.attempts = 0;
     pendingData.resendCooldown = Date.now() + 60 * 1000;
-    pendingData.expiresAt = Date.now() + 10 * 60 * 1000;
+    pendingData.expiresAt = Date.now() + OTP_EXPIRY_SECONDS * 1000;
 
-    await redisService.set(key, pendingData, 600);
+    await redisService.set(key, pendingData, OTP_EXPIRY_SECONDS);
 
-    await emailService.sendBrevoOtpEmail({
-      toEmail: cleanEmail,
-      toName: pendingData.ownerName,
-      otp: otpCode,
-    });
+    try {
+      await emailService.sendBrevoOtpEmail({
+        toEmail: cleanEmail,
+        toName: pendingData.ownerName,
+        otp: otpCode,
+      });
+    } catch (sendErr) {
+      await redisService.del(cooldownKey);
+      throw sendErr;
+    }
 
     return {
       message: 'A new verification OTP code has been sent to your email address.',
@@ -596,6 +625,7 @@ export const authService = {
 
     const sub = await UserSubscription.create({
       userId: user._id,
+      subscriptionType: 'SYSTEM_TRIAL',
       planCode: 'FERTILIZER_ERP',
       planName: planTitle,
       status: 'ACTIVE',
@@ -611,6 +641,12 @@ export const authService = {
       discountTokensTotal: 5,
       discountTokensRemaining: 5,
     });
+
+    try {
+      await redisService.del(`cache:sub:${user._id}`);
+    } catch (_cacheErr) {
+      // safe fallback
+    }
 
     try {
       await SubscriptionHistory.create({
@@ -747,7 +783,7 @@ export const authService = {
           isProfileComplete: true,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!user) {
@@ -773,7 +809,7 @@ export const authService = {
           ...(pincode && pincode.trim() ? { pincode: pincode.trim() } : {}),
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
 
     const trialSub = await this._provisionFreeTrialIfNew(user);
@@ -895,33 +931,133 @@ export const authService = {
   },
 
   async forgotPassword({ mobile }) {
-    const user = await User.findOne({ mobile });
-    if (!user) {
-      throw new AppError('No account registered with this mobile number', HTTP_STATUS.NOT_FOUND);
+    if (!mobile || (typeof mobile !== 'string' && typeof mobile !== 'number')) {
+      throw new AppError('Mobile number is required', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const otp = await this.generateAndStoreOtp(mobile, 'forgot', user.ownerName);
-    const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
+    let tenDigitMobile = mobile.toString().trim().replace(/[\s\-()]/g, '');
+    if (tenDigitMobile.startsWith('+91')) tenDigitMobile = tenDigitMobile.substring(3);
+    else if (tenDigitMobile.startsWith('91') && tenDigitMobile.length === 12) tenDigitMobile = tenDigitMobile.substring(2);
+    else if (tenDigitMobile.startsWith('0') && tenDigitMobile.length === 11) tenDigitMobile = tenDigitMobile.substring(1);
 
-    return {
-      mobile,
-      otp: isDev ? otp : undefined,
-      message: 'OTP sent successfully for password reset',
+    if (!/^[6-9]\d{9}$/.test(tenDigitMobile)) {
+      throw new AppError('Please enter a valid 10-digit Indian mobile number', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    // Atomic cooldown check to prevent abuse and race conditions
+    const cooldownKey = `cooldown:forgot:${tenDigitMobile}`;
+    const acquired = await redisService.setNx(cooldownKey, { lockedAt: Date.now() }, 60);
+    if (!acquired) {
+      const lockData = await redisService.get(cooldownKey);
+      const remainingSecs = lockData?.lockedAt ? Math.max(1, Math.ceil((lockData.lockedAt + 60000 - Date.now()) / 1000)) : 60;
+      throw new AppError(`Please wait ${remainingSecs} seconds before requesting another OTP code.`, HTTP_STATUS.TOO_MANY_REQUESTS);
+    }
+
+    const normalizedMobile = `+91${tenDigitMobile}`;
+    const user = await User.findOne({ mobile: { $in: [normalizedMobile, tenDigitMobile] } });
+
+    // Defense against Account Enumeration: Return the same generic response if user not found or has no email
+    const GENERIC_RESPONSE = {
+      message: 'If an account exists with these details, an OTP has been sent to its registered email.',
+      resendCooldownSeconds: 60,
+      expiresInSeconds: OTP_EXPIRY_SECONDS,
     };
+
+    if (!user || !user.email) {
+      // Release cooldown lock so unregistered number does not block future registration
+      await redisService.del(cooldownKey);
+      return GENERIC_RESPONSE;
+    }
+
+    const redisKey = `otp:forgot:${tenDigitMobile}`;
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
+
+    const forgotSession = {
+      mobile: tenDigitMobile,
+      userId: user._id.toString(),
+      email: user.email,
+      otpHash,
+      attempts: 0,
+      resendCooldown: Date.now() + 60 * 1000,
+      expiresAt: Date.now() + OTP_EXPIRY_SECONDS * 1000,
+    };
+
+    await redisService.set(redisKey, forgotSession, OTP_EXPIRY_SECONDS);
+
+    // Send OTP via Brevo to user's registered email in background to eliminate timing discrepancy
+    emailService
+      .sendPasswordResetOtpEmail({
+        toEmail: user.email,
+        toName: user.ownerName || 'Valued User',
+        otp: otpCode,
+      })
+      .catch(async (emailErr) => {
+        logger.error(`[Forgot Password] Failed to dispatch OTP to registered email: ${emailErr.message}`);
+        await redisService.del(cooldownKey);
+        await redisService.del(redisKey);
+      });
+
+    return GENERIC_RESPONSE;
   },
 
   async verifyForgotOtp({ mobile, otp }) {
-    const redisKey = `otp:forgot:${mobile}`;
-    const storedOtpData = await redisService.get(redisKey);
-
-    if (!storedOtpData || storedOtpData.otp !== otp) {
-      throw new AppError('Invalid or expired OTP', HTTP_STATUS.BAD_REQUEST);
+    if (!mobile || !otp) {
+      throw new AppError('Mobile number and 6-digit OTP code are required', HTTP_STATUS.BAD_REQUEST);
     }
 
-    return { verified: true };
+    let tenDigitMobile = mobile.toString().trim().replace(/[\s\-()]/g, '');
+    if (tenDigitMobile.startsWith('+91')) tenDigitMobile = tenDigitMobile.substring(3);
+    else if (tenDigitMobile.startsWith('91') && tenDigitMobile.length === 12) tenDigitMobile = tenDigitMobile.substring(2);
+    else if (tenDigitMobile.startsWith('0') && tenDigitMobile.length === 11) tenDigitMobile = tenDigitMobile.substring(1);
+
+    const redisKey = `otp:forgot:${tenDigitMobile}`;
+    const submittedHash = crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
+
+    // Truly atomic verification via Redis Lua script
+    const result = await redisService.verifyOtpAttempt(redisKey, submittedHash, 5);
+
+    if (result.code === -1) {
+      throw new AppError('OTP has expired or does not exist. Please request a new OTP.', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (result.code === -2 || result.code === 0) {
+      throw new AppError('Too many failed OTP attempts. Please request a new OTP code.', HTTP_STATUS.TOO_MANY_REQUESTS);
+    }
+    if (result.code === 2) {
+      throw new AppError('Invalid OTP verification code. Please check the 6-digit code and try again.', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const storedOtpData = result.session;
+    if (!storedOtpData) {
+      throw new AppError('Verification session invalid. Please request a new OTP.', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    // Issue cryptographically random single-use reset token
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    const resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+    const resetKey = `reset_token:${resetTokenHash}`;
+
+    await redisService.set(
+      resetKey,
+      {
+        userId: storedOtpData.userId,
+        mobile: tenDigitMobile,
+      },
+      OTP_EXPIRY_SECONDS // 5 minutes TTL
+    );
+
+    return {
+      verified: true,
+      resetToken,
+      message: 'OTP verified successfully.',
+    };
   },
 
-  async resetPassword({ mobile, otp, newPassword }) {
+  async resetPassword({ resetToken, newPassword, confirmPassword }) {
+    if (!resetToken || typeof resetToken !== 'string' || !resetToken.trim()) {
+      throw new AppError('Password reset token is required.', HTTP_STATUS.BAD_REQUEST);
+    }
+
     const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
     if (!newPassword || typeof newPassword !== 'string' || !STRONG_PASSWORD_REGEX.test(newPassword)) {
       throw new AppError(
@@ -929,38 +1065,91 @@ export const authService = {
         HTTP_STATUS.BAD_REQUEST
       );
     }
-    const redisKey = `otp:forgot:${mobile}`;
-    const storedOtpData = await redisService.get(redisKey);
 
-    if (!storedOtpData || storedOtpData.otp !== otp) {
-      throw new AppError('Invalid or expired OTP', HTTP_STATUS.BAD_REQUEST);
+    if (confirmPassword && confirmPassword !== newPassword) {
+      throw new AppError('Passwords do not match', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const user = await User.findOne({ mobile });
+    // Atomic single-use reset token consumption via GETDEL / Lua
+    const tokenHash = crypto.createHash('sha256').update(resetToken.trim()).digest('hex');
+    const resetKey = `reset_token:${tokenHash}`;
+    const tokenData = await redisService.getDel(resetKey);
+
+    if (!tokenData || !tokenData.userId) {
+      throw new AppError('Invalid or expired password reset token.', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const targetUserId = tokenData.userId;
+    const user = await User.findById(targetUserId);
     if (!user) {
-      throw new AppError('User not found', HTTP_STATUS.NOT_FOUND);
+      throw new AppError('User account not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    // Hash new password and update
-    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    // Hash new password and record passwordChangedAt timestamp
+    const salt = await bcrypt.genSalt(10);
+    user.passwordHash = await bcrypt.hash(newPassword, salt);
+    user.passwordChangedAt = new Date(Date.now() - 1000); // 1 second in past to prevent clock skew against new tokens
     await user.save();
 
-    // Clean up Redis key
-    await redisService.del(redisKey);
+    // Invalidate existing sessions and refresh tokens
+    await redisService.del(`refresh_token:${user._id}`);
+    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: null } });
 
     return { message: 'Password updated successfully. Please login with your new password.' };
   },
 
-  async getProfile(userId) {
-    const user = await User.findById(userId).select('-passwordHash');
+  // Signed-in password change. The current password must be correct. Every
+  // session, including this one, ends because passwordChangedAt moves forward.
+  async changePassword(userId, { currentPassword, newPassword, confirmPassword } = {}) {
+    if (!currentPassword || typeof currentPassword !== 'string') {
+      throw new AppError('Please enter your current password.', HTTP_STATUS.BAD_REQUEST);
+    }
+    const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+    if (!newPassword || typeof newPassword !== 'string' || !STRONG_PASSWORD_REGEX.test(newPassword)) {
+      throw new AppError(
+        'Password must contain at least 8 characters, including uppercase, lowercase, number, and special character.',
+        HTTP_STATUS.BAD_REQUEST
+      );
+    }
+    if (confirmPassword !== undefined && confirmPassword !== newPassword) {
+      throw new AppError('Passwords do not match', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const user = await User.findById(userId).select('+passwordHash');
     if (!user) {
       throw new AppError('User account not found', HTTP_STATUS.NOT_FOUND);
     }
-    const shopSettings = await ShopSettings.findOne({ userId: user._id });
-    const userObj = user.toObject();
+    if (!user.passwordHash) {
+      throw new AppError("This account has no password yet. Use 'Forgot password' on the login page to set one.", HTTP_STATUS.BAD_REQUEST);
+    }
+    // 400, not 401: a wrong current password must not end the session.
+    if (!(await user.comparePassword(currentPassword))) {
+      throw new AppError('Current password is incorrect.', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (await user.comparePassword(newPassword)) {
+      throw new AppError('New password must be different from the current password.', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    user.passwordHash = await bcrypt.hash(newPassword, salt);
+    user.passwordChangedAt = new Date(Date.now() - 1000);
+    await user.save();
+
+    await redisService.del(`refresh_token:${user._id}`);
+    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: null } });
+
+    return { message: 'Password changed. Please log in again with your new password.' };
+  },
+
+  async getProfile(userId) {
+    const user = await User.findById(userId).select('-passwordHash').lean();
+    if (!user) {
+      throw new AppError('User account not found', HTTP_STATUS.NOT_FOUND);
+    }
+    const shopSettings = await ShopSettings.findOne({ userId: user._id }).lean();
     return {
-      ...userObj,
-      profileImage: userObj.profilePicUrl || '',
+      ...user,
+      profileImage: user.profilePicUrl || '',
       shopName: shopSettings?.shopName || '',
       shopSettings: shopSettings || null,
     };
@@ -1016,11 +1205,11 @@ export const authService = {
       await ShopSettings.findOneAndUpdate(
         { userId },
         { $set: { shopName: updateData.shopName.trim() } },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       );
     }
 
-    const user = await User.findByIdAndUpdate(userId, { $set: updateObj }, { new: true }).select('-passwordHash');
+    const user = await User.findByIdAndUpdate(userId, { $set: updateObj }, { returnDocument: 'after' }).select('-passwordHash');
 
     const shopSettings = await ShopSettings.findOne({ userId });
     const userObj = user.toObject();

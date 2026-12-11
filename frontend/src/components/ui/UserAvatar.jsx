@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { normalizeImageUrl } from '../../utils/imageUtils';
 
 export default function UserAvatar({
@@ -8,15 +8,11 @@ export default function UserAvatar({
   className = '',
   ring = true,
 }) {
-  const [hasError, setHasError] = useState(false);
+  const [failedSrc, setFailedSrc] = useState(null);
 
   // Normalize image URL
   const normalizedSrc = normalizeImageUrl(src);
-
-  // Reset error status if src changes
-  useEffect(() => {
-    setHasError(false);
-  }, [normalizedSrc]);
+  const hasError = !normalizedSrc || failedSrc === normalizedSrc;
 
   // Compute initials (e.g. "Baddam Suresh" -> "BS", "bsreddy" -> "B", "Rajkumar" -> "R")
   const getInitials = (text) => {
@@ -52,7 +48,7 @@ export default function UserAvatar({
         <img
           src={normalizedSrc}
           alt={name}
-          onError={() => setHasError(true)}
+          onError={() => setFailedSrc(normalizedSrc)}
           className="w-full h-full object-cover rounded-full"
           loading="eager"
         />

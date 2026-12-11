@@ -49,8 +49,6 @@ export class ErrorBoundary extends React.Component {
           : this.props.fallback;
       }
 
-      const isDev = import.meta.env.DEV;
-
       return (
         <div className="min-h-screen w-full bg-gradient-to-b from-slate-50 via-white to-emerald-50/20 flex flex-col items-center justify-center p-4 font-sans text-slate-800">
           <div className="w-full max-w-lg bg-white rounded-3xl border border-slate-200/80 shadow-xl shadow-slate-900/5 p-8 flex flex-col items-center text-center space-y-6">

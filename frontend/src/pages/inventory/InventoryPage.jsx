@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo, lazy, Suspense } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -21,10 +21,11 @@ import Button from '../../components/ui/Button';
 import { productService } from '../../services/productService';
 import { authService } from '../../services/authService';
 import ProductAvatar from '../../components/ui/ProductAvatar';
-import InventoryDetailsDrawer from '../../components/inventory/InventoryDetailsDrawer';
-import DamageStockModal from '../../components/inventory/DamageStockModal';
-import SupplierReturnModal from '../../components/inventory/SupplierReturnModal';
-import OpeningStockModal from '../../components/inventory/OpeningStockModal';
+
+const InventoryDetailsDrawer = lazy(() => import('../../components/inventory/InventoryDetailsDrawer'));
+const DamageStockModal = lazy(() => import('../../components/inventory/DamageStockModal'));
+const SupplierReturnModal = lazy(() => import('../../components/inventory/SupplierReturnModal'));
+const OpeningStockModal = lazy(() => import('../../components/inventory/OpeningStockModal'));
 
 export default function InventoryPage() {
   const navigate = useNavigate();
@@ -48,8 +49,10 @@ export default function InventoryPage() {
 
   // Fetch Products for Live Stock Data (Include all products with stock, even if catalog-archived)
   const { data: productsApi, isLoading } = useQuery({
-    queryKey: ['products-inventory', currentUserId],
-    queryFn: () => productService.getProducts({ limit: 200, includeInactive: true }),
+    // Every product: a 200-row cap hid later products and understated the stock totals below.
+    // (Paging on the server is the planned follow-up for very large catalogues.)
+    queryKey: ['products-inventory', currentUserId, { includeInactive: true }],
+    queryFn: () => productService.getProducts({ includeInactive: true }),
     staleTime: 30 * 1000,
     enabled: !!currentUserId,
   });
@@ -443,8 +446,6 @@ export default function InventoryPage() {
                     }
 
                     const totalInward = Number(p.totalInward ?? (Number(p.totalOpeningStockQty || 0) + Number(p.totalPurchasedQty || 0)));
-                    const totalPurchased = p.totalPurchasedQty !== undefined ? p.totalPurchasedQty : 0;
-                    const totalSold = p.totalSoldQty !== undefined ? p.totalSoldQty : 0;
                     const totalOutward = Number(p.totalOutward ?? (Number(p.totalSoldQty || 0) + Number(p.totalDamagedQty || 0) + Number(p.totalReturnedQty || 0)));
 
                     return (
@@ -545,8 +546,6 @@ export default function InventoryPage() {
                 const companyName = p.brandId?.name || p.companyId?.name || p.company || 'N/A';
                 const categoryName = p.categoryId?.name || p.category || 'Uncategorized';
                 const totalInward = Number(p.totalInward ?? (Number(p.totalOpeningStockQty || 0) + Number(p.totalPurchasedQty || 0)));
-                const totalPurchased = p.totalPurchasedQty !== undefined ? p.totalPurchasedQty : 0;
-                const totalSold = p.totalSoldQty !== undefined ? p.totalSoldQty : 0;
                 const totalOutward = Number(p.totalOutward ?? (Number(p.totalSoldQty || 0) + Number(p.totalDamagedQty || 0) + Number(p.totalReturnedQty || 0)));
 
                 // Status Badge for Card
@@ -687,41 +686,57 @@ export default function InventoryPage() {
       </div>
 
       {/* Inventory Details Drawer */}
-      <InventoryDetailsDrawer
-        isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        product={selectedProduct}
-      />
+      {isDrawerOpen && (
+        <Suspense fallback={null}>
+          <InventoryDetailsDrawer
+            isOpen={isDrawerOpen}
+            onClose={() => setIsDrawerOpen(false)}
+            product={selectedProduct}
+          />
+        </Suspense>
+      )}
 
       {/* Opening Stock Modal */}
-      <OpeningStockModal
-        isOpen={isOpeningStockModalOpen}
-        onClose={() => setIsOpeningStockModalOpen(false)}
-        products={rawProducts}
-        onSaveSuccess={() => {
-          queryClient.invalidateQueries({ queryKey: ['products-inventory'] });
-          queryClient.invalidateQueries({ queryKey: ['products'] });
-          queryClient.invalidateQueries({ queryKey: ['stock-adjustments'] });
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-          queryClient.invalidateQueries({ queryKey: ['reports-bi'] });
-        }}
-      />
+      {isOpeningStockModalOpen && (
+        <Suspense fallback={null}>
+          <OpeningStockModal
+            isOpen={isOpeningStockModalOpen}
+            onClose={() => setIsOpeningStockModalOpen(false)}
+            products={rawProducts}
+            onSaveSuccess={() => {
+              queryClient.invalidateQueries({ queryKey: ['products-inventory'] });
+              queryClient.invalidateQueries({ queryKey: ['products'] });
+              queryClient.invalidateQueries({ queryKey: ['stock-adjustments'] });
+              queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+              queryClient.invalidateQueries({ queryKey: ['reports-bi'] });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Damaged Stock Modal */}
-      <DamageStockModal
-        isOpen={isDamageModalOpen}
-        onClose={() => setIsDamageModalOpen(false)}
-        products={rawProducts}
-        onSaveDamage={handleSaveDamage}
-      />
+      {isDamageModalOpen && (
+        <Suspense fallback={null}>
+          <DamageStockModal
+            isOpen={isDamageModalOpen}
+            onClose={() => setIsDamageModalOpen(false)}
+            products={rawProducts}
+            onSaveDamage={handleSaveDamage}
+          />
+        </Suspense>
+      )}
 
       {/* Supplier Return Modal */}
-      <SupplierReturnModal
-        isOpen={isReturnModalOpen}
-        onClose={() => setIsReturnModalOpen(false)}
-        products={rawProducts}
-        onSaveReturn={handleSaveReturn}
-      />
+      {isReturnModalOpen && (
+        <Suspense fallback={null}>
+          <SupplierReturnModal
+            isOpen={isReturnModalOpen}
+            onClose={() => setIsReturnModalOpen(false)}
+            products={rawProducts}
+            onSaveReturn={handleSaveReturn}
+          />
+        </Suspense>
+      )}
     </PageLayout>
   );
 }

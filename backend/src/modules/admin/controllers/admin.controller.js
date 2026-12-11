@@ -209,6 +209,38 @@ export const adminController = {
     }
   },
 
+  updateAdminRole: async (req, res, next) => {
+    try {
+      const { adminId } = req.params;
+      const { role } = req.body;
+      const updatedAdmin = await adminService.updateAdminRole(adminId, role, req.adminUser, req);
+      return sendSuccess(res, 'Admin role updated successfully', updatedAdmin);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  updateAdminStatus: async (req, res, next) => {
+    try {
+      const { adminId } = req.params;
+      const { isActive } = req.body;
+      const updatedAdmin = await adminService.updateAdminStatus(adminId, isActive, req.adminUser, req);
+      return sendSuccess(res, `Admin status updated to ${isActive ? 'Active' : 'Deactivated'}`, updatedAdmin);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  deleteAdminUser: async (req, res, next) => {
+    try {
+      const { adminId } = req.params;
+      const result = await adminService.deleteAdminUser(adminId, req.adminUser, req);
+      return sendSuccess(res, 'Admin user deleted successfully', result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   // 8. NOTIFICATIONS
   sendSingleUserNotification: async (req, res, next) => {
     try {

@@ -69,6 +69,15 @@ const subscriptionHistorySchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    razorpayOrderId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    razorpayPaymentId: {
+      type: String,
+      default: null,
+    },
     reason: {
       type: String,
       default: '',

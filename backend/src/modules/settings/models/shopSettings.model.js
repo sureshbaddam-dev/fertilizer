@@ -41,7 +41,12 @@ const shopSettingsSchema = new mongoose.Schema(
     gstType: { type: String, enum: ['CGST_SGST', 'IGST'], default: 'CGST_SGST' },
     defaultGst: { type: Number, default: 0 },
     defaultDiscount: { type: Number, default: 0 },
-    taxInclusive: { type: Boolean, default: true },
+    taxInclusive: { type: Boolean, default: true }, // legacy, never used for billing
+    // Prices entered for selling already contain GST. Off by default: GST is added on top.
+    pricesIncludeGst: { type: Boolean, default: false },
+    // Last day ("MM-DD") after a sale's financial year to issue a GST credit note. Used only to
+    // show a warning (to be confirmed by the shop's CA); empty turns the warning off.
+    creditNoteDeadline: { type: String, default: '11-30', match: /^(d{2}-d{2})?$/ },
     invoiceNotes: { type: String, default: '' },
     termsAndConditions: { type: String, default: '' },
     footerText: { type: String, default: 'Computer generated tax invoice' },

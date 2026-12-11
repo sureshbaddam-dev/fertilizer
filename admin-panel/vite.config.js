@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { apiUrlCheckPlugin } from './build-tools/apiUrlCheck.mjs';
 
 export default defineConfig({
-  plugins: [react()],
+  // Production builds stop when the API address is missing, not https, or localhost
+  plugins: [react(), apiUrlCheckPlugin({ names: ['VITE_API_URL'], appName: 'admin panel' })],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -25,20 +27,17 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('react-dom') || id.includes('react-router-dom') || id.includes('react/')) {
-              return 'vendor-core';
-            }
-            if (id.includes('@tanstack') || id.includes('axios')) {
-              return 'vendor-query';
-            }
             if (id.includes('lucide-react')) {
               return 'vendor-icons';
             }
-            if (id.includes('recharts') || id.includes('d3-')) {
-              return 'vendor-charts';
+            if (id.includes('react-dom') || id.includes('react-router-dom') || /[/\\]react[/\\]/.test(id)) {
+              return 'vendor-core';
             }
-            if (id.includes('xlsx') || id.includes('jspdf') || id.includes('html2canvas') || id.includes('dompurify')) {
-              return 'vendor-export';
+            if (id.includes('axios')) {
+              return 'vendor-query';
+            }
+            if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
+              return 'vendor-charts';
             }
           }
         },

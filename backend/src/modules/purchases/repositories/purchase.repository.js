@@ -1,6 +1,7 @@
 import { Purchase } from '../models/purchase.model.js';
 import { PurchaseItem } from '../models/purchaseItem.model.js';
 import { StockLedger } from '../models/stockLedger.model.js';
+import { requireUserId } from '../../../common/tenantScope.js';
 
 export const purchaseRepository = {
   async createPurchase(purchaseData, session = null) {
@@ -22,8 +23,9 @@ export const purchaseRepository = {
   },
 
   async findAll(filter = {}, options = {}) {
+    requireUserId(filter.userId);
     const finalFilter = filter.isDeleted !== undefined ? filter : { isDeleted: { $ne: true }, ...filter };
-    const query = Purchase.find(finalFilter).populate('supplierId', 'name companyName mobile gstin');
+    const query = Purchase.find(finalFilter).populate({ path: 'supplierId', select: 'name companyName mobile gstin', match: { userId: filter.userId } });
     if (options.sort) query.sort(options.sort);
     if (options.skip) query.skip(options.skip);
     if (options.limit) query.limit(options.limit);
@@ -31,14 +33,15 @@ export const purchaseRepository = {
   },
 
   async findByIdPopulated(id, userId) {
-    const filter = userId ? { _id: id, userId } : { _id: id };
-    const purchase = await Purchase.findOne(filter).populate('supplierId', 'name companyName mobile gstin').exec();
+    const purchase = await Purchase.findOne({ _id: id, userId: requireUserId(userId) })
+      .populate({ path: 'supplierId', select: 'name companyName mobile gstin', match: { userId } })
+      .exec();
     if (!purchase) return null;
 
     const { SupplierLedger } = await import('../../suppliers/models/supplierLedger.model.js');
 
     const [items, payments] = await Promise.all([
-      PurchaseItem.find({ purchaseId: id, ...(userId ? { userId } : {}) })
+      PurchaseItem.find({ purchaseId: id, userId })
         .populate({
           path: 'productId',
           select: 'name image brandId categoryId defaultUnitId defaultPurchaseRate defaultSellingPrice defaultMrp',
@@ -50,7 +53,7 @@ export const purchaseRepository = {
         })
         .populate('batchId', 'batchNumber mfgDate expiryDate currentStock')
         .exec(),
-      SupplierLedger.find({ purchaseId: id, transactionType: 'PAYMENT', isDeleted: { $ne: true }, ...(userId ? { userId } : {}) })
+      SupplierLedger.find({ purchaseId: id, transactionType: 'PAYMENT', isDeleted: { $ne: true }, userId })
         .sort({ date: 1, createdAt: 1 })
         .exec(),
     ]);
@@ -63,6 +66,7 @@ export const purchaseRepository = {
   },
 
   async count(filter = {}) {
+    requireUserId(filter.userId);
     const finalFilter = filter.isDeleted !== undefined ? filter : { isDeleted: { $ne: true }, ...filter };
     return await Purchase.countDocuments(finalFilter);
   },

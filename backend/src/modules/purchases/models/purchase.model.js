@@ -54,6 +54,25 @@ const purchaseSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Input GST as printed on the supplier's invoice (purchases saved before this have only taxAmount)
+    taxableAmount: { type: Number, default: 0 },
+    cgstAmount: { type: Number, default: 0 },
+    sgstAmount: { type: Number, default: 0 },
+    igstAmount: { type: Number, default: 0 },
+    gstType: { type: String, enum: ['CGST_SGST', 'IGST'], default: 'CGST_SGST' },
+    ratesIncludeGst: { type: Boolean, default: false },
+    gstBreakdown: {
+      type: [{
+        _id: false,
+        rate: Number,
+        taxableAmount: Number,
+        cgstAmount: Number,
+        sgstAmount: Number,
+        igstAmount: Number,
+        taxAmount: Number,
+      }],
+      default: [],
+    },
     discountAmount: {
       type: Number,
       default: 0,
@@ -65,6 +84,10 @@ const purchaseSchema = new mongoose.Schema(
     paidAmount: {
       type: Number,
       default: 0,
+    },
+    // Part of the amount paid with the bill that went to this bill (the rest settled older dues)
+    initialPaidTowardPurchase: {
+      type: Number,
     },
     advanceUsed: {
       type: Number,

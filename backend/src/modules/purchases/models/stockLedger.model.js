@@ -10,7 +10,7 @@ const stockLedgerSchema = new mongoose.Schema(
     },
     transactionType: {
       type: String,
-      enum: ['PURCHASE', 'SALE', 'SALE_RETURN', 'PURCHASE_RETURN', 'RETURN', 'ADJUSTMENT', 'DAMAGE', 'OPENING_STOCK', 'INVOICE_DELETE_REVERSAL', 'INVOICE_RESTORE_DEDUCTION'],
+      enum: ['PURCHASE', 'SALE', 'SALE_RETURN', 'PURCHASE_RETURN', 'RETURN', 'ADJUSTMENT', 'DAMAGE', 'OPENING_STOCK', 'INVOICE_CANCEL_REVERSAL', 'INVOICE_DELETE_REVERSAL', 'INVOICE_RESTORE_DEDUCTION', 'PURCHASE_DELETE_REVERSAL', 'PURCHASE_RESTORE'],
       default: 'PURCHASE',
       required: true,
       index: true,

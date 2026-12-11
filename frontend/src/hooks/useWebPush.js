@@ -12,30 +12,29 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
+const hasBrowserPushSupport =
+  typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window;
+
+const detectIosPwaBanner = () => {
+  if (typeof window === 'undefined') return false;
+  const isIosDevice = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+  const isStandalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
+  return isIosDevice && !isStandalone;
+};
+
 export function useWebPush() {
-  const [permission, setPermission] = useState(
-    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
-  );
+  const [permission, setPermission] = useState(() => {
+    if (!hasBrowserPushSupport) return 'unsupported';
+    return 'Notification' in window ? Notification.permission : 'unsupported';
+  });
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [swRegistration, setSwRegistration] = useState(null);
-  const [isIosPwa, setIsIosPwa] = useState(false);
+  const [isIosPwa] = useState(() => detectIosPwaBanner());
 
   // Register Service Worker & check subscription on mount
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const isIosDevice = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
-    const isStandalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
-
-    if (isIosDevice && !isStandalone) {
-      setIsIosPwa(true);
-    }
-
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      setPermission('unsupported');
-      return;
-    }
+    if (!hasBrowserPushSupport) return;
 
     navigator.serviceWorker
       .register('/sw.js', { scope: '/', updateViaCache: 'none' })

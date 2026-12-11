@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useCallback, useRef } from 'react';
+import { createContext, useContext, useMemo, useCallback, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { settingService } from '../services/settingService';
 import { useAuth } from './AuthContext';
@@ -11,7 +11,7 @@ export function SettingsProvider({ children }) {
   const currentUserId = user?.id || user?._id;
 
   const { data: settingsApi, isLoading, refetch } = useQuery({
-    queryKey: ['shop-settings-global', currentUserId, isAuthenticated],
+    queryKey: ['shop-settings-global', currentUserId],
     queryFn: () => settingService.getSettings(),
     staleTime: 10 * 60 * 1000, // 10 mins caching
     refetchOnWindowFocus: false,
@@ -26,11 +26,10 @@ export function SettingsProvider({ children }) {
     mutationFn: (newSettings) => settingService.updateSettings(newSettings),
     onSuccess: (updatedRes) => {
       if (updatedRes) {
-        queryClient.setQueryData(['shop-settings-global', currentUserId, isAuthenticated], updatedRes);
+        queryClient.setQueryData(['shop-settings-global', currentUserId], updatedRes);
       }
-      queryClient.invalidateQueries(['shop-settings-global']);
-      queryClient.invalidateQueries(['shop-settings-profile']);
-      queryClient.invalidateQueries(['user-profile']);
+      queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
     },
   });
 
@@ -38,20 +37,18 @@ export function SettingsProvider({ children }) {
     mutationFn: (patchData) => settingService.patchSettings(patchData),
     onSuccess: (updatedRes) => {
       if (updatedRes) {
-        queryClient.setQueryData(['shop-settings-global', currentUserId, isAuthenticated], updatedRes);
+        queryClient.setQueryData(['shop-settings-global', currentUserId], updatedRes);
       }
-      queryClient.invalidateQueries(['shop-settings-global']);
-      queryClient.invalidateQueries(['shop-settings-profile']);
-      queryClient.invalidateQueries(['user-profile']);
+      queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
     },
   });
 
   const resetMutation = useMutation({
     mutationFn: () => settingService.resetSettings(),
     onSuccess: () => {
-      queryClient.invalidateQueries(['shop-settings-global']);
-      queryClient.invalidateQueries(['shop-settings-profile']);
-      queryClient.invalidateQueries(['user-profile']);
+      queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
     },
   });
 
@@ -59,9 +56,11 @@ export function SettingsProvider({ children }) {
   const patchRef = useRef(patchMutation.mutateAsync);
   const resetRef = useRef(resetMutation.mutateAsync);
 
-  updateRef.current = updateMutation.mutateAsync;
-  patchRef.current = patchMutation.mutateAsync;
-  resetRef.current = resetMutation.mutateAsync;
+  useEffect(() => {
+    updateRef.current = updateMutation.mutateAsync;
+    patchRef.current = patchMutation.mutateAsync;
+    resetRef.current = resetMutation.mutateAsync;
+  }, [updateMutation.mutateAsync, patchMutation.mutateAsync, resetMutation.mutateAsync]);
 
   const updateSettings = useCallback((newSettings) => updateRef.current(newSettings), []);
   const patchSettings = useCallback((patchData) => patchRef.current(patchData), []);

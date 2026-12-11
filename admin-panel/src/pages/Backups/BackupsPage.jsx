@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Database,
   Plus,
@@ -27,6 +27,7 @@ import {
 import { adminApiService } from '../../services/adminApiService';
 import StatusBadge from '../../components/StatusBadge';
 import DataTable from '../../components/DataTable';
+import { formatISTDateTime } from '../../utils/adminDateUtils';
 
 // Robust Normalization Helper: Extracts a plain Array safely from any API response structure
 const normalizeArrayData = (res, preferredKey = null) => {
@@ -47,7 +48,6 @@ export default function BackupsPage() {
   const [overview, setOverview] = useState(null);
   const [backups, setBackups] = useState([]);
   const [restoreHistory, setRestoreHistory] = useState([]);
-  const [usersList, setUsersList] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -84,16 +84,18 @@ export default function BackupsPage() {
   const [isExecutingRestore, setIsExecutingRestore] = useState(false);
   const [restoreResult, setRestoreResult] = useState(null);
 
+  const userSearchTimerRef = useRef(null);
+  const userSearchReqIdRef = useRef(0);
+
   const fetchBackupsData = async (showLoading = true) => {
     if (showLoading) setIsLoading(true);
     else setIsRefreshing(true);
 
     try {
-      const [overviewData, historyData, restoreData, usersData] = await Promise.all([
+      const [overviewData, historyData, restoreData] = await Promise.all([
         adminApiService.getBackupOverview().catch(() => null),
         adminApiService.getBackupHistory().catch(() => []),
         adminApiService.getRestoreHistory().catch(() => []),
-        adminApiService.getUsersList({ limit: 10 }).catch(() => []),
       ]);
 
       const safeOverview = overviewData?.data || overviewData || null;
@@ -104,14 +106,10 @@ export default function BackupsPage() {
 
       const safeRestoreHistory = normalizeArrayData(restoreData, 'history');
       setRestoreHistory(safeRestoreHistory);
-
-      const safeUsersList = normalizeArrayData(usersData, 'users');
-      setUsersList(safeUsersList);
     } catch (err) {
       console.error('Failed to load backup data:', err);
       setBackups([]);
       setRestoreHistory([]);
-      setUsersList([]);
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -120,27 +118,42 @@ export default function BackupsPage() {
 
   useEffect(() => {
     fetchBackupsData(true);
+    return () => {
+      if (userSearchTimerRef.current) clearTimeout(userSearchTimerRef.current);
+    };
   }, []);
 
-  const handleSearchUsers = async (query) => {
+  const handleSearchUsers = (query) => {
     setUserSearchQuery(query);
     setUserSearchError('');
+    if (userSearchTimerRef.current) clearTimeout(userSearchTimerRef.current);
+
     if (!query || query.trim() === '') {
+      userSearchReqIdRef.current += 1;
+      setIsSearchingUsers(false);
       setUserSearchResults([]);
       return;
     }
+
+    const reqId = ++userSearchReqIdRef.current;
     setIsSearchingUsers(true);
-    try {
-      const rawRes = await adminApiService.getUsersList({ search: query.trim(), limit: 6 });
-      const safeUsers = normalizeArrayData(rawRes, 'users');
-      setUserSearchResults(safeUsers);
-    } catch (err) {
-      console.error('User search failed:', err);
-      setUserSearchError('Unable to search users. Please try again.');
-      setUserSearchResults([]);
-    } finally {
-      setIsSearchingUsers(false);
-    }
+    userSearchTimerRef.current = setTimeout(async () => {
+      try {
+        const rawRes = await adminApiService.getUsersList({ search: query.trim(), limit: 6 });
+        if (reqId !== userSearchReqIdRef.current) return;
+        const safeUsers = normalizeArrayData(rawRes, 'users');
+        setUserSearchResults(safeUsers);
+      } catch (err) {
+        if (reqId !== userSearchReqIdRef.current) return;
+        console.error('User search failed:', err);
+        setUserSearchError('Unable to search users. Please try again.');
+        setUserSearchResults([]);
+      } finally {
+        if (reqId === userSearchReqIdRef.current) {
+          setIsSearchingUsers(false);
+        }
+      }
+    }, 300);
   };
 
   const handleStartBackup = async () => {
@@ -298,10 +311,7 @@ export default function BackupsPage() {
       key: 'createdAt',
       render: (row) => (
         <span className="font-mono text-slate-700 text-xs font-semibold">
-          {new Date(row.createdAt).toLocaleString('en-IN', {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          })}
+          {formatISTDateTime(row.createdAt)}
         </span>
       ),
     },
@@ -444,7 +454,7 @@ export default function BackupsPage() {
       key: 'createdAt',
       render: (row) => (
         <span className="font-mono text-slate-500 text-xs">
-          {new Date(row.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+          {formatISTDateTime(row.createdAt)}
         </span>
       ),
     },
@@ -549,7 +559,7 @@ export default function BackupsPage() {
             <Clock className="w-4 h-4 text-blue-600 shrink-0" />
             <span className="text-sm font-extrabold text-slate-900">
               {overview?.lastBackupTime
-                ? new Date(overview.lastBackupTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+                ? formatISTDateTime(overview.lastBackupTime)
                 : 'No backups yet'}
             </span>
           </div>
@@ -719,7 +729,7 @@ export default function BackupsPage() {
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-1">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Created Date</span>
                   <span className="text-xs font-mono font-bold text-slate-900 block">
-                    {new Date(selectedBackupDetails.createdAt).toLocaleString('en-IN')}
+                    {formatISTDateTime(selectedBackupDetails.createdAt)}
                   </span>
                 </div>
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-1">
@@ -1053,6 +1063,67 @@ export default function BackupsPage() {
                           </div>
                         </div>
                       </div>
+
+                      {/* SELECTABLE COLLECTIONS BREAKDOWN */}
+                      {Array.isArray(restoreAnalysis.collectionSummaries) &&
+                        restoreAnalysis.collectionSummaries.some((c) => c.missingCount > 0) && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-slate-700 uppercase tracking-wider">
+                              Collections to Restore ({selectedCollections.length} selected)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const missingCols = restoreAnalysis.collectionSummaries
+                                  .filter((c) => c.missingCount > 0)
+                                  .map((c) => c.collectionName);
+                                setSelectedCollections(
+                                  selectedCollections.length === missingCols.length ? [] : missingCols
+                                );
+                              }}
+                              className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                            >
+                              {selectedCollections.length ===
+                              restoreAnalysis.collectionSummaries.filter((c) => c.missingCount > 0).length
+                                ? 'Clear All'
+                                : 'Select All Missing'}
+                            </button>
+                          </div>
+                          <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                            {restoreAnalysis.collectionSummaries
+                              .filter((c) => c.missingCount > 0)
+                              .map((col) => {
+                                const isChecked = selectedCollections.includes(col.collectionName);
+                                return (
+                                  <label
+                                    key={col.collectionName}
+                                    className="flex items-center justify-between p-1.5 bg-white rounded-lg border border-slate-200 text-xs cursor-pointer hover:bg-blue-50/40"
+                                  >
+                                    <span className="flex items-center gap-2 font-mono font-semibold text-slate-800">
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        onChange={() =>
+                                          setSelectedCollections((prev) =>
+                                            prev.includes(col.collectionName)
+                                              ? prev.filter((item) => item !== col.collectionName)
+                                              : [...prev, col.collectionName]
+                                          )
+                                        }
+                                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                      />
+                                      <span>{col.collectionName}</span>
+                                    </span>
+                                    <span className="font-mono font-bold text-blue-700 text-[11px]">
+                                      +{col.missingCount} missing
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : null}
                 </div>
@@ -1068,10 +1139,22 @@ export default function BackupsPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={!selectedUserObj || !restoreAnalysis || isAnalyzing || isExecutingRestore || restoreAnalysis?.summary?.totalMissing === 0}
+                    disabled={
+                      !selectedUserObj ||
+                      !restoreAnalysis ||
+                      isAnalyzing ||
+                      isExecutingRestore ||
+                      restoreAnalysis?.summary?.totalMissing === 0 ||
+                      selectedCollections.length === 0
+                    }
                     onClick={handleExecuteRestoreSubmit}
                     className={`px-5 py-2.5 font-bold text-xs rounded-xl shadow-2xs flex items-center gap-2 transition cursor-pointer ${
-                      selectedUserObj && restoreAnalysis && !isAnalyzing && !isExecutingRestore && restoreAnalysis?.summary?.totalMissing > 0
+                      selectedUserObj &&
+                      restoreAnalysis &&
+                      !isAnalyzing &&
+                      !isExecutingRestore &&
+                      restoreAnalysis?.summary?.totalMissing > 0 &&
+                      selectedCollections.length > 0
                         ? 'bg-blue-600 hover:bg-blue-700 text-white'
                         : 'bg-slate-200 text-slate-400 cursor-not-allowed border border-slate-300'
                     }`}
@@ -1101,15 +1184,22 @@ export default function BackupsPage() {
             {/* SUMMARY RESULT REPORT VIEW (STEP 3) */}
             {restoreStep === 3 && restoreResult && (
               <div className="space-y-4 text-xs font-sans">
-                <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs text-emerald-950 space-y-1.5">
-                  <div className="flex items-center gap-2 font-black text-emerald-900 text-sm">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                    <span>RESTORE COMPLETED SUCCESSFULLY</span>
+                {restoreResult.status === 'COMPLETED' ? (
+                  <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs text-emerald-950 space-y-1.5">
+                    <div className="flex items-center gap-2 font-black text-emerald-900 text-sm">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                      <span>RESTORE COMPLETED SUCCESSFULLY</span>
+                    </div>
+                    <p className="text-emerald-800 font-medium">
+                      Missing records have been safely inserted. Existing live records were untouched.
+                    </p>
                   </div>
-                  <p className="text-emerald-800 font-medium">
-                    Missing records have been safely inserted. Existing live records were untouched.
-                  </p>
-                </div>
+                ) : (
+                  <div role="alert" className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-950 space-y-1.5">
+                    <div className="font-black text-amber-900 text-sm">RESTORE NOT FULLY COMPLETED</div>
+                    <p className="text-amber-800 font-medium break-words">{restoreResult.errorMessage}</p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">

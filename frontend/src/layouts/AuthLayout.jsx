@@ -1,4 +1,3 @@
-import React from 'react';
 import { Outlet } from 'react-router-dom';
 import { CheckCircle2, Shield, ShieldCheck, Smile, Heart } from 'lucide-react';
 import BrandLogo from '../components/common/BrandLogo';

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { Lock, Phone, Eye, EyeOff, ArrowRight, AlertCircle, ShieldCheck, Loader2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -38,28 +38,13 @@ export default function LoginPage() {
   // Status State
   const [serverError, setServerError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingMethod, setLoadingMethod] = useState(null);
 
   // SINGLE-FLIGHT IN-FLIGHT GUARD & DUPLICATE CREDENTIAL PROTECTION
   const isGoogleAuthInProgressRef = useRef(false);
   const processedTokensRef = useRef(new Set());
-  const gisInitializedRef = useRef(false);
 
-  useEffect(() => {
-    let isMounted = true;
-    const initGis = async () => {
-      await loadGoogleGisScript();
-      const clientId = getGoogleClientId();
-      if (clientId && window.google?.accounts?.id && isMounted) {
-        initGoogleIdClientOnce(clientId, handleGoogleCredentialResponse);
-      }
-    };
-    initGis();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  const handleGoogleCredentialResponse = async (response) => {
+  const handleGoogleCredentialResponse = useCallback(async (response) => {
     if (!response || (!response.credential && !response.access_token)) return;
     const token = response.credential || response.access_token;
 
@@ -70,6 +55,7 @@ export default function LoginPage() {
     processedTokensRef.current.add(token);
 
     setIsLoading(true);
+    setLoadingMethod('google');
     setServerError('');
     try {
       const res = await loginWithGoogle(token);
@@ -86,9 +72,25 @@ export default function LoginPage() {
       setServerError(err.message || 'Google authentication failed. Please try again.');
     } finally {
       setIsLoading(false);
+      setLoadingMethod(null);
       isGoogleAuthInProgressRef.current = false;
     }
-  };
+  }, [loginWithGoogle, navigate]);
+
+  useEffect(() => {
+    let isMounted = true;
+    const initGis = async () => {
+      await loadGoogleGisScript();
+      const clientId = getGoogleClientId();
+      if (clientId && window.google?.accounts?.id && isMounted) {
+        initGoogleIdClientOnce(clientId, handleGoogleCredentialResponse);
+      }
+    };
+    initGis();
+    return () => {
+      isMounted = false;
+    };
+  }, [handleGoogleCredentialResponse]);
 
   const handleContinueWithGoogle = async () => {
     if (isGoogleAuthInProgressRef.current) return;
@@ -102,6 +104,7 @@ export default function LoginPage() {
 
     isGoogleAuthInProgressRef.current = true;
     setIsLoading(true);
+    setLoadingMethod('google');
     await loadGoogleGisScript();
 
     try {
@@ -115,11 +118,13 @@ export default function LoginPage() {
               handleGoogleCredentialResponse({ access_token: tokenResponse.access_token });
             } else {
               setIsLoading(false);
+              setLoadingMethod(null);
               isGoogleAuthInProgressRef.current = false;
             }
           },
           error_callback: (err) => {
             setIsLoading(false);
+            setLoadingMethod(null);
             isGoogleAuthInProgressRef.current = false;
             if (err?.error === 'popup_closed_by_user') {
               setServerError('Google Sign-In popup was closed.');
@@ -133,16 +138,19 @@ export default function LoginPage() {
         window.google.accounts.id.prompt((notification) => {
           if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
             setIsLoading(false);
+            setLoadingMethod(null);
             isGoogleAuthInProgressRef.current = false;
           }
         });
       } else {
         setIsLoading(false);
+        setLoadingMethod(null);
         isGoogleAuthInProgressRef.current = false;
         setServerError('Unable to load Google Identity Services SDK.');
       }
     } catch (err) {
       setIsLoading(false);
+      setLoadingMethod(null);
       isGoogleAuthInProgressRef.current = false;
       setServerError(err.message || 'Failed to initialize Google Sign-In.');
     }
@@ -151,16 +159,19 @@ export default function LoginPage() {
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setIsLoading(true);
+    setLoadingMethod('password');
     setServerError('');
 
     if (!mobile || !mobile.trim()) {
       setServerError('Please enter your mobile number or email address.');
       setIsLoading(false);
+      setLoadingMethod(null);
       return;
     }
     if (!password) {
       setServerError('Please enter your password.');
       setIsLoading(false);
+      setLoadingMethod(null);
       return;
     }
 
@@ -190,6 +201,7 @@ export default function LoginPage() {
       setServerError(error.message || 'Login failed. Please check your credentials.');
     } finally {
       setIsLoading(false);
+      setLoadingMethod(null);
     }
   };
 
@@ -219,7 +231,7 @@ export default function LoginPage() {
           disabled={isLoading}
           className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl border border-slate-300 shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-2.5 disabled:opacity-60"
         >
-          {isLoading && isGoogleAuthInProgressRef.current ? (
+          {isLoading && loadingMethod === 'google' ? (
             <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
           ) : (
             <svg className="w-4 h-4" viewBox="0 0 24 24">
@@ -310,7 +322,7 @@ export default function LoginPage() {
           disabled={isLoading}
           className="w-full py-3.5 px-5 bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-700 hover:to-blue-700 text-white font-extrabold text-base rounded-xl shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2.5 transition-all duration-200 cursor-pointer disabled:opacity-50"
         >
-          {isLoading && !isGoogleAuthInProgressRef.current ? (
+          {isLoading && loadingMethod !== 'google' ? (
             <span>Signing In...</span>
           ) : (
             <>

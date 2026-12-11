@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { RotateCcw, Save, AlertCircle, CheckCircle2, FileText } from 'lucide-react';
@@ -16,6 +16,9 @@ import { purchaseService } from '../../services/purchaseService';
 import { authService } from '../../services/authService';
 import { toast } from '../../contexts/ToastContext';
 import { isConfigured } from '../../utils/pricing';
+import { calculatePurchaseTotals, purchaseLinePayload } from '../../utils/purchaseTotals';
+import { formatAmount } from '../../utils/money';
+import { allocatePurchasePayment } from '../../utils/purchaseCalculation';
 
 export default function NewPurchasePage() {
   const navigate = useNavigate();
@@ -30,14 +33,16 @@ export default function NewPurchasePage() {
 
   // Form Header State
   const [supplierId, setSupplierId] = useState('');
-  const [purchaseNumber, setPurchaseNumber] = useState(generatePurchaseNo());
-  const [purchaseDate, setPurchaseDate] = useState(new Date().toISOString().split('T')[0]);
+  const [purchaseNumber, setPurchaseNumber] = useState(() => generatePurchaseNo());
+  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().split('T')[0]);
+  // What the user paid with this bill, exactly as typed. Nothing typed means nothing paid.
   const [paidAmount, setPaidAmount] = useState('');
-  const [isPaidAmountManual, setIsPaidAmountManual] = useState(false);
   const [notes, setNotes] = useState('');
 
   // Items State
   const [items, setItems] = useState([]);
+  // GST as printed on the supplier's invoice
+  const [gstOptions, setGstOptions] = useState({ gstType: 'CGST_SGST', ratesIncludeGst: false });
   const [saveSuccessMsg, setSaveSuccessMsg] = useState(null);
   const [apiError, setApiError] = useState(null);
 
@@ -69,7 +74,7 @@ export default function NewPurchasePage() {
   });
 
   const { data: productsData } = useQuery({
-    queryKey: ['products', currentUserId],
+    queryKey: ['products', currentUserId, { scope: 'active-only', isActive: 'true' }],
     queryFn: () => productService.getProducts({ isActive: 'true' }),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -88,52 +93,44 @@ export default function NewPurchasePage() {
   const products = useMemo(() => productsData?.data?.products || [], [productsData]);
   const recentPurchases = useMemo(() => recentPurchasesData?.data?.purchases || [], [recentPurchasesData]);
 
-  // Live Calculations
-  const totalGross = items.reduce((sum, item) => sum + (Number(item.quantity || 0) * Number(item.purchaseRate || 0)), 0);
-
-  const totalDiscount = items.reduce((sum, item) => {
-    const qty = Number(item.quantity || 0);
-    const rate = Number(item.purchaseRate || 0);
-    const rawSub = qty * rate;
-    const discVal = Number(item.discount !== undefined && item.discount !== '' && item.discount !== null ? item.discount : 0);
-    const discType = item.discountType || 'Percentage';
-    const discAmt = (discType === 'Percentage' || discType === '%')
-      ? (rawSub * discVal) / 100
-      : discVal;
-    return sum + discAmt;
-  }, 0);
-
-  const totalInvoiceAmount = Math.max(0, totalGross - totalDiscount);
+  // Live Calculations: same rules as the server, exact to the paisa
+  const { totalDiscount, totalInvoiceAmount } = calculatePurchaseTotals(items, gstOptions);
   const totalQty = items.reduce((sum, item) => sum + (Number(item.quantity || 0)), 0);
   const selectedSupplier = suppliers.find((s) => s._id === supplierId || s.id === supplierId);
 
-  // Dynamic Supplier Advance & Payable Calculations
+  // Payment figures: ONE source of truth. The typed paid amount goes through the same rule the server
+  // uses (allocatePurchasePayment), so the form, the summary, the confirmation and the saved purchase agree.
+  // supplierBalance: owed before this bill (negative = advance the supplier holds for the shop).
   const supplierBalance = Number(selectedSupplier?.outstandingBalance || 0);
+  const paidInput = String(paidAmount ?? '').trim();
+  const paidIsNumber = paidInput === '' || Number.isFinite(Number(paidInput));
+  const payment = allocatePurchasePayment({ totalInvoiceAmount, supplierBalance, paidAmount: paidIsNumber ? Number(paidInput || 0) : 0 });
   const advanceAvailable = supplierBalance < 0 ? Math.abs(supplierBalance) : 0;
-  const previousOutstandingDue = supplierBalance > 0 ? supplierBalance : 0;
-  const advanceUsed = Math.min(advanceAvailable, totalInvoiceAmount);
-  const payableAfterAdvance = Math.max(0, totalInvoiceAmount - advanceUsed);
+  const { advanceUsed, payableNow: payableAfterAdvance, previousDue: previousOutstandingDue, billDue: dueAmount, finalBalance: finalSupplierBalance } = payment;
+  // Each line creates a new batch. One product may not get the same batch number twice, nor one it already has.
+  const batchIssues = useMemo(() => {
+    const seen = new Map();
+    return items.map((it, idx) => {
+      const number = String(it.batchNumber || '').trim().replace(/\s+/g, ' ');
+      if (!number) return null;
+      if (number.length > 50) return 'Batch number is too long (at most 50 characters)';
+      const key = `${it.productId}|${number.toUpperCase()}`;
+      if (seen.has(key)) return `Same batch number as line ${seen.get(key) + 1}: put one batch on one line`;
+      seen.set(key, idx);
+      const existing = (it.product?.batches || []).find((b) => b && b.isDeleted !== true
+        && String(b.batchNumber || '').trim().toUpperCase() === number.toUpperCase());
+      return existing ? `This product already has batch "${existing.batchNumber}". Enter this delivery's number or leave blank` : null;
+    });
+  }, [items]);
+  const firstBatchIssue = batchIssues.find(Boolean) || null;
 
-  // Total obligation: if supplier has previous outstanding, default paid covers previous due + current bill
-  const totalPayableObligation = previousOutstandingDue > 0
-    ? totalInvoiceAmount + previousOutstandingDue
-    : payableAfterAdvance;
-
-  const currentPaid = Number(paidAmount) || 0;
-  const dueAmount = Math.max(0, totalPayableObligation - currentPaid);
-  const finalSupplierBalance = supplierBalance + totalInvoiceAmount - currentPaid;
-
-  // Dynamic Default Paid Amount Calculation (Current Bill + Previous Due OR Net Payable after Advance)
-  useEffect(() => {
-    if (!isPaidAmountManual) {
-      if (items.length > 0 || supplierId) {
-        const autoPaid = totalPayableObligation;
-        setPaidAmount(autoPaid > 0 ? String(autoPaid) : (items.length > 0 && totalInvoiceAmount > 0 ? '0' : ''));
-      } else {
-        setPaidAmount('');
-      }
-    }
-  }, [totalPayableObligation, isPaidAmountManual, items.length, supplierId]);
+  const paymentError = !paidIsNumber
+    ? 'Enter the paid amount as a number'
+    : payment.isNegative
+      ? 'Paid amount cannot be negative'
+      : payment.isOverpaid
+        ? `Paid amount is more than the ₹${formatAmount(payment.maxPayable)} owed (this bill ₹${formatAmount(payableAfterAdvance)}${previousOutstandingDue > 0 ? ` + earlier dues ₹${formatAmount(previousOutstandingDue)}` : ''}). Record an advance as a separate supplier payment.`
+        : null;
 
   // Dynamic Low Stock Items count from items added
   const lowStockItemsCount = useMemo(() => {
@@ -151,17 +148,12 @@ export default function NewPurchasePage() {
     const defaultRate = (prod.defaultPurchaseRate !== undefined && prod.defaultPurchaseRate !== null)
       ? Number(prod.defaultPurchaseRate)
       : (prod.purchasePrice !== undefined && prod.purchasePrice !== null)
-      ? Number(prod.purchasePrice)
-      : 0;
+        ? Number(prod.purchasePrice)
+        : 0;
 
     const defaultSellVal = Number(prod.defaultSellingPrice ?? prod.sellingPrice ?? 0);
 
     const rawProd = prod.product || prod;
-    const effectiveDiscount = isConfigured(prod.discount)
-      ? prod.discount
-      : (isConfigured(rawProd.discount) ? rawProd.discount : '');
-
-    const effectiveDiscountType = prod.discountType || rawProd.discountType || 'Percentage';
 
     const effectiveGstRate = isConfigured(prod.gstRate)
       ? prod.gstRate
@@ -173,12 +165,14 @@ export default function NewPurchasePage() {
       product: rawProd,
       categoryId: rawProd.categoryId?._id || rawProd.categoryId || '',
       unitId: rawProd.defaultUnitId?._id || rawProd.unitId?._id || rawProd.unitId || '',
-      batchNumber: prod.batchCode || prod.batchNumber || '',
+      // A new batch for this delivery: blank = next number of the shop's series; never an existing batch's number
+      batchNumber: '',
+      expiryDate: '',
       quantity: 10,
       purchaseRate: defaultRate,
       sellingPrice: defaultSellVal,
-      discount: effectiveDiscount ? String(effectiveDiscount) : '',
-      discountType: effectiveDiscountType,
+      discount: '',
+      discountType: 'Percentage',
       gstRate: effectiveGstRate ? String(effectiveGstRate) : '',
       updateMasterPrice: false,
     };
@@ -200,7 +194,6 @@ export default function NewPurchasePage() {
   };
 
   const handlePaidAmountChange = (val) => {
-    setIsPaidAmountManual(true);
     setPaidAmount(val);
   };
 
@@ -256,7 +249,6 @@ export default function NewPurchasePage() {
       // Reset Form
       setItems([]);
       setPaidAmount('');
-      setIsPaidAmountManual(false);
       setPurchaseNumber(generatePurchaseNo());
       setNotes('');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -287,6 +279,27 @@ export default function NewPurchasePage() {
       return;
     }
 
+    const badLine = items.find((it) => !(Number(it.quantity) > 0));
+    if (badLine) {
+      const msg = `Enter a quantity for "${badLine.product?.name || 'each product'}"`;
+      setApiError(msg);
+      toast.warning(msg);
+      return;
+    }
+
+    if (firstBatchIssue) {
+      const msg = `Check the batch numbers: ${firstBatchIssue}`;
+      setApiError(msg);
+      toast.warning(msg);
+      return;
+    }
+
+    if (paymentError) {
+      setApiError(paymentError);
+      toast.warning(paymentError);
+      return;
+    }
+
     setIsConfirmModalOpen(true);
   };
 
@@ -296,15 +309,17 @@ export default function NewPurchasePage() {
       supplierId,
       supplierInvoiceNumber: purchaseNumber,
       purchaseDate,
-      paidAmount: Number(paidAmount) || 0,
+      paidAmount: payment.paidAmount,
       notes,
+      gstType: gstOptions.gstType,
+      ratesIncludeGst: gstOptions.ratesIncludeGst,
       items: items.map((it) => ({
         productId: it.productId,
         categoryId: it.categoryId,
         unitId: it.unitId,
         batchNumber: (it.batchNumber || '').trim(),
-        quantity: Number(it.quantity) || 1,
-        purchaseRate: Number(it.purchaseRate) || 0,
+        ...(it.expiryDate ? { expiryDate: it.expiryDate } : {}),
+        ...purchaseLinePayload(it),
         sellingPrice: Number(it.sellingPrice) || 0,
         updateMasterPrice: Boolean(it.updateMasterPrice),
       })),
@@ -315,8 +330,8 @@ export default function NewPurchasePage() {
 
   const handleResetForm = () => {
     setItems([]);
+    setGstOptions({ gstType: 'CGST_SGST', ratesIncludeGst: false });
     setPaidAmount('');
-    setIsPaidAmountManual(false);
     setNotes('');
     setApiError(null);
     setSaveSuccessMsg(null);
@@ -383,24 +398,23 @@ export default function NewPurchasePage() {
 
       {/* Main Grid: Left 8.5/9 cols (Form & Table), Right 3.5/3 cols (Summary Cards) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        
+
         {/* Left Column */}
         <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-          
+
           {/* Section 1: Supplier & Purchase Details */}
           <SupplierInvoiceForm
             suppliers={suppliers}
             supplierId={supplierId}
-            setSupplierId={(newId) => {
-              setSupplierId(newId);
-              setIsPaidAmountManual(false);
-            }}
+            setSupplierId={setSupplierId}
             purchaseNumber={purchaseNumber}
             purchaseDate={purchaseDate}
             setPurchaseDate={setPurchaseDate}
             paidAmount={paidAmount}
             setPaidAmount={setPaidAmount}
             onPaidAmountChange={handlePaidAmountChange}
+            payment={payment}
+            paymentError={paymentError}
             totalInvoiceAmount={totalInvoiceAmount}
             advanceAvailable={advanceAvailable}
             advanceUsed={advanceUsed}
@@ -433,6 +447,9 @@ export default function NewPurchasePage() {
               onItemChange={handleItemChange}
               onItemDelete={handleItemDelete}
               onEditProduct={handleEditProductInPurchase}
+              gstOptions={gstOptions}
+              onGstOptionsChange={setGstOptions}
+              batchIssues={batchIssues}
             />
           </div>
 
@@ -495,7 +512,7 @@ export default function NewPurchasePage() {
               totalQty={totalQty}
               totalInvoiceAmount={totalInvoiceAmount}
               totalDiscount={totalDiscount}
-              paidAmount={paidAmount}
+              paidAmount={payment.paidAmount}
               selectedSupplier={selectedSupplier}
               advanceAvailable={advanceAvailable}
               advanceUsed={advanceUsed}
@@ -531,7 +548,10 @@ export default function NewPurchasePage() {
           advanceAvailable,
           advanceUsed,
           payableAfterAdvance,
-          paidAmount,
+          paidAmount: payment.paidAmount,
+          toEarlierDues: payment.toEarlierDues,
+          towardBill: payment.towardBill,
+          previousDue: previousOutstandingDue,
           dueAmount,
           finalSupplierBalance,
           notes,
@@ -557,7 +577,6 @@ export default function NewPurchasePage() {
         onClose={() => setIsAddSupplierOpen(false)}
         onSuccess={(newSupplier) => {
           setSupplierId(newSupplier._id || newSupplier.id);
-          setIsPaidAmountManual(false);
         }}
       />
     </div>

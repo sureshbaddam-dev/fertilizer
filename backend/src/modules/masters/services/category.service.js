@@ -1,6 +1,8 @@
+import mongoose from 'mongoose';
 import { Category } from '../models/category.model.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
+import { createSafeSearchRegex, createSafeExactRegex } from '../../../utils/regex.utils.js';
 
 function slugify(text) {
   return text
@@ -17,7 +19,10 @@ export const categoryService = {
     if (!userId) throw new Error('userId is required');
     const filter = { userId };
     if (query.search) {
-      filter.name = { $regex: query.search, $options: 'i' };
+      const searchRegex = createSafeSearchRegex(query.search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.name = searchRegex;
+      }
     }
     if (query.isActive !== undefined) {
       filter.isActive = query.isActive === 'true' || query.isActive === true;
@@ -51,9 +56,10 @@ export const categoryService = {
   async createCategory(data, userId) {
     if (!userId) throw new Error('userId is required');
     const rawName = (data.name || '').trim();
+    const catNameRegex = createSafeExactRegex(rawName, 'i', 100, 'Category name');
     const existing = await Category.findOne({
       userId,
-      name: { $regex: `^${rawName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+      name: catNameRegex,
     }).exec();
 
     if (existing) {
@@ -66,36 +72,60 @@ export const categoryService = {
 
   async updateCategory(id, data, userId) {
     if (!userId) throw new Error('userId is required');
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError('Invalid Category ID format', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new AppError('Invalid update payload', HTTP_STATUS.BAD_REQUEST);
+    }
+
     const category = await Category.findOne({ _id: id, userId }).exec();
     if (!category) {
       throw new AppError('Category not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    if (data.name && data.name.toLowerCase() !== category.name.toLowerCase()) {
-      const existing = await Category.findOne({ userId, name: data.name.trim() }).exec();
-      if (existing) {
-        throw new AppError(`Category with name '${data.name}' already exists`, HTTP_STATUS.CONFLICT);
-      }
-      data.slug = slugify(data.name);
+    const ALLOWED_FIELDS = ['name', 'description', 'color', 'icon', 'isActive'];
+    const disallowed = Object.keys(data).filter((k) => !ALLOWED_FIELDS.includes(k));
+    if (disallowed.length > 0) {
+      throw new AppError(`Disallowed field(s) in category update: ${disallowed.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
     }
 
-    const cleanData = { ...data };
-    delete cleanData.userId;
-    delete cleanData._id;
+    const payload = {};
+    if (data.name !== undefined) {
+      const trimmedName = String(data.name).trim();
+      if (!trimmedName) throw new AppError('Category name cannot be empty', HTTP_STATUS.BAD_REQUEST);
+      if (trimmedName.toLowerCase() !== category.name.toLowerCase()) {
+        const catNameRegex = createSafeExactRegex(trimmedName, 'i', 100, 'Category name');
+        const existing = await Category.findOne({ _id: { $ne: id }, userId, name: catNameRegex }).exec();
+        if (existing) {
+          throw new AppError(`Category with name '${trimmedName}' already exists`, HTTP_STATUS.CONFLICT);
+        }
+        payload.slug = slugify(trimmedName);
+      }
+      payload.name = trimmedName;
+    }
+    if (data.description !== undefined) payload.description = String(data.description).trim();
+    if (data.color !== undefined) payload.color = String(data.color).trim();
+    if (data.icon !== undefined) payload.icon = String(data.icon).trim();
+    if (data.isActive !== undefined) payload.isActive = Boolean(data.isActive);
 
-    return await Category.findOneAndUpdate({ _id: id, userId }, { $set: cleanData }, { new: true }).exec();
+    if (Object.keys(payload).length === 0) {
+      throw new AppError('No valid fields provided for update', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    return await Category.findOneAndUpdate({ _id: id, userId }, { $set: payload }, { returnDocument: 'after' }).exec();
   },
 
   async deactivateCategory(id, userId) {
     if (!userId) throw new Error('userId is required');
-    const category = await Category.findOneAndUpdate({ _id: id, userId }, { isActive: false }, { new: true }).exec();
+    const category = await Category.findOneAndUpdate({ _id: id, userId }, { isActive: false }, { returnDocument: 'after' }).exec();
     if (!category) throw new AppError('Category not found', HTTP_STATUS.NOT_FOUND);
     return category;
   },
 
   async restoreCategory(id, userId) {
     if (!userId) throw new Error('userId is required');
-    const category = await Category.findOneAndUpdate({ _id: id, userId }, { isActive: true }, { new: true }).exec();
+    const category = await Category.findOneAndUpdate({ _id: id, userId }, { isActive: true }, { returnDocument: 'after' }).exec();
     if (!category) throw new AppError('Category not found', HTTP_STATUS.NOT_FOUND);
     return category;
   },

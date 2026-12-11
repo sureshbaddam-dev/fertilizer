@@ -105,8 +105,8 @@ productSchema.virtual('unitId').get(function () {
   return this.defaultUnitId;
 });
 
-// Pre-validate normalization hook
-productSchema.pre('validate', function (next) {
+// Pre-validate normalization hook (Mongoose 9: no next() callback; the hook finishes when the promise does)
+productSchema.pre('validate', async function () {
   if (!this.brandId && this._doc?.companyId) {
     this.brandId = this._doc.companyId;
   }
@@ -116,7 +116,6 @@ productSchema.pre('validate', function (next) {
   if (typeof this.totalStock === 'number') {
     this.totalStock = Math.max(0, this.totalStock);
   }
-  next();
 });
 
 productSchema.plugin(softDeletePlugin);

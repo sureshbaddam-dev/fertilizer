@@ -1,4 +1,3 @@
-import React from 'react';
 import { Edit, MoreVertical, ChevronLeft, ChevronRight, Info, Eye } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 

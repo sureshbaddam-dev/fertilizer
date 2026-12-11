@@ -17,7 +17,7 @@ export const getPlans = asyncHandler(async (_req, res) => {
 });
 
 export const getUserSubscription = asyncHandler(async (req, res) => {
-  const data = await subscriptionService.getUserSubscription(req.user._id);
+  const data = await subscriptionService.getUserSubscription(req.user._id, req.user);
   return sendSuccess(res, 'User subscription status retrieved.', data, HTTP_STATUS.OK);
 });
 

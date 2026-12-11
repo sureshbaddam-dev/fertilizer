@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from '../services/apiClient';
+import { getApiBaseUrl } from '../services/apiClient.js';
 
 const API_BASE_URL = getApiBaseUrl();
 export const SERVER_URL = API_BASE_URL.replace(/\/api\/v1\/?$/, '');

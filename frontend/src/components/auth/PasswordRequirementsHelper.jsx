@@ -1,21 +1,5 @@
-import React from 'react';
 import { Check, Dot } from 'lucide-react';
-
-export const getPasswordValidationState = (password = '') => {
-  const str = String(password || '');
-  return {
-    minLength: str.length >= 8,
-    hasUppercase: /[A-Z]/.test(str),
-    hasLowercase: /[a-z]/.test(str),
-    hasNumber: /\d/.test(str),
-    hasSpecial: /[^A-Za-z0-9]/.test(str),
-  };
-};
-
-export const isPasswordStrong = (password = '') => {
-  const state = getPasswordValidationState(password);
-  return state.minLength && state.hasUppercase && state.hasLowercase && state.hasNumber && state.hasSpecial;
-};
+import { getPasswordValidationState } from '../../utils/validationUtils';
 
 export default function PasswordRequirementsHelper({ password = '', isVisible = false }) {
   if (!isVisible && !password) return null;

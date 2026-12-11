@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
@@ -11,7 +11,6 @@ import {
   Archive,
   RefreshCw,
   AlertCircle,
-  Truck,
 } from 'lucide-react';
 import { supplierService } from '../../services/supplierService';
 import DataTable from '../../components/ui/DataTable';
@@ -25,6 +24,8 @@ const supplierSchema = z.object({
   mobile: z.string().min(10, '10-digit mobile number is required'),
   gstin: z.string().optional(),
   address: z.string().optional(),
+  openingBalance: z.string().optional(),
+  openingBalanceType: z.enum(['DUE', 'ADVANCE']).optional(),
 });
 
 export default function SuppliersPage() {
@@ -69,7 +70,6 @@ export default function SuppliersPage() {
     register,
     handleSubmit,
     reset,
-    setError,
     formState: { errors },
   } = useForm({
     resolver: zodResolver(supplierSchema),
@@ -84,8 +84,6 @@ export default function SuppliersPage() {
 
   const handleApiError = (err) => {
     console.error('API Error Received:', err);
-    setApiError(err.message || 'An error occurred');
-    const status = err?.response?.status;
     const msg = err?.response?.data?.message || err?.message || 'Something went wrong';
     setApiError(msg);
     toast.error('Supplier operation failed', { description: msg });
@@ -171,7 +169,9 @@ export default function SuppliersPage() {
   const onSubmitForm = (formData) => {
     setApiError(null);
     if (editingSupplier) {
-      updateMutation.mutate({ id: editingSupplier._id, ...formData });
+      // The opening balance is set once, when the supplier is created
+      const { openingBalance: _ob, openingBalanceType: _obt, ...details } = formData;
+      updateMutation.mutate({ id: editingSupplier._id, ...details });
     } else {
       createMutation.mutate(formData);
     }
@@ -495,6 +495,32 @@ export default function SuppliersPage() {
               className="w-full h-8 px-2.5 bg-gray-50/50 border border-gray-300 rounded-lg text-gray-800 uppercase font-mono focus:outline-none focus:border-[#00783C]"
             />
           </div>
+
+          {!editingSupplier && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="font-medium text-gray-700 block">Opening Balance (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  {...register('openingBalance')}
+                  placeholder="0"
+                  className="w-full h-8 px-2.5 bg-gray-50/50 border border-gray-300 rounded-lg text-gray-800 focus:outline-none focus:border-[#00783C]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-gray-700 block">Balance Type</label>
+                <select
+                  {...register('openingBalanceType')}
+                  className="w-full h-8 px-2.5 bg-gray-50/50 border border-gray-300 rounded-lg text-gray-800 focus:outline-none focus:border-[#00783C]"
+                >
+                  <option value="DUE">You owe the supplier</option>
+                  <option value="ADVANCE">Supplier holds your advance</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1">
             <label className="font-medium text-gray-700 block">Address</label>

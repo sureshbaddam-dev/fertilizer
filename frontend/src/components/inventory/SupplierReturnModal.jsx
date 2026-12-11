@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { RotateCcw, X, Check, Search, Truck, AlertCircle } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { purchaseReturnService } from '../../services/purchaseService';
@@ -6,8 +6,15 @@ import { authService } from '../../services/authService';
 import { useAuth } from '../../contexts/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from '../../contexts/ToastContext';
+import { supplierReturnValue } from '../../utils/supplierReturnValue';
+import { roundPaise } from '../../utils/money';
 
-export default function SupplierReturnModal({ isOpen, onClose, products = [], onSaveReturn }) {
+export default function SupplierReturnModal(props) {
+  if (!props.isOpen) return null;
+  return <SupplierReturnModalContent {...props} />;
+}
+
+function SupplierReturnModalContent({ onClose, products = [], onSaveReturn }) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
 
@@ -32,26 +39,6 @@ export default function SupplierReturnModal({ isOpen, onClose, products = [], on
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-
-  useEffect(() => {
-    if (!isOpen) {
-      setSearchQuery('');
-      setSelectedProduct(null);
-      setIsDropdownOpen(false);
-      setPurchaseHistory(null);
-      setSelectedInvoice(null);
-      setReturnQty('');
-      setReason('Defective batch packaging');
-      setNotes('');
-      setSettlementMethod('CREDIT');
-      setRefundAmount('');
-      setPaymentMode('Cash');
-      setRefundReference('');
-      setErrorMessage('');
-    }
-  }, [isOpen]);
-
-  if (!isOpen) return null;
 
   // Filter products for autocomplete dropdown
   const searchResults = products.filter((p) => {
@@ -118,9 +105,12 @@ export default function SupplierReturnModal({ isOpen, onClose, products = [], on
   const currentOutstanding = Number(selectedInvoice?.currentOutstanding || 0);
   const availableReturnQty = selectedInvoice?.availableReturnQuantity !== undefined ? selectedInvoice.availableReturnQuantity : currentStock;
 
-  // Return Value calculation locked to Original Purchase Price
+  // Return value: same calculation file as the server (cost after discount + GST share of the line)
   const numericQty = Number(returnQty) || 0;
-  const returnValue = numericQty * originalPurchasePrice;
+  const valueFor = (qty) => (selectedInvoice?.lineBasis
+    ? supplierReturnValue(selectedInvoice.lineBasis, selectedInvoice.returned, qty)
+    : { returnValue: roundPaise(qty * originalPurchasePrice), taxAmount: 0 });
+  const { returnValue, taxAmount: returnGst } = valueFor(numericQty);
 
   // Effective refund and credit values
   const effectiveRefund = settlementMethod === 'REFUND'
@@ -171,6 +161,7 @@ export default function SupplierReturnModal({ isOpen, onClose, products = [], on
         userId: currentUserId,
         productId: selectedProduct._id || selectedProduct.id,
         purchaseId: selectedInvoice?.purchaseId || null,
+        purchaseItemId: selectedInvoice?.purchaseItemId || null,
         quantity: numericQty,
         reason,
         notes,
@@ -415,7 +406,7 @@ export default function SupplierReturnModal({ isOpen, onClose, products = [], on
                 onChange={(e) => {
                   setReturnQty(e.target.value);
                   const q = Number(e.target.value) || 0;
-                  const val = q * originalPurchasePrice;
+                  const val = valueFor(q).returnValue;
                   if (settlementMethod === 'REFUND') {
                     setRefundAmount(String(val));
                   }
@@ -554,7 +545,7 @@ export default function SupplierReturnModal({ isOpen, onClose, products = [], on
           {selectedProduct && (
             <div className="p-3 bg-purple-50/80 border border-purple-200 rounded-xl space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-purple-950">Return Value (Original Rate ₹{originalPurchasePrice})</span>
+                <span className="font-bold text-purple-950">Return Value (Original Rate ₹{originalPurchasePrice}{returnGst > 0 ? ` + GST ₹${returnGst}` : ''})</span>
                 <span className="font-mono font-extrabold text-purple-900 text-sm">
                   ₹ {returnValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                 </span>

@@ -93,7 +93,6 @@ function compareTxDisplayDesc(a, b) {
  */
 export function calculateCustomerStatement({
   transactions = [],
-  customer = {},
   statementType = 'MONTHLY', // 'MONTHLY' | 'CUSTOM' | 'FULL'
   selectedMonth = '', // 'YYYY-MM'
   fromDate = '', // 'YYYY-MM-DD'
@@ -316,6 +315,7 @@ export function calculateCustomerStatement({
  */
 export function buildWhatsAppStatementMessage({
   monthLabel = '',
+  invoiceNumber = '',
   newPurchases = 0,
   totalPurchases = 0,
   payments = 0,
@@ -330,6 +330,10 @@ export function buildWhatsAppStatementMessage({
   const fmt = (v) => `₹${Number(v || 0).toLocaleString('en-IN')}`;
 
   let msg = `CUSTOMER ACCOUNT STATEMENT – ${monthUpper}\n\n`;
+
+  if (isFromBillDrawer && invoiceNumber) {
+    msg += `Bill No: ${invoiceNumber} (${fmt(newPurchases)})\n`;
+  }
 
   if (isFromBillDrawer && newPurchases > 0 && totalPurchases > newPurchases) {
     msg += `New Purchases: ${fmt(newPurchases)}\n`;
@@ -375,4 +379,56 @@ export function formatCustomerLedgerAddress(customer = {}) {
   if (district && !rawAddr.toLowerCase().includes(district.toLowerCase())) parts.push(district);
 
   return parts.length > 0 ? parts.join(', ') : 'N/A';
+}
+
+/**
+ * Shared Formatter for Invoice Customer Address (Print, PDF, and Preview).
+ * Accepts an invoice or customer object.
+ * Checks snapshot customerAddress first, then falls back to customer object/subdocument.
+ * Returns formatted address string, or fallback (default 'N/A').
+ */
+export function formatInvoiceCustomerAddress(invoiceOrCustomer = {}, fallback = 'N/A') {
+  if (!invoiceOrCustomer) return fallback;
+  if (typeof invoiceOrCustomer === 'string') {
+    const trimmed = invoiceOrCustomer.trim();
+    return trimmed && trimmed !== 'N/A' && trimmed !== '-' ? trimmed : fallback;
+  }
+
+  // 1. Check direct customerAddress snapshot (from invoice document)
+  if (
+    invoiceOrCustomer.customerAddress &&
+    typeof invoiceOrCustomer.customerAddress === 'string' &&
+    invoiceOrCustomer.customerAddress.trim() &&
+    invoiceOrCustomer.customerAddress.trim() !== 'N/A' &&
+    invoiceOrCustomer.customerAddress.trim() !== '-'
+  ) {
+    return invoiceOrCustomer.customerAddress.trim();
+  }
+
+  // 2. Resolve customer target object
+  const cust = invoiceOrCustomer.customer || invoiceOrCustomer.customerId || invoiceOrCustomer;
+  const rawAddr = (typeof cust === 'object' ? (cust.address || cust.customerAddress || '') : '').trim();
+  const village = (typeof cust === 'object' ? (cust.village || cust.customerVillage || cust.area || '') : (invoiceOrCustomer.customerVillage || '')).trim();
+  const mandal = (typeof cust === 'object' ? (cust.mandal || '') : '').trim();
+  const district = (typeof cust === 'object' ? (cust.district || '') : '').trim();
+
+  const parts = [];
+  if (rawAddr && rawAddr !== 'N/A' && rawAddr !== '-') parts.push(rawAddr);
+  if (village && village !== 'N/A' && village !== '-' && !rawAddr.toLowerCase().includes(village.toLowerCase())) {
+    if (!parts.some((p) => p.toLowerCase() === village.toLowerCase())) {
+      parts.push(village);
+    }
+  }
+  if (mandal && mandal !== 'N/A' && mandal !== '-' && !rawAddr.toLowerCase().includes(mandal.toLowerCase())) {
+    if (!parts.some((p) => p.toLowerCase() === mandal.toLowerCase())) {
+      parts.push(mandal);
+    }
+  }
+  if (district && district !== 'N/A' && district !== '-' && !rawAddr.toLowerCase().includes(district.toLowerCase())) {
+    if (!parts.some((p) => p.toLowerCase() === district.toLowerCase())) {
+      parts.push(district);
+    }
+  }
+
+  return parts.length > 0 ? parts.join(', ') : fallback;
 }

@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 const restoreHistorySchema = new mongoose.Schema(
   {
-    restoreId: { type: String, required: true, unique: true, index: true },
+    restoreId: { type: String, required: true, unique: true },
     sourceBackupId: { type: String, required: true, index: true },
     safetyBackupId: { type: String, default: '' },
     targetUserId: { type: String, default: 'ALL' },
@@ -38,6 +38,8 @@ const restoreHistorySchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+export const RestoreHistory = mongoose.models.RestoreHistory || mongoose.model('RestoreHistory', restoreHistorySchema);
 
 export const getRestoreHistoryModel = (backupConn) => {
   return backupConn.models.RestoreHistory || backupConn.model('RestoreHistory', restoreHistorySchema);

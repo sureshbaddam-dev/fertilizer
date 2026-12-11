@@ -1,19 +1,20 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, lazy, Suspense } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Package } from 'lucide-react';
 import ProductsHeaderBar from '../../components/products/ProductsHeaderBar';
 import ProductsTable from '../../components/products/ProductsTable';
 import ProductsRightSummary from '../../components/products/ProductsRightSummary';
-import ProductDetailsDrawer from '../../components/products/ProductDetailsDrawer';
-import EditProductDrawer from '../../components/products/EditProductDrawer';
-import QuickAddProductDrawer from '../../components/purchases/QuickAddProductDrawer';
 import PageLayout from '../../components/ui/PageHeaderContainer';
 import { productService } from '../../services/productService';
 import { masterService } from '../../services/masterService';
 import { authService } from '../../services/authService';
 import { getAgriCategoryColor } from '../../theme/agriTheme';
 import { toast } from '../../contexts/ToastContext';
+
+const ProductDetailsDrawer = lazy(() => import('../../components/products/ProductDetailsDrawer'));
+const EditProductDrawer = lazy(() => import('../../components/products/EditProductDrawer'));
+const QuickAddProductDrawer = lazy(() => import('../../components/purchases/QuickAddProductDrawer'));
 
 export default function ProductsPage() {
   const navigate = useNavigate();
@@ -55,8 +56,8 @@ export default function ProductsPage() {
 
   // Fetch Products List API (Fetch all products for client-side filtering & dashboard statistics)
   const { data: productsApiData } = useQuery({
-    queryKey: ['products', currentUserId],
-    queryFn: () => productService.getProducts({ search: searchQuery, category: activeTab !== 'All Products' ? activeTab : undefined }),
+    queryKey: ['products', currentUserId, { scope: 'catalog' }],
+    queryFn: () => productService.getProducts(),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
     enabled: !!currentUserId,
@@ -74,14 +75,12 @@ export default function ProductsPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  // Sync fetched single product data to selectedViewProduct
-  useEffect(() => {
-    if (singleProductRes) {
-      setSelectedViewProduct(singleProductRes);
-    }
-  }, [singleProductRes]);
+  const activeViewProduct = singleProductRes || selectedViewProduct;
 
-  const displayProductsList = productsApiData?.data?.products || [];
+  const displayProductsList = React.useMemo(
+    () => productsApiData?.data?.products || [],
+    [productsApiData]
+  );
 
   // Dynamic Metrics & Category Counts
   const totalProducts = displayProductsList.length;
@@ -173,19 +172,15 @@ export default function ProductsPage() {
     });
   }, [displayProductsList, activeTab, searchQuery]);
 
-  // Reset pagination if current page exceeds total pages after filtering
+  // Clamp pagination safely without an effect
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
-  useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(1);
-    }
-  }, [currentPage, totalPages]);
+  const safeCurrentPage = currentPage > totalPages ? 1 : currentPage;
 
   // Slice filtered products for current page display
   const paginatedProducts = React.useMemo(() => {
-    const startIndex = (currentPage - 1) * pageSize;
+    const startIndex = (safeCurrentPage - 1) * pageSize;
     return filteredProducts.slice(startIndex, startIndex + pageSize);
-  }, [filteredProducts, currentPage, pageSize]);
+  }, [filteredProducts, safeCurrentPage, pageSize]);
 
   // Handlers resetting page to 1 on filter, search, and page size changes
   const handleTabChange = (tab) => {
@@ -205,35 +200,35 @@ export default function ProductsPage() {
 
   // Live Draft Merger for Real-Time Preview
   const displayProduct = React.useMemo(() => {
-    if (!selectedViewProduct) return null;
-    if (!liveDraftValues) return selectedViewProduct;
+    if (!activeViewProduct) return null;
+    if (!liveDraftValues) return activeViewProduct;
 
-    const brandObj = brands.find((b) => b._id === liveDraftValues.brandId) || selectedViewProduct.brandId;
-    const categoryObj = categories.find((c) => c._id === liveDraftValues.categoryId) || selectedViewProduct.categoryId;
-    const unitObj = units.find((u) => u._id === liveDraftValues.unitId) || selectedViewProduct.defaultUnitId;
+    const brandObj = brands.find((b) => b._id === liveDraftValues.brandId) || activeViewProduct.brandId;
+    const categoryObj = categories.find((c) => c._id === liveDraftValues.categoryId) || activeViewProduct.categoryId;
+    const unitObj = units.find((u) => u._id === liveDraftValues.unitId) || activeViewProduct.defaultUnitId;
 
     return {
-      ...selectedViewProduct,
-      name: liveDraftValues.name !== undefined ? liveDraftValues.name : selectedViewProduct.name,
+      ...activeViewProduct,
+      name: liveDraftValues.name !== undefined ? liveDraftValues.name : activeViewProduct.name,
       brandId: brandObj,
       categoryId: categoryObj,
-      category: categoryObj?.name || selectedViewProduct.category,
+      category: categoryObj?.name || activeViewProduct.category,
       defaultUnitId: unitObj,
-      unit: unitObj?.shortName || unitObj?.name || selectedViewProduct.unit,
-      defaultPurchaseRate: liveDraftValues.purchasePrice !== undefined ? liveDraftValues.purchasePrice : selectedViewProduct.defaultPurchaseRate,
-      purchasePrice: liveDraftValues.purchasePrice !== undefined ? liveDraftValues.purchasePrice : selectedViewProduct.purchasePrice,
-      defaultSellingPrice: liveDraftValues.sellingPrice !== undefined ? liveDraftValues.sellingPrice : selectedViewProduct.defaultSellingPrice,
-      sellingPrice: liveDraftValues.sellingPrice !== undefined ? liveDraftValues.sellingPrice : selectedViewProduct.sellingPrice,
-      defaultMrp: liveDraftValues.mrp !== undefined ? liveDraftValues.mrp : selectedViewProduct.defaultMrp,
-      mrp: liveDraftValues.mrp !== undefined ? liveDraftValues.mrp : selectedViewProduct.mrp,
-      hsnCode: liveDraftValues.hsnCode !== undefined ? liveDraftValues.hsnCode : selectedViewProduct.hsnCode,
-      gstRate: liveDraftValues.gstRate !== undefined ? liveDraftValues.gstRate : selectedViewProduct.gstRate,
-      minimumStockAlert: liveDraftValues.lowStockAlert !== undefined ? liveDraftValues.lowStockAlert : selectedViewProduct.minimumStockAlert,
-      lowStockAlert: liveDraftValues.lowStockAlert !== undefined ? liveDraftValues.lowStockAlert : selectedViewProduct.lowStockAlert,
-      description: liveDraftValues.description !== undefined ? liveDraftValues.description : selectedViewProduct.description,
-      image: liveDraftValues.image || selectedViewProduct.image,
+      unit: unitObj?.shortName || unitObj?.name || activeViewProduct.unit,
+      defaultPurchaseRate: liveDraftValues.purchasePrice !== undefined ? liveDraftValues.purchasePrice : activeViewProduct.defaultPurchaseRate,
+      purchasePrice: liveDraftValues.purchasePrice !== undefined ? liveDraftValues.purchasePrice : activeViewProduct.purchasePrice,
+      defaultSellingPrice: liveDraftValues.sellingPrice !== undefined ? liveDraftValues.sellingPrice : activeViewProduct.defaultSellingPrice,
+      sellingPrice: liveDraftValues.sellingPrice !== undefined ? liveDraftValues.sellingPrice : activeViewProduct.sellingPrice,
+      defaultMrp: liveDraftValues.mrp !== undefined ? liveDraftValues.mrp : activeViewProduct.defaultMrp,
+      mrp: liveDraftValues.mrp !== undefined ? liveDraftValues.mrp : activeViewProduct.mrp,
+      hsnCode: liveDraftValues.hsnCode !== undefined ? liveDraftValues.hsnCode : activeViewProduct.hsnCode,
+      gstRate: liveDraftValues.gstRate !== undefined ? liveDraftValues.gstRate : activeViewProduct.gstRate,
+      minimumStockAlert: liveDraftValues.lowStockAlert !== undefined ? liveDraftValues.lowStockAlert : activeViewProduct.minimumStockAlert,
+      lowStockAlert: liveDraftValues.lowStockAlert !== undefined ? liveDraftValues.lowStockAlert : activeViewProduct.lowStockAlert,
+      description: liveDraftValues.description !== undefined ? liveDraftValues.description : activeViewProduct.description,
+      image: liveDraftValues.image || activeViewProduct.image,
     };
-  }, [selectedViewProduct, liveDraftValues, brands, categories, units]);
+  }, [activeViewProduct, liveDraftValues, brands, categories, units]);
 
   // Update Mutation
   const updateMutation = useMutation({
@@ -310,7 +305,7 @@ export default function ProductsPage() {
           filterCounts={dynamicCategoryCounts}
           searchQuery={searchQuery}
           onSearchChange={handleSearchChange}
-          onOpenFilterModal={() => {}}
+          onOpenFilterModal={() => { }}
         />
 
         <div className="flex flex-col items-start gap-3.5 lg:flex-row">
@@ -318,7 +313,7 @@ export default function ProductsPage() {
             <ProductsTable
               products={paginatedProducts}
               totalCount={filteredProducts.length}
-              currentPage={currentPage}
+              currentPage={safeCurrentPage}
               pageSize={pageSize}
               onPageChange={setCurrentPage}
               onPageSizeChange={handlePageSizeChange}
@@ -339,7 +334,7 @@ export default function ProductsPage() {
               lowStockItems={dynamicLowStockItems}
               onOpenAddProduct={() => setIsAddProductOpen(true)}
               onNavigateStockEntry={() => navigate('/purchases/new')}
-              onNavigateLowStockReport={() => {}}
+              onNavigateLowStockReport={() => { }}
               onNavigateCategories={() => navigate('/settings/masters/categories')}
             />
           </div>
@@ -347,54 +342,56 @@ export default function ProductsPage() {
       </PageLayout>
 
       {/* Dynamic Master-Detail Side-by-Side Overlay */}
-      {Boolean(selectedViewProduct) && (
+      {Boolean(activeViewProduct) && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 transition-all duration-300">
-          <div className={`flex flex-col xl:flex-row items-center xl:items-start justify-center gap-4 w-full transition-all duration-300 ${
-            isEditingProduct ? 'max-w-6xl' : 'max-w-[480px]'
-          }`}>
-            
-            {/* 1. Left Panel: Product Details Drawer (View Mode & Live Preview) */}
-            <div className={`w-full max-w-[480px] bg-white rounded-2xl shadow-2xl border border-gray-100 flex flex-col justify-between overflow-hidden transition-all duration-300 ${
-              isEditingProduct ? 'shrink-0' : 'mx-auto'
+          <div className={`flex flex-col xl:flex-row items-center xl:items-start justify-center gap-4 w-full transition-all duration-300 ${isEditingProduct ? 'max-w-6xl' : 'max-w-[480px]'
             }`}>
-              <ProductDetailsDrawer
-                isOpen={true}
-                product={displayProduct}
-                isEmbedded={true}
-                onClose={() => {
-                  setSelectedViewProduct(null);
-                  setSelectedProductId(null);
-                  setIsEditingProduct(false);
-                  setLiveDraftValues(null);
-                }}
-                onEditProduct={(fullProd) => {
-                  if (fullProd) setSelectedViewProduct(fullProd);
-                  setIsEditingProduct(true);
-                  setLiveDraftValues(null);
-                }}
-                onDeleteProduct={(p) => setSelectedDeleteProduct(p)}
-              />
+
+            {/* 1. Left Panel: Product Details Drawer (View Mode & Live Preview) */}
+            <div className={`w-full max-w-[480px] bg-white rounded-2xl shadow-2xl border border-gray-100 flex flex-col justify-between overflow-hidden transition-all duration-300 ${isEditingProduct ? 'shrink-0' : 'mx-auto'
+              }`}>
+              <Suspense fallback={null}>
+                <ProductDetailsDrawer
+                  isOpen={true}
+                  product={displayProduct}
+                  isEmbedded={true}
+                  onClose={() => {
+                    setSelectedViewProduct(null);
+                    setSelectedProductId(null);
+                    setIsEditingProduct(false);
+                    setLiveDraftValues(null);
+                  }}
+                  onEditProduct={(fullProd) => {
+                    if (fullProd) setSelectedViewProduct(fullProd);
+                    setIsEditingProduct(true);
+                    setLiveDraftValues(null);
+                  }}
+                  onDeleteProduct={(p) => setSelectedDeleteProduct(p)}
+                />
+              </Suspense>
             </div>
 
             {/* 2. Right Panel: Edit Product Form (Opens Side-by-Side when isEditingProduct === true) */}
             {isEditingProduct && (
               <div className="w-full max-w-[620px] bg-white rounded-2xl shadow-2xl border border-gray-100 flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-300">
-                <EditProductDrawer
-                  isOpen={true}
-                  product={selectedViewProduct}
-                  suppliers={suppliers}
-                  brands={brands}
-                  categories={categories}
-                  units={units}
-                  isEmbedded={true}
-                  isSaving={updateMutation.isPending}
-                  onClose={() => {
-                    setIsEditingProduct(false);
-                    setLiveDraftValues(null);
-                  }}
-                  onDraftChange={(draft) => setLiveDraftValues(draft)}
-                  onSave={(data) => updateMutation.mutate(data)}
-                />
+                <Suspense fallback={null}>
+                  <EditProductDrawer
+                    isOpen={true}
+                    product={activeViewProduct}
+                    suppliers={suppliers}
+                    brands={brands}
+                    categories={categories}
+                    units={units}
+                    isEmbedded={true}
+                    isSaving={updateMutation.isPending}
+                    onClose={() => {
+                      setIsEditingProduct(false);
+                      setLiveDraftValues(null);
+                    }}
+                    onDraftChange={(draft) => setLiveDraftValues(draft)}
+                    onSave={(data) => updateMutation.mutate(data)}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -403,14 +400,18 @@ export default function ProductsPage() {
       )}
 
       {/* Create Product Drawer */}
-      <QuickAddProductDrawer
-        isOpen={isAddProductOpen}
-        onClose={() => setIsAddProductOpen(false)}
-        onSuccess={() => {
-          queryClient.invalidateQueries({ queryKey: ['products'] });
-          setIsAddProductOpen(false);
-        }}
-      />
+      {isAddProductOpen && (
+        <Suspense fallback={null}>
+          <QuickAddProductDrawer
+            isOpen={isAddProductOpen}
+            onClose={() => setIsAddProductOpen(false)}
+            onSuccess={() => {
+              queryClient.invalidateQueries({ queryKey: ['products'] });
+              setIsAddProductOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Soft Delete Safety Confirmation Modal */}
       {selectedDeleteProduct && (

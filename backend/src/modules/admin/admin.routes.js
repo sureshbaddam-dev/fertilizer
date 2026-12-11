@@ -13,7 +13,13 @@ router.use('/auth', adminAuthRoutes);
 // Require Admin role & token signed with ADMIN_JWT_SECRET for all protected admin routes
 router.use(requireAdminRole());
 
-// Dashboard & Stats
+// Granular Least-Privilege Role Authorizers
+const superAdminOnly = requireAdminRole(['super_admin']);
+const adminOnly = requireAdminRole(['super_admin', 'admin']);
+const financeAdminAuth = requireAdminRole(['super_admin', 'admin', 'finance_admin']);
+const supportAdminAuth = requireAdminRole(['super_admin', 'admin', 'support_admin']);
+
+// Dashboard & Stats (Accessible to all valid authenticated admins)
 router.get('/dashboard/stats', adminController.getDashboardStats);
 router.get('/dashboard/analytics', adminController.getDashboardAnalytics);
 router.get('/dashboard/activity', adminController.getRecentActivity);
@@ -21,45 +27,46 @@ router.get('/dashboard/activity', adminController.getRecentActivity);
 // User Management
 router.get('/users', adminController.getUsersList);
 router.get('/users/:userId', adminController.getUserDetails);
-router.patch('/users/:userId/status', adminController.toggleUserStatus);
+router.patch('/users/:userId/status', adminOnly, adminController.toggleUserStatus);
 
-// Backups & Recovery Console
+// Backups & Recovery Console (Specific least-privilege endpoints enforced in backup.routes.js)
 router.use('/backups', backupRoutes);
 
-
-
-// Subscriptions & Demos
-router.post('/subscriptions/grant-plan', adminController.grantAdminSubscription);
-router.post('/subscriptions/grant-demo', adminController.grantCustomDemoSubscription);
-router.post('/subscriptions/pause', adminController.pauseUserSubscription);
-router.post('/subscriptions/resume', adminController.resumeUserSubscription);
-router.post('/subscriptions/cancel', adminController.cancelUserSubscription);
-router.post('/subscriptions/revoke-demo', adminController.revokeDemoSubscription);
-router.get('/subscription-settings', adminController.getSubscriptionSettings);
-router.put('/subscription-settings', adminController.updateSubscriptionSettings);
-router.get('/subscriptions/history', adminController.getSubscriptionHistory);
+// Subscriptions & Financial Management (Restricted strictly to super_admin, admin, finance_admin)
+router.post('/subscriptions/grant-plan', financeAdminAuth, adminController.grantAdminSubscription);
+router.post('/subscriptions/grant-demo', financeAdminAuth, adminController.grantCustomDemoSubscription);
+router.post('/subscriptions/pause', financeAdminAuth, adminController.pauseUserSubscription);
+router.post('/subscriptions/resume', financeAdminAuth, adminController.resumeUserSubscription);
+router.post('/subscriptions/cancel', financeAdminAuth, adminController.cancelUserSubscription);
+router.post('/subscriptions/revoke-demo', financeAdminAuth, adminController.revokeDemoSubscription);
+router.get('/subscription-settings', financeAdminAuth, adminController.getSubscriptionSettings);
+router.put('/subscription-settings', financeAdminAuth, adminController.updateSubscriptionSettings);
+router.get('/subscriptions/history', financeAdminAuth, adminController.getSubscriptionHistory);
 
 // Visitor Analytics
 router.get('/analytics/visitors', adminController.getVisitorAnalytics);
 
-// Payments & Transactions
-router.get('/payments', adminController.getPaymentsList);
+// Payments & Transactions (Restricted to finance-authorized roles)
+router.get('/payments', financeAdminAuth, adminController.getPaymentsList);
 
-// Admins & Roles
-router.get('/admins', adminController.getAdminsList);
-router.post('/admins', adminController.createAdminUser);
+// Admins & Roles Management
+router.get('/admins', adminOnly, adminController.getAdminsList);
+router.post('/admins', adminOnly, adminController.createAdminUser);
+router.patch('/admins/:adminId/role', superAdminOnly, adminController.updateAdminRole);
+router.patch('/admins/:adminId/status', superAdminOnly, adminController.updateAdminStatus);
+router.delete('/admins/:adminId', superAdminOnly, adminController.deleteAdminUser);
 
 // Notifications
-router.post('/notifications/user', adminController.sendSingleUserNotification);
-router.post('/notifications/users', adminController.sendSingleUserNotification);
-router.post('/notifications/send', adminController.sendAdminNotification);
+router.post('/notifications/user', supportAdminAuth, adminController.sendSingleUserNotification);
+router.post('/notifications/users', supportAdminAuth, adminController.sendSingleUserNotification);
+router.post('/notifications/send', adminOnly, adminController.sendAdminNotification);
 router.get('/notifications/history', adminController.getNotificationsHistory);
 
-// Audit Logs
-router.get('/audit-logs', adminController.getAuditLogs);
+// Audit Logs (Restricted to super_admin and admin)
+router.get('/audit-logs', adminOnly, adminController.getAuditLogs);
 
-// System Settings (Persisted)
-router.get('/settings', adminController.getSystemSettings);
-router.patch('/settings', adminController.updateSystemSetting);
+// System Settings (Read: adminOnly; Write: superAdminOnly)
+router.get('/settings', adminOnly, adminController.getSystemSettings);
+router.patch('/settings', superAdminOnly, adminController.updateSystemSetting);
 
 export default router;
