@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { logger } from '../config/logger.config.js';
+import { maskEmail } from '../utils/logMask.utils.js';
 
 export const emailService = {
   getTransporter() {
@@ -110,18 +111,18 @@ export const emailService = {
     const senderEmail = process.env.EMAIL_FROM || 'info@vedixaerp.com';
     const senderName = process.env.EMAIL_FROM_NAME || 'VEDIXA ERP';
 
-    logger.info(`[Signup OTP] Recipient: ${cleanToEmail}`);
+    logger.info(`[Signup OTP] Recipient: ${maskEmail(cleanToEmail)}`);
 
     if (!brevoApiKey) {
       const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
       if (isDev) {
-        logger.info(`[Signup OTP Dev Console] Recipient: ${cleanToEmail} | OTP dispatched`);
+        logger.info(`[Signup OTP Dev Console] Recipient: ${maskEmail(cleanToEmail)} | OTP dispatched`);
         return { sent: true, provider: 'dev_console' };
       }
       throw new Error('BREVO_API_KEY is missing in backend environment configuration.');
     }
 
-    logger.info(`[Brevo API] Dispatching OTP via Template #${templateId} from ${senderEmail} (${senderName}) to recipient: ${cleanToEmail}`);
+    logger.info(`[Brevo API] Dispatching OTP via Template #${templateId} from ${senderEmail} (${senderName}) to recipient: ${maskEmail(cleanToEmail)}`);
     try {
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
@@ -144,7 +145,7 @@ export const emailService = {
 
       if (response.ok) {
         const resData = await response.json();
-        logger.info(`[Brevo API] OTP email delivered successfully via Template #${templateId} to recipient: ${cleanToEmail} (MessageID: ${resData.messageId})`);
+        logger.info(`[Brevo API] OTP email delivered successfully via Template #${templateId} to recipient: ${maskEmail(cleanToEmail)} (MessageID: ${resData.messageId})`);
         return { sent: true, provider: 'brevo_api', messageId: resData.messageId };
       } else {
         const errText = await response.text();
@@ -159,7 +160,7 @@ export const emailService = {
         throw new Error(`Brevo API Error (${response.status}): ${sanitizedReason}`);
       }
     } catch (apiErr) {
-      logger.error(`[Brevo API] Execution failed for ${cleanToEmail}: ${apiErr.message}`);
+      logger.error(`[Brevo API] Execution failed for ${maskEmail(cleanToEmail)}: ${apiErr.message}`);
       throw apiErr;
     }
   },
@@ -169,7 +170,7 @@ export const emailService = {
       throw new Error('Valid recipient email address (toEmail) is required for password reset OTP delivery');
     }
     const cleanToEmail = toEmail.trim().toLowerCase();
-    logger.info(`[Password Reset OTP] Initiating reset OTP email delivery to recipient: ${cleanToEmail}`);
+    logger.info(`[Password Reset OTP] Initiating reset OTP email delivery to recipient: ${maskEmail(cleanToEmail)}`);
     return await this.sendBrevoOtpEmail({ toEmail: cleanToEmail, toName, otp });
   },
 

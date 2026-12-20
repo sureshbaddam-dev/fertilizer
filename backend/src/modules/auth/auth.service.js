@@ -14,6 +14,7 @@ import { HTTP_STATUS } from '../../common/httpStatuses.js';
 import { generateAccessToken, generateRefreshToken, verifyAccessToken, verifyRefreshToken } from '../../utils/jwt.utils.js';
 import { sessionService } from './session.service.js';
 import { CURRENT_TERMS_VERSION } from '../../constants/legal.constants.js';
+import { maskEmail } from '../../utils/logMask.utils.js';
 
 const OTP_EXPIRY_SECONDS = 300; // 5 minutes
 
@@ -122,7 +123,7 @@ export const authService = {
     const { sub, email, name, picture } = verifiedGoogle;
     const cleanEmail = email ? email.toLowerCase().trim() : '';
 
-    logger.info(`[GoogleAuth] Processing Google authentication for email: ${cleanEmail}, sub: ${sub}`);
+    logger.info(`[GoogleAuth] Processing Google authentication for email: ${maskEmail(cleanEmail)}, sub: ${sub}`);
 
     // 1. Check if user exists by googleId
     let user = await User.findOne({ googleId: sub });
@@ -170,7 +171,7 @@ export const authService = {
       termsAcceptedAt: new Date(),
     });
 
-    logger.info(`[GoogleAuth] Created NEW user in MongoDB. _id: ${user._id}, email: ${user.email}`);
+    logger.info(`[GoogleAuth] Created NEW user in MongoDB. _id: ${user._id}, email: ${maskEmail(user.email)}`);
 
     await this._provisionFreeTrialIfNew(user);
 
@@ -380,7 +381,7 @@ export const authService = {
       logger.error(`[Auth Service] Redis operation failed for ${maskedEmail}: ${redisErr.message}`);
     }
 
-    logger.info(`[Signup OTP] Recipient: ${cleanEmail}`);
+    logger.info(`[Signup OTP] Recipient: ${maskEmail(cleanEmail)}`);
 
     // Send OTP through Brevo API (params: { otp })
     try {
@@ -389,7 +390,7 @@ export const authService = {
         toName: 'Valued User',
         otp: otpCode,
       });
-      logger.info(`[Signup OTP] OTP email dispatched successfully to recipient: ${cleanEmail}`);
+      logger.info(`[Signup OTP] OTP email dispatched successfully to recipient: ${maskEmail(cleanEmail)}`);
     } catch (sendErr) {
       logger.error(`[Auth Service] Failed to send Brevo OTP email to ${maskedEmail}: ${sendErr.message}`);
       // Release cooldown lock and session on failure so user is not locked out
@@ -583,7 +584,7 @@ export const authService = {
     try {
       await this._generateAndSendVerificationEmail(user);
     } catch (err) {
-      logger.error(`[Auth Service] Resend verification email failed for ${cleanEmail}: ${err.message}`);
+      logger.error(`[Auth Service] Resend verification email failed for ${maskEmail(cleanEmail)}: ${err.message}`);
       throw new AppError(
         `Failed to send verification email: ${err.message}. Please configure valid SMTP_USER and SMTP_PASSWORD in backend/.env.`,
         HTTP_STATUS.INTERNAL_SERVER_ERROR
@@ -674,7 +675,7 @@ export const authService = {
   // device: { client, userAgent } of the signing-in device, and sessionId when the device is already signed
   // in (onboarding): then that session gets new tokens instead of a second session being started.
   async _generateAuthResponse(user, isExisting = false, device = {}) {
-    logger.info(`[_generateAuthResponse] Signing accessToken for user._id: ${user._id}, email: ${user.email}, isActive: ${user.isActive}`);
+    logger.info(`[_generateAuthResponse] Signing accessToken for user._id: ${user._id}, email: ${maskEmail(user.email)}, isActive: ${user.isActive}`);
     const session = (device.sessionId && await sessionService.reissue(device.sessionId, user._id))
       || await sessionService.create(user._id, device);
     const accessToken = generateAccessToken(user._id, user.role, session.sid);

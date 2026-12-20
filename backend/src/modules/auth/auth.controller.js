@@ -7,6 +7,7 @@ import { logger } from '../../config/logger.config.js';
 import { generateSignedCsrfToken, verifySignedCsrfToken } from '../../utils/csrf.utils.js';
 import { revokeAccessToken } from './accessRevocation.js';
 import { describeDevice } from './session.service.js';
+import { maskEmail } from '../../utils/logMask.utils.js';
 
 export const signup = asyncHandler(async (req, res) => {
   logger.info(`[4] Service Started`);
@@ -192,7 +193,7 @@ export const checkEmailAvailability = asyncHandler(async (req, res) => {
 export const initiateSignupOtp = asyncHandler(async (req, res) => {
   const { email, password, confirmPassword, termsAccepted } = req.body;
   const cleanEmail = email ? String(email).trim().toLowerCase() : '';
-  logger.info(`[Signup OTP] Recipient: ${cleanEmail}`);
+  logger.info(`[Signup OTP] Recipient: ${maskEmail(cleanEmail)}`);
   const result = await authService.initiateSignupOtp({ email: cleanEmail, password, confirmPassword, termsAccepted });
   return sendSuccess(res, result.message, result, HTTP_STATUS.OK);
 });
@@ -200,7 +201,7 @@ export const initiateSignupOtp = asyncHandler(async (req, res) => {
 export const resendSignupOtp = asyncHandler(async (req, res) => {
   const { email } = req.body;
   const cleanEmail = email ? String(email).trim().toLowerCase() : '';
-  logger.info(`[Signup OTP] Resend Recipient: ${cleanEmail}`);
+  logger.info(`[Signup OTP] Resend Recipient: ${maskEmail(cleanEmail)}`);
   const result = await authService.resendSignupOtp({ email: cleanEmail });
   return sendSuccess(res, result.message, result, HTTP_STATUS.OK);
 });
