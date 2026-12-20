@@ -11,6 +11,10 @@ import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import Modal from '../../components/ui/Modal';
 import { formatISTDate, calculateRemainingDays, getTrialCountdown } from '../../utils/dateUtils';
+import { useSettings } from '../../contexts/SettingsContext';
+import { useInactivityTimeout } from '../../hooks/useInactivityTimeout';
+import { SELECTION_PATH } from '../../utils/customerSelection';
+import { hasPendingOrder } from '../../utils/subscriptionPayment';
 
 const persistPendingOrderTimestamp = (orderId) => {
   sessionStorage.setItem('pending_razorpay_order_id', orderId);
@@ -21,6 +25,7 @@ export default function FullScreenSubscriptionPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user: authUser, logout: authLogout } = useAuth();
+  const { preferences } = useSettings();
 
   // State for checkout modal, coupon drawer, & messages
   const [checkoutPlan, setCheckoutPlan] = useState(null);
@@ -260,6 +265,21 @@ export default function FullScreenSubscriptionPage() {
     },
     onError: (err) => {
       setErrorMessage(err?.response?.data?.message || err?.message || 'Payment verification failed.');
+    },
+  });
+
+  // Idle screen, as on every other page, but never during a payment: the timer is off while an order is
+  // being created, the Razorpay window is open, a payment is being verified or its result is on screen,
+  // and it waits while an order started here is still unanswered (the user may be in their UPI app).
+  const isPaymentActive = isInitializingPayment || createOrderMutation.isPending || verifyMutation.isPending
+    || verifyMutation.isError || Boolean(successMessage);
+  useInactivityTimeout({
+    enabled: Boolean(preferences.idleScreenEnabled && !isPaymentActive),
+    seconds: preferences.idleScreenTimeoutSeconds,
+    onTimeout: () => {
+      if (hasPendingOrder()) return false;
+      navigate(SELECTION_PATH);
+      return true;
     },
   });
 
