@@ -15,6 +15,8 @@ import SubscriptionRequiredModal from '../common/SubscriptionRequiredModal';
 import { playNotificationChime } from '../../utils/soundEffects';
 import { formatRelativeTimeIST, formatISTDate, calculateRemainingDays, getTrialCountdown } from '../../utils/dateUtils';
 import { useT } from '../../i18n';
+import { getSalePrice } from '../../utils/productPrice';
+import { formatAmount } from '../../utils/money';
 
 const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements'];
 
@@ -338,7 +340,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                       {searchResults.map((product) => {
                         const companyName = product.brandId?.name || product.companyId?.name || 'Brand';
                         const unitName = product.defaultUnitId?.name || product.unitId?.name || '';
-                        const priceVal = Number(product.defaultSellingPrice || product.sellingPrice || 0);
+                        const { price: priceVal, batchNumber } = getSalePrice(product);
                         const stockVal = Number(product.totalStock || product.currentStock || 0);
 
                         return (
@@ -360,9 +362,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
                             <div className="shrink-0 text-right">
                               <span className="block font-mono text-xs font-bold text-emerald-700">
-                                ₹ {priceVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                ₹ {formatAmount(priceVal)}
                               </span>
-                              <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}</span>
+                              <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}{batchNumber ? ` • Batch: ${batchNumber}` : ''}</span>
                             </div>
                           </button>
                         );
@@ -701,7 +703,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                   {searchResults.map((product) => {
                     const companyName = product.brandId?.name || product.companyId?.name || 'Brand';
                     const unitName = product.defaultUnitId?.name || product.unitId?.name || '';
-                    const priceVal = Number(product.defaultSellingPrice || product.sellingPrice || 0);
+                    const { price: priceVal, batchNumber } = getSalePrice(product);
                     const stockVal = Number(product.totalStock || product.currentStock || 0);
 
                     return (
@@ -723,9 +725,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
                         <div className="shrink-0 text-right">
                           <span className="block font-mono text-xs font-bold text-emerald-700">
-                            ₹ {priceVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            ₹ {formatAmount(priceVal)}
                           </span>
-                          <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}</span>
+                          <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}{batchNumber ? ` • Batch: ${batchNumber}` : ''}</span>
                         </div>
                       </button>
                     );

@@ -17,11 +17,20 @@ import { Unit } from '../../masters/models/unit.model.js';
 import { Supplier } from '../../suppliers/models/supplier.model.js';
 import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
 import { roundPaise } from '../../../utils/money.js';
-import { compareBatchesFefo, isBatchExpired } from '../batchSelection.js';
+import { compareBatchesFefo, isBatchExpired, splitBatchesForSale } from '../batchSelection.js';
 import { cloudinaryProductImageService } from './cloudinaryProductImage.service.js';
 import { deleteFromCloudinary } from '../../../utils/cloudinary.utils.js';
 import { getShopPrefixLetter } from '../../../utils/shopSettingsCache.utils.js';
 import { createSafeSearchRegex, createSafeExactRegex, escapeRegex } from '../../../utils/regex.utils.js';
+
+/**
+ * Stocked batches in the order billing sells them (first to expire first, expired ones last because
+ * they cannot be sold), so the price shown for a product is the price its next bill charges.
+ */
+const inSellingOrder = (activeBatches) => {
+  const { sellable } = splitBatchesForSale(activeBatches);
+  return [...sellable, ...activeBatches.filter((b) => !sellable.includes(b))];
+};
 
 /**
  * Computes FIFO batch-layer physical stock valuation up to calculatedCurrentStock.
@@ -235,20 +244,19 @@ export const productService = {
       const pIdStr = pObj._id.toString();
       const pBatches = (batchMap[pIdStr] || []).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
       const activeBatches = pBatches.filter((b) => (b.currentStock > 0 || b.quantityRemaining > 0) && b.isActive !== false && b.isDeleted !== true);
-      const oldestActiveBatch = activeBatches[0] || null;
-      const upcomingBatch = activeBatches[1] || null;
+      const [saleBatch = null, upcomingBatch = null] = inSellingOrder(activeBatches);
 
-      const rawSellingPrice = oldestActiveBatch?.sellingPrice > 0
-        ? oldestActiveBatch.sellingPrice
+      const rawSellingPrice = saleBatch?.sellingPrice > 0
+        ? saleBatch.sellingPrice
         : (pObj.defaultSellingPrice ?? pObj.sellingPrice ?? 0);
-      const effectiveSellingPrice = normalizeMoney(rawSellingPrice);
-      const effectiveGstRate = resolveEffectiveGstRate(oldestActiveBatch, pObj);
-      const effectiveDiscObj = resolveEffectiveDiscount(oldestActiveBatch, pObj);
+      const effectiveSellingPrice = roundPaise(rawSellingPrice);
+      const effectiveGstRate = resolveEffectiveGstRate(saleBatch, pObj);
+      const effectiveDiscObj = resolveEffectiveDiscount(saleBatch, pObj);
 
       pObj.totalSoldQty = salesMap.get(pIdStr) || 0;
       pObj.batches = activeBatches.length > 0 ? activeBatches : pBatches;
       pObj.activeBatches = activeBatches;
-      pObj.currentActiveBatch = oldestActiveBatch;
+      pObj.currentActiveBatch = saleBatch;
       pObj.upcomingBatch = upcomingBatch;
       pObj.gstRate = pObj.gstRate !== undefined && pObj.gstRate !== null ? Number(pObj.gstRate) : 0;
       pObj.discount = pObj.discount !== undefined && pObj.discount !== null ? Number(pObj.discount) : 0;
@@ -501,13 +509,13 @@ export const productService = {
       const pBatches = (batchMap[pIdStr] || []).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 
       const activeBatches = pBatches.filter((b) => (b.currentStock > 0 || b.quantityRemaining > 0) && b.isActive !== false && b.isDeleted !== true);
-      const oldestActiveBatch = activeBatches[0] || null;
-      const rawSellingPrice = oldestActiveBatch?.sellingPrice > 0
-        ? oldestActiveBatch.sellingPrice
+      const [saleBatch = null, upcomingBatch = null] = inSellingOrder(activeBatches);
+      const rawSellingPrice = saleBatch?.sellingPrice > 0
+        ? saleBatch.sellingPrice
         : (pObj.defaultSellingPrice ?? pObj.sellingPrice ?? 0);
-      const effectiveSellingPrice = normalizeMoney(rawSellingPrice);
+      const effectiveSellingPrice = roundPaise(rawSellingPrice);
 
-      const primaryBatchNumber = oldestActiveBatch?.batchNumber || pBatches[0]?.batchNumber || undefined;
+      const primaryBatchNumber = saleBatch?.batchNumber || pBatches[0]?.batchNumber || undefined;
 
       const purData = purchaseMap.get(pIdStr) || {};
       const saleData = salesMap.get(pIdStr) || {};
@@ -535,8 +543,8 @@ export const productService = {
       );
 
       const effectivePurchaseRate = activeBatches[0]?.purchaseRate || pBatches[0]?.purchaseRate || pObj.defaultPurchaseRate || pObj.purchasePrice || 0;
-      const effectiveGstRate = resolveEffectiveGstRate(oldestActiveBatch, pObj);
-      const effectiveDiscObj = resolveEffectiveDiscount(oldestActiveBatch, pObj);
+      const effectiveGstRate = resolveEffectiveGstRate(saleBatch, pObj);
+      const effectiveDiscObj = resolveEffectiveDiscount(saleBatch, pObj);
 
       return {
         ...pObj,
@@ -561,8 +569,8 @@ export const productService = {
         totalStockValue: calculatedStockValue,
         batches: pBatches,
         activeBatches,
-        currentActiveBatch: oldestActiveBatch,
-        upcomingBatch: activeBatches[1] || null,
+        currentActiveBatch: saleBatch,
+        upcomingBatch,
         activeBatchCount: activeBatches.length,
         batchNumber: primaryBatchNumber,
         batchCode: primaryBatchNumber,
@@ -682,18 +690,17 @@ export const productService = {
     }
 
     const activeBatches = validBatches.filter((b) => (Number(b.currentStock) > 0 || (Number(b.initialQuantity) > 0 && b.currentStock === undefined)) && b.isActive !== false && b.isDeleted !== true);
-    const oldestActiveBatch = activeBatches[0] || null;
-    const upcomingBatch = activeBatches[1] || null;
-    const rawSellingPrice = oldestActiveBatch?.sellingPrice > 0
-      ? oldestActiveBatch.sellingPrice
+    const [saleBatch = null, upcomingBatch = null] = inSellingOrder(activeBatches);
+    const rawSellingPrice = saleBatch?.sellingPrice > 0
+      ? saleBatch.sellingPrice
       : (productObj.defaultSellingPrice ?? productObj.sellingPrice ?? 0);
-    const effectiveSellingPrice = normalizeMoney(rawSellingPrice);
+    const effectiveSellingPrice = roundPaise(rawSellingPrice);
 
     const annotatedBatches = validBatches.map((b) => {
       const bObj = b.toObject ? b.toObject() : { ...b };
       let status = 'DEPLETED';
       if ((bObj.currentStock > 0 || bObj.quantityRemaining > 0 || bObj.initialQuantity > 0) && bObj.isActive !== false) {
-        if (oldestActiveBatch && bObj._id.toString() === oldestActiveBatch._id.toString()) {
+        if (saleBatch && bObj._id.toString() === saleBatch._id.toString()) {
           status = 'ACTIVE';
         } else {
           status = 'UPCOMING';
@@ -797,10 +804,10 @@ export const productService = {
       calculatedCurrentStock
     );
 
-    const primaryBatchNumber = oldestActiveBatch?.batchNumber || annotatedBatches[0]?.batchNumber || undefined;
+    const primaryBatchNumber = saleBatch?.batchNumber || annotatedBatches[0]?.batchNumber || undefined;
     const effectivePurchaseRate = activeBatches[0]?.purchaseRate || validBatches[0]?.purchaseRate || productObj.defaultPurchaseRate || productObj.purchasePrice || 0;
-    const effectiveGstRate = resolveEffectiveGstRate(oldestActiveBatch, productObj);
-    const effectiveDiscObj = resolveEffectiveDiscount(oldestActiveBatch, productObj);
+    const effectiveGstRate = resolveEffectiveGstRate(saleBatch, productObj);
+    const effectiveDiscObj = resolveEffectiveDiscount(saleBatch, productObj);
 
     return {
       product: {
@@ -820,7 +827,7 @@ export const productService = {
         sellingPrice: Number(productObj.defaultSellingPrice ?? productObj.sellingPrice ?? 0),
         effectiveSellingPrice,
         currentSellingPrice: effectiveSellingPrice,
-        currentActiveBatch: oldestActiveBatch,
+        currentActiveBatch: saleBatch,
         upcomingBatch: upcomingBatch,
         activeBatchCount: activeBatches.length,
         stockValue: calculatedStockValue,

@@ -1,20 +1,18 @@
 import { Plus } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { resolveEffectiveDiscount } from '../../utils/pricing';
+import { getSalePrice } from '../../utils/productPrice';
+import { formatAmount } from '../../utils/money';
 
 export default function ProductCard({ product, onQuickAdd }) {
   const prodName = product.name || 'Product';
   const brandName = product.brandId?.name || product.companyId?.name || product.brand || product.company || 'Brand';
   const unitName = product.defaultUnitId?.shortName || product.defaultUnitId?.name || product.unitId?.name || product.unit || 'Bag';
-  const priceVal = Number(product.defaultSellingPrice || product.sellingPrice || product.price || 0);
   const stockVal = Number(product.totalStock ?? product.currentStock ?? product.stock ?? 0);
 
-  // Discount resolution: Check active batch first, then product basic via centralized helper
-  const activeBatch = Array.isArray(product.batches)
-    ? product.batches.find((b) => Number(b.quantityRemaining ?? b.currentStock ?? 0) > 0) || product.batches[0]
-    : null;
-
-  const effDiscObj = resolveEffectiveDiscount(activeBatch, product);
+  // Price and discount of the batch the next sale takes, exactly as the bill will charge
+  const { price: priceVal, batch, batchNumber } = getSalePrice(product);
+  const effDiscObj = resolveEffectiveDiscount(batch, product);
   const discountVal = effDiscObj.discount;
   const discountType = effDiscObj.discountType;
 
@@ -75,8 +73,8 @@ export default function ProductCard({ product, onQuickAdd }) {
             {prodName}
           </h3>
 
-          <p className="text-[9px] sm:text-[9.5px] text-slate-300 font-medium truncate mt-0.5" title={brandName}>
-            {brandName}
+          <p className="text-[9px] sm:text-[9.5px] text-slate-300 font-medium truncate mt-0.5" title={batchNumber ? `${brandName} • Batch: ${batchNumber}` : brandName}>
+            {brandName}{batchNumber && <span data-testid="card-batch">{` • ${batchNumber}`}</span>}
           </p>
         </div>
 
@@ -84,7 +82,7 @@ export default function ProductCard({ product, onQuickAdd }) {
         <div className="mt-auto pt-0.5 flex items-center justify-between gap-1 pr-5 min-w-0">
           <div className="min-w-0 flex-1">
             <div className="text-[11.5px] sm:text-[12px] font-black text-amber-300 truncate leading-none flex items-baseline gap-0.5">
-              <span>₹{priceVal.toLocaleString('en-IN', { minimumFractionDigits: 0 })}</span>
+              <span data-testid="card-price">₹{formatAmount(priceVal)}</span>
               <span className="text-[8.5px] font-normal text-slate-400">/{unitName}</span>
             </div>
             <div className="text-[8.5px] sm:text-[9px] font-bold text-emerald-400 truncate leading-none mt-0.5">
