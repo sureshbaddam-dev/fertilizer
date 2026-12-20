@@ -19,6 +19,7 @@ import {
   checkEmailAvailability,
   getCsrfToken,
   changePassword,
+  logoutAllDevices,
 } from './auth.controller.js';
 import { protect } from '../../middlewares/auth.middleware.js';
 import {
@@ -60,6 +61,7 @@ router.post('/forgot-password', forgotPasswordRules, forgotPassword);
 router.post('/verify-forgot-otp', verifyForgotOtpRules, verifyForgotOtp);
 router.post('/reset-password', resetPasswordRules, resetPassword);
 router.post('/logout', logout);
+router.post('/logout-all', protect, logoutAllDevices);
 router.post('/refresh-token', refreshToken);
 router.post('/refresh', refreshToken);
 router.post('/google', googleAuth);

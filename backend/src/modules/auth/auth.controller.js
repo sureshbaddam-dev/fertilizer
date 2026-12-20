@@ -6,6 +6,7 @@ import { envConfig } from '../../config/env.config.js';
 import { logger } from '../../config/logger.config.js';
 import { generateSignedCsrfToken, verifySignedCsrfToken } from '../../utils/csrf.utils.js';
 import { revokeAccessToken } from './accessRevocation.js';
+import { describeDevice } from './session.service.js';
 
 export const signup = asyncHandler(async (req, res) => {
   logger.info(`[4] Service Started`);
@@ -78,13 +79,13 @@ export const getCsrfToken = asyncHandler(async (req, res) => {
 });
 
 export const verifySignupOtp = asyncHandler(async (req, res) => {
-  const result = await authService.verifySignupOtp(req.body);
+  const result = await authService.verifySignupOtp(req.body, describeDevice(req));
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
   return sendSuccess(res, 'Mobile verified and user registered successfully.', { ...result, csrfToken }, HTTP_STATUS.CREATED);
 });
 
 export const login = asyncHandler(async (req, res) => {
-  const result = await authService.login(req.body);
+  const result = await authService.login(req.body, describeDevice(req));
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
   return sendSuccess(res, 'Login successful.', { ...result, csrfToken }, HTTP_STATUS.OK);
 });
@@ -104,13 +105,14 @@ export const resetPassword = asyncHandler(async (req, res) => {
   return sendSuccess(res, result.message || 'Password reset successful.', result, HTTP_STATUS.OK);
 });
 
-export const logout = asyncHandler(async (req, res) => {
-  const token =
-    req.cookies?.refreshToken ||
-    req.body?.refreshToken ||
-    (req.headers.authorization?.startsWith('Bearer') ? req.headers.authorization.split(' ')[1] : null);
+const bearerToken = (req) => (req.headers.authorization?.startsWith('Bearer') ? req.headers.authorization.split(' ')[1] : null);
 
-  await authService.logout(token, req.user?._id);
+// Signs out this device only (its session ends); other devices stay signed in.
+export const logout = asyncHandler(async (req, res) => {
+  await authService.logout({
+    refreshTokens: [req.cookies?.refreshToken, req.body?.refreshToken, bearerToken(req)],
+    accessTokens: [bearerToken(req), req.cookies?.token, req.cookies?.jwt],
+  });
 
   // Stop the access token of this session from working until it expires.
   const accessToken =
@@ -121,6 +123,14 @@ export const logout = asyncHandler(async (req, res) => {
 
   clearAuthCookies(res);
   return sendSuccess(res, 'Logged out successfully.', null, HTTP_STATUS.OK);
+});
+
+// Signs out every device of this shop: all sessions end, and this browser's cookies are cleared.
+export const logoutAllDevices = asyncHandler(async (req, res) => {
+  const result = await authService.logoutAll(req.user._id);
+  await revokeAccessToken(bearerToken(req) || req.cookies?.token || req.cookies?.jwt);
+  clearAuthCookies(res);
+  return sendSuccess(res, result.message, null, HTTP_STATUS.OK);
 });
 
 export const changePassword = asyncHandler(async (req, res) => {
@@ -136,7 +146,7 @@ export const refreshToken = asyncHandler(async (req, res) => {
     req.body?.refreshToken ||
     (req.headers.authorization?.startsWith('Bearer') ? req.headers.authorization.split(' ')[1] : null);
 
-  const result = await authService.refreshToken(token);
+  const result = await authService.refreshToken(token, describeDevice(req));
 
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
 
@@ -144,13 +154,13 @@ export const refreshToken = asyncHandler(async (req, res) => {
 });
 
 export const googleAuth = asyncHandler(async (req, res) => {
-  const result = await authService.googleAuth(req.body);
+  const result = await authService.googleAuth(req.body, describeDevice(req));
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
   return sendSuccess(res, 'Google authentication evaluated.', { ...result, csrfToken }, HTTP_STATUS.OK);
 });
 
 export const completeGoogleProfile = asyncHandler(async (req, res) => {
-  const result = await authService.completeGoogleSignup(req.body);
+  const result = await authService.completeGoogleSignup(req.body, describeDevice(req));
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
   return sendSuccess(res, 'Account profile completed successfully.', { ...result, csrfToken }, HTTP_STATUS.CREATED);
 });
@@ -213,7 +223,8 @@ export const resendVerificationEmail = asyncHandler(async (req, res) => {
 });
 
 export const completeOnboarding = asyncHandler(async (req, res) => {
-  const result = await authService.completeOnboarding(req.user._id, req.body);
+  // The device is already signed in: its session gets new tokens (no second session)
+  const result = await authService.completeOnboarding(req.user._id, req.body, { ...describeDevice(req), sessionId: req.auth?.sid });
   const csrfToken = setAuthCookies(res, result.accessToken, result.refreshToken);
   return sendSuccess(res, 'Business details saved and onboarding completed successfully.', { ...result, csrfToken }, HTTP_STATUS.OK);
 });

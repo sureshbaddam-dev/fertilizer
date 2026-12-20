@@ -11,7 +11,8 @@ import { emailService } from '../../services/email.service.js';
 import { logger } from '../../config/logger.config.js';
 import { AppError } from '../../utils/appError.js';
 import { HTTP_STATUS } from '../../common/httpStatuses.js';
-import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../utils/jwt.utils.js';
+import { generateAccessToken, generateRefreshToken, verifyAccessToken, verifyRefreshToken } from '../../utils/jwt.utils.js';
+import { sessionService } from './session.service.js';
 import { CURRENT_TERMS_VERSION } from '../../constants/legal.constants.js';
 
 const OTP_EXPIRY_SECONDS = 300; // 5 minutes
@@ -116,7 +117,7 @@ export const authService = {
     throw new AppError('Google authentication failed. Invalid or expired Google credential.', HTTP_STATUS.UNAUTHORIZED);
   },
 
-  async googleAuth({ idToken }) {
+  async googleAuth({ idToken }, device = {}) {
     const verifiedGoogle = await this.verifyGoogleToken(idToken);
     const { sub, email, name, picture } = verifiedGoogle;
     const cleanEmail = email ? email.toLowerCase().trim() : '';
@@ -134,7 +135,7 @@ export const authService = {
         },
       });
       user = await User.findById(user._id);
-      return this._generateAuthResponse(user, true);
+      return this._generateAuthResponse(user, true, device);
     }
 
     // 2. Check if user exists by email (case-insensitive) -> Account linking
@@ -149,7 +150,7 @@ export const authService = {
         },
       });
       user = await User.findById(user._id);
-      return this._generateAuthResponse(user, true);
+      return this._generateAuthResponse(user, true, device);
     }
 
     // 3. Unregistered new user -> Create User in MongoDB and issue tokens
@@ -173,10 +174,10 @@ export const authService = {
 
     await this._provisionFreeTrialIfNew(user);
 
-    return this._generateAuthResponse(user, false);
+    return this._generateAuthResponse(user, false, device);
   },
 
-  async completeGoogleSignup({ googleSessionToken, idToken, mobile, shopName, ownerName }) {
+  async completeGoogleSignup({ googleSessionToken, idToken, mobile, shopName, ownerName }, device = {}) {
     let googleData = null;
 
     if (googleSessionToken) {
@@ -220,14 +221,14 @@ export const authService = {
       await User.findByIdAndUpdate(existingEmailUser._id, { $set: { googleId: sub, emailVerified: true, isProfileComplete: true } });
       const updatedUser = await User.findById(existingEmailUser._id);
       if (googleSessionToken) await redisService.del(`google_sess:${googleSessionToken}`);
-      return this._generateAuthResponse(updatedUser, true);
+      return this._generateAuthResponse(updatedUser, true, device);
     }
 
     // Enforce Uniqueness Check: Google ID
     const existingGoogleUser = await User.findOne({ googleId: sub });
     if (existingGoogleUser) {
       if (googleSessionToken) await redisService.del(`google_sess:${googleSessionToken}`);
-      return this._generateAuthResponse(existingGoogleUser, true);
+      return this._generateAuthResponse(existingGoogleUser, true, device);
     }
 
     // Create New User with emailVerified: true
@@ -276,7 +277,7 @@ export const authService = {
     }
 
     const trialSub = await this._provisionFreeTrialIfNew(user);
-    const authResp = await this._generateAuthResponse(user, false);
+    const authResp = await this._generateAuthResponse(user, false, device);
     return {
       ...authResp,
       trialStarted: Boolean(trialSub),
@@ -411,7 +412,7 @@ export const authService = {
     };
   },
 
-  async verifySignupOtp({ email, otp }) {
+  async verifySignupOtp({ email, otp }, device = {}) {
     const cleanEmail = email ? email.trim().toLowerCase() : '';
     if (!cleanEmail || !otp) {
       throw new AppError('Email address and 6-digit OTP code are required', HTTP_STATUS.BAD_REQUEST);
@@ -466,7 +467,7 @@ export const authService = {
       if (createErr.code === 11000) {
         const existing = await User.findOne({ email: pendingData.email });
         if (existing) {
-          return this._generateAuthResponse(existing, true);
+          return this._generateAuthResponse(existing, true, device);
         }
       }
       throw createErr;
@@ -475,7 +476,7 @@ export const authService = {
     // Provision 7-Day Free Trial immediately upon account creation
     await this._provisionFreeTrialIfNew(user);
 
-    const response = await this._generateAuthResponse(user, false);
+    const response = await this._generateAuthResponse(user, false, device);
     return {
       ...response,
       message: 'Email verified successfully! Please complete your business details.',
@@ -670,14 +671,14 @@ export const authService = {
     return sub;
   },
 
-  async _generateAuthResponse(user, isExisting = false) {
+  // device: { client, userAgent } of the signing-in device, and sessionId when the device is already signed
+  // in (onboarding): then that session gets new tokens instead of a second session being started.
+  async _generateAuthResponse(user, isExisting = false, device = {}) {
     logger.info(`[_generateAuthResponse] Signing accessToken for user._id: ${user._id}, email: ${user.email}, isActive: ${user.isActive}`);
-    const accessToken = generateAccessToken(user._id, user.role);
-    const refreshToken = generateRefreshToken(user._id);
-
-    const sessionKey = `refresh_token:${user._id}`;
-    await redisService.set(sessionKey, { refreshToken, userId: user._id, role: user.role }, 7 * 24 * 60 * 60);
-    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: refreshToken } });
+    const session = (device.sessionId && await sessionService.reissue(device.sessionId, user._id))
+      || await sessionService.create(user._id, device);
+    const accessToken = generateAccessToken(user._id, user.role, session.sid);
+    const refreshToken = generateRefreshToken(user._id, session);
 
     let shopName = '';
     try {
@@ -742,7 +743,7 @@ export const authService = {
     return { available: true, exists: false, email: cleanEmail };
   },
 
-  async completeOnboarding(userId, onboardingData) {
+  async completeOnboarding(userId, onboardingData, device = {}) {
     const { ownerName, mobile, shopName, address, gstNumber, city, state, pincode } = onboardingData || {};
 
     if (!userId) {
@@ -813,7 +814,7 @@ export const authService = {
     );
 
     const trialSub = await this._provisionFreeTrialIfNew(user);
-    const authResp = await this._generateAuthResponse(user, true);
+    const authResp = await this._generateAuthResponse(user, true, device);
     return {
       ...authResp,
       trialStarted: Boolean(trialSub),
@@ -821,7 +822,7 @@ export const authService = {
     };
   },
 
-  async login({ mobile, email, password }) {
+  async login({ mobile, email, password }, device = {}) {
     let identifier = email || mobile;
     if (!identifier || typeof identifier !== 'string' || !identifier.trim()) {
       throw new AppError('Email or Mobile number is required', HTTP_STATUS.BAD_REQUEST);
@@ -861,10 +862,10 @@ export const authService = {
       throw new AppError('Invalid email or password', HTTP_STATUS.UNAUTHORIZED);
     }
 
-    return this._generateAuthResponse(user, true);
+    return this._generateAuthResponse(user, true, device);
   },
 
-  async refreshToken(providedToken) {
+  async refreshToken(providedToken, device = {}) {
     if (!providedToken) {
       throw new AppError('Refresh token required. Please log in.', HTTP_STATUS.UNAUTHORIZED);
     }
@@ -877,28 +878,34 @@ export const authService = {
     }
 
     const userId = decoded.id;
-    const user = await User.findById(userId).select('+currentRefreshToken');
+    const user = await User.findById(userId);
     if (!user || user.isActive === false) {
       throw new AppError('User belonging to this session no longer exists or is inactive.', HTTP_STATUS.UNAUTHORIZED);
     }
+    const refused = () => new AppError('Refresh token has been revoked or expired. Please log in again.', HTTP_STATUS.UNAUTHORIZED);
 
-    const sessionKey = `refresh_token:${userId}`;
-    const activeSession = await redisService.get(sessionKey);
-    const validToken = activeSession?.refreshToken || user.currentRefreshToken;
-
-    if (!validToken || validToken !== providedToken) {
-      await redisService.del(sessionKey);
-      await User.findByIdAndUpdate(userId, { $set: { currentRefreshToken: null } });
-      throw new AppError('Refresh token has been revoked or expired. Please log in again.', HTTP_STATUS.UNAUTHORIZED);
+    let session;
+    if (decoded.sid) {
+      // One device's session. A token that is not its current one ends that session (reuse), nothing else.
+      const rotated = await sessionService.rotate(decoded.sid, user._id, decoded.jti);
+      if (!rotated.ok) throw refused();
+      session = { sid: decoded.sid, jti: rotated.jti };
+    } else {
+      // A refresh token from before multi-device sessions (7-day migration window)
+      if (!(await sessionService.legacyAccepted())) {
+        await sessionService.forgetLegacyToken(user._id);
+        throw refused();
+      }
+      session = await sessionService.convertLegacy(user._id, providedToken, device);
+      if (!session) {
+        await sessionService.rejectLegacyReuse(user._id);
+        throw refused();
+      }
     }
 
-    // Issue NEW 24-hour Access Token & NEW 7-day Refresh Token
-    const newAccessToken = generateAccessToken(user._id, user.role);
-    const newRefreshToken = generateRefreshToken(user._id);
-
-    // SLIDING EXPIRY + ROTATION: Update session store with new 7 days window (604800 seconds)
-    await redisService.set(sessionKey, { refreshToken: newRefreshToken, userId: user._id, role: user.role }, 7 * 24 * 60 * 60);
-    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: newRefreshToken } });
+    // New access token and refresh token for this device; the session's 7-day window starts again
+    const newAccessToken = generateAccessToken(user._id, user.role, session.sid);
+    const newRefreshToken = generateRefreshToken(user._id, session);
 
     return {
       user: {
@@ -913,21 +920,33 @@ export const authService = {
     };
   },
 
-  async logout(providedToken, userId) {
-    let targetId = userId;
-    if (!targetId && providedToken) {
-      try {
-        const decoded = verifyRefreshToken(providedToken);
-        targetId = decoded.id;
-      } catch (_err) {
-        // Token invalid, ignore
+  // Signs out this device only: the session named by its refresh token (or, without one, by its access
+  // token) ends. Other devices stay signed in. Tokens that do not verify are ignored.
+  async logout({ refreshTokens = [], accessTokens = [] } = {}) {
+    const firstValid = (tokens, verify) => {
+      for (const token of tokens) {
+        if (!token) continue;
+        try { return { token, claims: verify(token) }; } catch (_err) { /* not this kind of token */ }
       }
+      return null;
+    };
+    const refresh = firstValid(refreshTokens, verifyRefreshToken);
+    if (refresh?.claims.sid) {
+      await sessionService.revoke(refresh.claims.sid, refresh.claims.id, 'logout');
+      return true;
     }
-    if (targetId) {
-      await redisService.del(`refresh_token:${targetId}`);
-      await User.findByIdAndUpdate(targetId, { $set: { currentRefreshToken: null } });
-    }
+    if (refresh) await sessionService.signOutLegacy(refresh.claims.id, refresh.token);
+    const access = firstValid(accessTokens, verifyAccessToken);
+    if (access?.claims.sid) await sessionService.revoke(access.claims.sid, access.claims.id, 'logout');
     return true;
+  },
+
+  // "Log out of all devices": every session of the shop ends, and access tokens without a session id
+  // issued until now stop working.
+  async logoutAll(userId) {
+    await sessionService.revokeAll(userId, 'logout-all');
+    await User.updateOne({ _id: userId }, { $set: { sessionsRevokedAt: new Date() } });
+    return { message: 'Signed out on all devices.' };
   },
 
   async forgotPassword({ mobile }) {
@@ -1092,8 +1111,7 @@ export const authService = {
     await user.save();
 
     // Invalidate existing sessions and refresh tokens
-    await redisService.del(`refresh_token:${user._id}`);
-    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: null } });
+    await sessionService.revokeAll(user._id, 'password');
 
     return { message: 'Password updated successfully. Please login with your new password.' };
   },
@@ -1135,8 +1153,7 @@ export const authService = {
     user.passwordChangedAt = new Date(Date.now() - 1000);
     await user.save();
 
-    await redisService.del(`refresh_token:${user._id}`);
-    await User.findByIdAndUpdate(user._id, { $set: { currentRefreshToken: null } });
+    await sessionService.revokeAll(user._id, 'password');
 
     return { message: 'Password changed. Please log in again with your new password.' };
   },

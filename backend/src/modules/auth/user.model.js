@@ -44,6 +44,12 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // "Log out of all devices": access tokens without a session id (pre-multi-device) issued up to this
+    // moment are refused. Tokens with a session id stop through their ended session.
+    sessionsRevokedAt: {
+      type: Date,
+      default: null,
+    },
     isMobileVerified: {
       type: Boolean,
       default: false,
