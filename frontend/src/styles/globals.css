@@ -4,7 +4,8 @@
 
 @layer base {
   :root {
-    --font-sans: Aptos, "Segoe UI", system-ui, -apple-system, sans-serif;
+    /* One typeface for the whole app: Inter for English, Noto Sans Telugu for Telugu (both bundled) */
+    --font-sans: "Inter Variable", "Noto Sans Telugu Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
     --font-mono: "Cascadia Code", "IBM Plex Mono", Consolas, monospace;
 
     /* Global Layout Tokens */
@@ -86,6 +87,52 @@
     --shadow-overlay: 0 16px 40px rgba(15, 23, 42, 0.15);
 
     --transition-base: 150ms ease;
+
+    /* Brand palette (Tailwind emerald/green/agri and the brand colours written as hex classes).
+       These are the original colours; [data-theme] blocks below replace them. Values are R G B. */
+    --brand-50: 236 253 245;
+    --brand-100: 209 250 229;
+    --brand-200: 167 243 208;
+    --brand-300: 110 231 183;
+    --brand-400: 52 211 153;
+    --brand-500: 10 138 69;
+    --brand-600: 0 120 60;
+    --brand-700: 0 120 60;
+    --brand-800: 0 110 54;
+    --brand-900: 4 120 87;
+    --brand-agri-700: 0 110 54;
+    --brand-agri-800: 11 122 61;
+    --brand-rgb-047857: 4 120 87;
+    --brand-rgb-00783c: 0 120 60;
+    --brand-rgb-036448: 3 100 72;
+    --brand-rgb-065f46: 6 95 70;
+  }
+
+  /* Emerald Modern theme (Settings > Preferences): cooler teal-emerald brand colours and page tint. */
+  html[data-theme='emerald-modern'] {
+    --brand-50: 240 253 250;
+    --brand-100: 204 251 241;
+    --brand-200: 153 246 228;
+    --brand-300: 94 234 212;
+    --brand-400: 45 212 191;
+    --brand-500: 13 148 136;
+    --brand-600: 15 118 110;
+    --brand-700: 15 118 110;
+    --brand-800: 17 94 89;
+    --brand-900: 14 116 144;
+    --brand-agri-700: 17 94 89;
+    --brand-agri-800: 15 118 110;
+    --brand-rgb-047857: 14 116 144;
+    --brand-rgb-00783c: 15 118 110;
+    --brand-rgb-036448: 21 94 117;
+    --brand-rgb-065f46: 19 78 74;
+    --color-page: #eef5f7;
+    --color-border: #d3e3e8;
+    --color-brand: #0e7490;
+    --color-brand-strong: #155e75;
+    --color-brand-soft: #e6f6f9;
+    --primary: 192 82% 31%;
+    --ring: 192 82% 31%;
   }
 
   * {
@@ -170,13 +217,34 @@
     background-color: #d1fae5;
     color: var(--color-brand-strong);
   }
+
+  /* Typography system: regular text 400, labels and buttons 500, headings 600 */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+
+  /* Amounts and quantities line up in tables */
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Telugu letters are taller than Latin ones and need more room between lines */
+  html[lang='te'] body {
+    line-height: 1.55;
+  }
 }
 
 @layer components {
   .page-title {
     font-size: var(--font-size-heading);
     line-height: 1.3;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--color-text-strong);
     letter-spacing: -0.015em;
   }
@@ -184,7 +252,7 @@
   .section-title {
     font-size: var(--font-size-section);
     line-height: 1.3;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--color-text-strong);
     letter-spacing: -0.01em;
   }
@@ -192,7 +260,7 @@
   .card-title {
     font-size: var(--font-size-base);
     line-height: 1.3;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--color-text-strong);
   }
 
@@ -331,7 +399,7 @@
     background: var(--color-brand-soft);
     color: var(--color-brand-strong);
     font-size: var(--font-size-base);
-    font-weight: 700;
+    font-weight: 600;
   }
 
   .app-button-reset {
@@ -417,7 +485,7 @@
     padding: 8px 12px;
     font-size: var(--font-size-sm);
     line-height: 1.2;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--color-text-muted);
     text-transform: uppercase;
     letter-spacing: 0.03em;
@@ -459,7 +527,7 @@
     padding: 0 8px;
     border-radius: 999px;
     font-size: var(--font-size-sm);
-    font-weight: 700;
+    font-weight: 600;
     border: 1px solid transparent;
   }
 
@@ -471,7 +539,7 @@
     border: 1px solid var(--color-brand-strong);
     color: #ffffff;
     font-size: var(--font-size-base);
-    font-weight: 700;
+    font-weight: 600;
     box-shadow: 0 2px 6px rgba(6, 98, 56, 0.15);
   }
 
@@ -487,7 +555,7 @@
     border: 1px solid rgba(10, 122, 67, 0.16);
     color: var(--color-brand-strong);
     font-size: var(--font-size-base);
-    font-weight: 700;
+    font-weight: 600;
   }
 
   .btn-agri-secondary:hover {
@@ -573,6 +641,164 @@
   .app-table-pagination {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+/* ==========================================================================
+   Dropdowns (every <select> in the app): VEDIXA styling without changing how they work.
+   Browsers with customisable selects (Chrome/Edge 135+) get a fully themed menu: deep teal panel,
+   lime marker on the chosen option, keyboard navigation and accessibility from the native element.
+   Other browsers keep the native menu, coloured where the browser allows it.
+   Unlayered on purpose, so it also applies to selects that use the appearance-none utility.
+   ========================================================================== */
+:root {
+  --vx-menu-bg: #014747;
+  --vx-menu-text: #e7f3f1;
+  --vx-menu-hover: rgba(255, 255, 255, 0.08);
+  --vx-menu-selected: rgba(207, 244, 117, 0.12);
+  --vx-menu-accent: #cff475;
+  --vx-menu-border: rgba(207, 244, 117, 0.22);
+}
+
+@supports (appearance: base-select) {
+  select:not([multiple]):not([size]),
+  select:not([multiple]):not([size])::picker(select) {
+    appearance: base-select;
+  }
+
+  /* Layout of the closed control comes from the browser and each select's own classes */
+  select:not([multiple]):not([size]) {
+    cursor: pointer;
+  }
+
+  select:not([multiple]):not([size]):disabled {
+    cursor: not-allowed;
+  }
+
+  /* Chevron arrow in the brand colour; turns over while the menu is open */
+  select:not([multiple]):not([size])::picker-icon {
+    content: '';
+    width: 0.85em;
+    height: 0.85em;
+    margin-inline-start: auto;
+    background-color: var(--color-brand, #047857);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: rotate 0.15s ease;
+  }
+
+  select:not([multiple]):not([size]):open::picker-icon {
+    rotate: 180deg;
+  }
+
+  /* Selects that draw their own arrow icon keep just that one */
+  select.appearance-none::picker-icon {
+    display: none;
+  }
+
+  select:not([multiple]):not([size])::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    min-width: anchor-size(width);
+    max-height: min(320px, 60vh);
+    overflow-y: auto;
+    border: 1px solid var(--vx-menu-border);
+    border-radius: 12px;
+    background: var(--vx-menu-bg);
+    color: var(--vx-menu-text);
+    box-shadow: 0 12px 28px rgba(1, 40, 40, 0.28);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(207, 244, 117, 0.4) transparent;
+    opacity: 0;
+    translate: 0 -4px;
+    transition:
+      opacity 0.14s ease,
+      translate 0.14s ease,
+      display 0.14s allow-discrete,
+      overlay 0.14s allow-discrete;
+  }
+
+  select:not([multiple]):not([size]):open::picker(select) {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  @starting-style {
+    select:not([multiple]):not([size]):open::picker(select) {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+
+  select:not([multiple]):not([size]) option {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    min-height: 32px;
+    padding: 6px 12px 6px 10px;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--vx-menu-text);
+    font-weight: 400;
+    line-height: 1.35;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  select:not([multiple]):not([size]) option:hover,
+  select:not([multiple]):not([size]) option:focus-visible {
+    background: var(--vx-menu-hover);
+    color: #ffffff;
+    outline: none;
+  }
+
+  select:not([multiple]):not([size]) option:checked {
+    background: var(--vx-menu-selected);
+    color: var(--vx-menu-accent);
+    font-weight: 500;
+  }
+
+  /* Lime marker in front of the chosen option; the space is kept for the others so text lines up */
+  select:not([multiple]):not([size]) option::checkmark {
+    content: '';
+    width: 3px;
+    height: 1.1em;
+    border-radius: 2px;
+    background: var(--vx-menu-accent);
+  }
+
+  select:not([multiple]):not([size]) option:not(:checked)::checkmark {
+    visibility: hidden;
+  }
+
+  select:not([multiple]):not([size]) option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  select:not([multiple]):not([size]) optgroup {
+    padding: 6px 4px 2px;
+    color: rgba(231, 243, 241, 0.6);
+    font-size: 0.85em;
+    font-weight: 500;
+  }
+}
+
+@supports not (appearance: base-select) {
+  select option {
+    background-color: var(--vx-menu-bg);
+    color: var(--vx-menu-text);
+  }
+
+  select option:checked {
+    color: var(--vx-menu-accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  select::picker(select),
+  select::picker-icon {
+    transition: none !important;
   }
 }
 
@@ -931,5 +1157,132 @@
     text-align: right !important;
     white-space: nowrap !important;
     padding: 5px 8px !important;
+  }
+}
+
+/* GST report print (components/reports/GstReportPrintDocument.jsx): hidden on screen, printed alone */
+.gst-report-print {
+  display: none;
+}
+
+@media print {
+  body.printing-gst-report #root,
+  body.printing-gst-report [data-sonner-toaster] {
+    display: none !important;
+  }
+
+  body.printing-gst-report .gst-report-print {
+    display: block !important;
+    width: 194mm;
+    margin: 0 auto;
+    color: #0f172a;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 8.6pt;
+    line-height: 1.35;
+  }
+
+  .gst-report-print .gst-print-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 6mm;
+    padding-bottom: 2mm;
+    border-bottom: 0.6mm solid #047857;
+  }
+
+  .gst-report-print .gst-print-shop {
+    font-size: 13pt;
+    font-weight: 800;
+  }
+
+  .gst-report-print .gst-print-title-block {
+    text-align: right;
+  }
+
+  .gst-report-print .gst-print-title {
+    font-size: 12pt;
+    font-weight: 800;
+  }
+
+  .gst-report-print .gst-print-notice {
+    margin: 2.5mm 0 3mm;
+    padding: 1.8mm 2.5mm;
+    border: 0.3mm solid #fcd34d;
+    background: #fffbeb !important;
+    color: #92400e;
+    font-size: 7.8pt;
+  }
+
+  .gst-report-print .gst-print-section {
+    margin-top: 4mm;
+  }
+
+  .gst-report-print h2 {
+    margin: 0 0 1.5mm;
+    font-size: 9.6pt;
+    font-weight: 800;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .gst-report-print table {
+    width: 100%;
+    border-collapse: collapse;
+    page-break-inside: auto;
+  }
+
+  .gst-report-print thead {
+    display: table-header-group;
+  }
+
+  .gst-report-print tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .gst-report-print th,
+  .gst-report-print td {
+    padding: 1.1mm 1.6mm;
+    border: 0.2mm solid #d7dee6;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .gst-report-print th {
+    background: #f1f5f9 !important;
+    font-weight: 700;
+  }
+
+  .gst-report-print .num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .gst-report-print tr.strong td,
+  .gst-report-print td.strong {
+    font-weight: 800;
+  }
+
+  .gst-report-print tr.strong td {
+    background: #ecfdf5 !important;
+  }
+
+  .gst-report-print .gst-print-summary {
+    width: 70%;
+  }
+
+  .gst-report-print .gst-print-note,
+  .gst-report-print .gst-print-empty {
+    margin: 1.2mm 0 0;
+    color: #475569;
+    font-size: 7.6pt;
+  }
+
+  .gst-report-print .gst-print-foot {
+    margin-top: 5mm;
+    padding-top: 1.5mm;
+    border-top: 0.2mm solid #e2e8f0;
+    color: #64748b;
+    font-size: 7.4pt;
   }
 }

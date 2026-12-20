@@ -27,24 +27,26 @@ import UserAvatar from '../ui/UserAvatar';
 import { useSettings } from '../../contexts/SettingsContext';
 import BrandLogo from '../common/BrandLogo';
 import SubscriptionRequiredModal from '../common/SubscriptionRequiredModal';
+import { useT } from '../../i18n';
 
 const NAV_ITEMS = [
-  { name: 'Dashboard', path: '/', icon: Home, isUnrestricted: true },
-  { name: 'Bills / Invoices', path: '/invoices', icon: FileText, featureName: 'Billing & Invoices' },
-  { name: 'Products', path: '/products', icon: Package, isUnrestricted: true },
-  { name: 'Customers', path: '/customers', icon: Users, isUnrestricted: true },
-  { name: 'Inventory', path: '/inventory', icon: Layers, isUnrestricted: true },
-  { name: 'New Purchase', path: '/purchases/new', icon: ShoppingBag, featureName: 'Purchases' },
-  { name: 'Suppliers Directory', path: '/suppliers', icon: Truck, isUnrestricted: true },
-  { name: 'Reports', path: '/reports', icon: BarChart3, featureName: 'Reports' },
-  { name: 'General Customers', path: '/general-customers', icon: UserCheck, isUnrestricted: true },
-  { name: 'Help & Support', path: '/support', icon: HelpCircle, isUnrestricted: true },
-  { name: 'Settings', path: '/settings', icon: Settings, isUnrestricted: true },
+  { name: 'Dashboard', labelKey: 'nav.dashboard', path: '/', icon: Home, isUnrestricted: true },
+  { name: 'Bills / Invoices', labelKey: 'nav.invoices', path: '/invoices', icon: FileText, featureName: 'Billing & Invoices' },
+  { name: 'Products', labelKey: 'nav.products', path: '/products', icon: Package, isUnrestricted: true },
+  { name: 'Customers', labelKey: 'nav.customers', path: '/customers', icon: Users, isUnrestricted: true },
+  { name: 'Inventory', labelKey: 'nav.inventory', path: '/inventory', icon: Layers, isUnrestricted: true },
+  { name: 'New Purchase', labelKey: 'nav.newPurchase', path: '/purchases/new', icon: ShoppingBag, featureName: 'Purchases' },
+  { name: 'Suppliers Directory', labelKey: 'nav.suppliers', path: '/suppliers', icon: Truck, isUnrestricted: true },
+  { name: 'Reports', labelKey: 'nav.reports', path: '/reports', icon: BarChart3, featureName: 'Reports' },
+  { name: 'General Customers', labelKey: 'nav.generalCustomers', path: '/general-customers', icon: UserCheck, isUnrestricted: true },
+  { name: 'Help & Support', labelKey: 'nav.support', path: '/support', icon: HelpCircle, isUnrestricted: true },
+  { name: 'Settings', labelKey: 'nav.settings', path: '/settings', icon: Settings, isUnrestricted: true },
 ];
 
 export default function Sidebar({ isOpen, onCloseMobile }) {
   const navigate = useNavigate();
   const { settings } = useSettings();
+  const t = useT();
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [subModalFeature, setSubModalFeature] = useState(null);
 
@@ -185,7 +187,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
                   {({ isActive }) => (
                     <>
                       <IconComponent className={`h-4 w-4 shrink-0 ${isActive ? 'text-emerald-700' : 'text-slate-500'}`} />
-                      <span>{item.name}</span>
+                      <span>{t(item.labelKey)}</span>
                     </>
                   )}
                 </NavLink>
@@ -201,7 +203,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
             <div className="flex items-center gap-2 min-w-0">
               <Tag className="h-4 w-4 text-emerald-700 shrink-0" />
               <div className="flex flex-col min-w-0">
-                <span className="text-xs font-bold text-slate-900 truncate">Shop Discount</span>
+                <span className="text-xs font-bold text-slate-900 truncate">{t('nav.shopDiscount')}</span>
                 <span className="text-[10px] font-semibold text-slate-500 truncate">{discountLabel}</span>
               </div>
             </div>
@@ -210,7 +212,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
               onClick={() => setIsDiscountModalOpen(true)}
               className="inline-flex h-7 items-center rounded-xl px-2.5 text-xs font-semibold text-white btn-agri-primary cursor-pointer shrink-0"
             >
-              Manage
+              {t('dashboard.manage')}
             </button>
           </div>
 
@@ -221,7 +223,7 @@ export default function Sidebar({ isOpen, onCloseMobile }) {
             className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-2xs"
           >
             <LogOut className="h-4 w-4 text-red-600" />
-            <span>Sign Out</span>
+            <span>{t('nav.signOut')}</span>
           </button>
         </div>
       </aside>

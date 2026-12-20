@@ -2,6 +2,13 @@ import { createContext, useContext, useMemo, useCallback, useRef, useEffect } fr
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { settingService } from '../services/settingService';
 import { useAuth } from './AuthContext';
+import {
+  DEFAULT_PREFERENCES,
+  normalizePreferences,
+  readCachedPreferences,
+  writeCachedPreferences,
+  applyPreferencesToDocument,
+} from '../utils/preferences';
 
 const SettingsContext = createContext(null);
 
@@ -69,9 +76,24 @@ export function SettingsProvider({ children }) {
 
   const isInitialLoading = isLoading && !settingsApi && isAuthenticated && !!currentUserId;
 
+  // Theme, language and inactivity timeout: the saved settings once loaded, before that this user's
+  // last known copy, and the defaults when signed out (so one shop's choices never show for another).
+  const hasLoadedSettings = Boolean(settingsApi);
+  const preferences = useMemo(() => {
+    if (!isAuthenticated || !currentUserId) return DEFAULT_PREFERENCES;
+    if (hasLoadedSettings) return normalizePreferences(settings);
+    return readCachedPreferences(currentUserId) || DEFAULT_PREFERENCES;
+  }, [isAuthenticated, currentUserId, hasLoadedSettings, settings]);
+
+  useEffect(() => {
+    applyPreferencesToDocument(preferences);
+    if (isAuthenticated && currentUserId && hasLoadedSettings) writeCachedPreferences(currentUserId, preferences);
+  }, [preferences, isAuthenticated, currentUserId, hasLoadedSettings]);
+
   const value = useMemo(
     () => ({
       settings,
+      preferences,
       isLoading: isInitialLoading,
       refetchSettings: refetch,
       updateSettings,
@@ -79,7 +101,7 @@ export function SettingsProvider({ children }) {
       resetSettings,
       isUpdating,
     }),
-    [settings, isInitialLoading, refetch, updateSettings, patchSettings, resetSettings, isUpdating]
+    [settings, preferences, isInitialLoading, refetch, updateSettings, patchSettings, resetSettings, isUpdating]
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

@@ -14,6 +14,9 @@ export default function PageLayout({
   onCloseNewBill,
   onQuickAddProduct,
   quickAddedProduct,
+  billingPreset,
+  billingPresetKey,
+  onOpenCustomerSelection,
   children,
 }) {
   const location = useLocation();
@@ -31,6 +34,7 @@ export default function PageLayout({
         onToggleSidebar={onToggleSidebar}
         onOpenNewBill={onOpenNewBill}
         onQuickAddProduct={onQuickAddProduct}
+        onOpenCustomerSelection={onOpenCustomerSelection}
         isBillingOpen={isBillingOpen}
       />
 
@@ -68,6 +72,8 @@ export default function PageLayout({
           isOpen={showDrawer}
           onClose={onCloseNewBill}
           quickAddedProduct={quickAddedProduct}
+          presetCustomer={billingPreset}
+          presetKey={billingPresetKey}
         />
       </Suspense>
     </div>

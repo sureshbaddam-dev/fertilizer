@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Receipt, ArrowDownCircle, ArrowUpCircle, RotateCcw, Undo2, Scale, AlertTriangle, FileText, RefreshCw, Info } from 'lucide-react';
+import { Receipt, ArrowDownCircle, ArrowUpCircle, RotateCcw, Undo2, Scale, AlertTriangle, FileText, RefreshCw, Info, Printer, Download } from 'lucide-react';
 import { reportsService } from '../../services/reportsService';
 import { getSafeErrorMessage } from '../../utils/apiError';
-import { formatAmount } from '../../utils/money';
+import { useSettings } from '../../contexts/SettingsContext';
+import { toast } from '../../contexts/ToastContext';
+import { useT } from '../../i18n';
+import { buildGstReportDocument, dateLabel, hasGstData, rateLabel, rupees } from '../../utils/gstReportDocument';
+import GstReportPrintDocument from './GstReportPrintDocument';
 
 const PERIODS = [
   { value: 'LAST_MONTH', label: 'Last Month' },
@@ -12,16 +16,6 @@ const PERIODS = [
   { value: 'CUSTOM', label: 'Custom Date Range' },
 ];
 
-const rupees = (value) => {
-  const n = Number(value || 0);
-  return `${n < 0 ? '−' : ''}₹${formatAmount(Math.abs(n))}`;
-};
-const dateLabel = (ymd) => {
-  if (!ymd) return '';
-  const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-};
-const rateLabel = (rate) => (rate === null || rate === undefined ? 'Rate not recorded' : `${rate}%`);
 const isValidDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 const HEAD_COLUMNS = [
@@ -112,7 +106,11 @@ const HeadsLine = ({ v }) => (
 );
 
 export default function GstReportsPanel() {
+  const t = useT();
+  const { settings } = useSettings();
   const [period, setPeriod] = useState('LAST_MONTH');
+  const [printModel, setPrintModel] = useState(null);
+  const [isPreparingPdf, setIsPreparingPdf] = useState(false);
   const [custom, setCustom] = useState({ startDate: '', endDate: '' });
   const [applied, setApplied] = useState({ period: 'LAST_MONTH' });
 
@@ -136,9 +134,46 @@ export default function GstReportsPanel() {
   const docs = report?.documents;
   const quality = report?.dataQuality || {};
   const fallbackTotal = Object.values(quality).reduce((s, n) => s + Number(n || 0), 0);
-  const isEmpty = report
-    && !out?.documents?.count && !out?.returns?.count && !inp?.documents?.count && !inp?.returns?.count
-    && !docs?.salesInvoices?.totalIssued;
+  const isEmpty = report && !hasGstData(report);
+  const canExport = Boolean(report?.period) && !isError && !isFetching;
+
+  const buildModel = () => buildGstReportDocument(report, { shopName: settings?.shopName, gstNumber: settings?.gstNumber }, new Date());
+
+  const handlePrint = () => {
+    if (!canExport) return;
+    setPrintModel(buildModel());
+  };
+
+  // Print once the print document for this report is on the page; tidy up when printing ends
+  useEffect(() => {
+    if (!printModel) return undefined;
+    const body = document.body;
+    const finish = () => {
+      body.classList.remove('printing-gst-report');
+      setPrintModel(null);
+    };
+    window.addEventListener('afterprint', finish, { once: true });
+    body.classList.add('printing-gst-report');
+    const id = window.setTimeout(() => window.print(), 50);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener('afterprint', finish);
+      body.classList.remove('printing-gst-report');
+    };
+  }, [printModel]);
+
+  const handleDownloadPdf = async () => {
+    if (!canExport || isPreparingPdf) return;
+    setIsPreparingPdf(true);
+    try {
+      const { downloadGstReportPdf } = await import('../../utils/gstReportPdf');
+      await downloadGstReportPdf(buildModel());
+    } catch (err) {
+      toast.error('The GST PDF could not be created', { description: getSafeErrorMessage(err, '') });
+    } finally {
+      setIsPreparingPdf(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -146,7 +181,7 @@ export default function GstReportsPanel() {
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-end gap-3">
           <div className="space-y-1">
-            <label htmlFor="gst-period" className="block text-[10px] font-bold text-slate-500">GST Period</label>
+            <label htmlFor="gst-period" className="block text-[10px] font-bold text-slate-500">{t('gst.period')}</label>
             <select
               id="gst-period"
               value={period}
@@ -174,7 +209,7 @@ export default function GstReportsPanel() {
                 onClick={() => setApplied({ period: 'CUSTOM', ...custom })}
                 className="px-4 py-1.5 rounded-lg bg-[#047857] text-white text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                Show Report
+                {t('gst.showReport')}
               </button>
             </>
           )}
@@ -184,6 +219,28 @@ export default function GstReportsPanel() {
               {isFetching && !isLoading && <span className="ml-2 text-slate-400 font-semibold">updating…</span>}
             </p>
           )}
+          <div className={`flex items-center gap-2 ${report?.period ? '' : 'lg:ml-auto'}`}>
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={!canExport}
+              className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+              data-testid="gst-print"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-600" />
+              <span>{t('gst.print')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={!canExport || isPreparingPdf}
+              className="px-3 py-1.5 bg-[#047857] hover:bg-[#036448] text-white rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+              data-testid="gst-download-pdf"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isPreparingPdf ? t('gst.preparingPdf') : t('gst.downloadPdf')}</span>
+            </button>
+          </div>
         </div>
         {period === 'CUSTOM' && !customReady && (custom.startDate || custom.endDate) && (
           <p className="text-[11px] text-amber-700 font-semibold">Choose a start date on or before the end date.</p>
@@ -386,6 +443,7 @@ export default function GstReportsPanel() {
           )}
         </>
       )}
+      <GstReportPrintDocument model={printModel} />
     </div>
   );
 }

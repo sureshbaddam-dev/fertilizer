@@ -36,6 +36,7 @@ export const EditInvoicePage = lazy(() => import('../pages/sales/EditInvoicePage
 export const CustomerListPage = lazy(() => import('../pages/customers/CustomerListPage'));
 export const CustomerLedgerPage = lazy(() => import('../pages/customers/CustomerLedgerPage'));
 export const GeneralCustomersPage = lazy(() => import('../pages/customers/GeneralCustomersPage'));
+export const CustomerSelectionPage = lazy(() => import('../pages/customers/CustomerSelectionPage'));
 export const InventoryPage = lazy(() => import('../pages/inventory/InventoryPage'));
 export const StockAdjustmentsPage = lazy(() => import('../pages/inventory/StockAdjustmentsPage'));
 export const ReportsPage = lazy(() => import('../pages/reports/ReportsPage'));

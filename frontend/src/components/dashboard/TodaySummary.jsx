@@ -3,8 +3,10 @@ import { Calendar, TrendingUp, TrendingDown, ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { dashboardService } from '../../services/dashboardService';
 import { formatISTDate } from '../../utils/dateUtils';
+import { useT } from '../../i18n';
 
 export default function TodaySummary({ summaryData }) {
+  const t = useT();
   const navigate = useNavigate();
 
   const { data: apiResponse, isLoading } = useQuery({
@@ -57,7 +59,7 @@ export default function TodaySummary({ summaryData }) {
     <div className="bg-white p-3.5 sm:p-4 rounded-[18px] border border-gray-100/90 shadow-md shadow-slate-200/40 hover:shadow-lg transition-all duration-200 hover:-translate-y-0.5 space-y-2.5 flex flex-col min-w-0 h-auto">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 min-w-0">
-        <h3 className="card-title text-base font-extrabold text-slate-900 shrink-0">Today's Summary</h3>
+        <h3 className="card-title text-base font-extrabold text-slate-900 shrink-0">{t('dashboard.todaySummary')}</h3>
         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-medium bg-slate-50 px-2 py-0.5 rounded-lg border border-slate-200/60 shrink-0">
           <Calendar className="w-3.5 h-3.5 text-slate-400" />
           <span>{todayDate}</span>

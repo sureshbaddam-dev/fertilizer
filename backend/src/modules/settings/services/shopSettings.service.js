@@ -5,6 +5,15 @@ import { deleteFromCloudinary } from '../../../utils/cloudinary.utils.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { getCachedShopSettings, invalidateShopSettingsCache } from '../../../utils/shopSettingsCache.utils.js';
+import { THEMES, LANGUAGES, IDLE_SCREEN_SECONDS, IDLE_SCREEN_DEFAULT_SECONDS } from '../preferences.constants.js';
+
+// Settings are read with lean(), which skips schema defaults: shops saved before the idle screen
+// setting existed get its defaults here.
+const withPreferenceDefaults = (settings) => ({
+  idleScreenEnabled: true,
+  idleScreenTimeoutSeconds: IDLE_SCREEN_DEFAULT_SECONDS,
+  ...settings,
+});
 
 export const shopSettingsService = {
   async getSettings(userId) {
@@ -13,14 +22,14 @@ export const shopSettingsService = {
     }
     const existing = await getCachedShopSettings(userId);
     if (existing) {
-      return existing;
+      return withPreferenceDefaults(existing);
     }
     const user = await User.findById(userId).select('ownerName mobile').lean().exec();
-    return {
+    return withPreferenceDefaults({
       userId,
       ownerName: user?.ownerName || '',
       mobile: user?.mobile || '',
-    };
+    });
   },
 
   async updateSettings(userId, updateData) {
@@ -48,6 +57,7 @@ export const shopSettingsService = {
       'lowStockAlertThreshold', 'expiryAlertDays', 'barcodeEnabled', 'defaultUnit', 'autoSkuGeneration',
       'theme', 'language', 'dateFormat', 'timeFormat', 'keyboardShortcuts', 'financialYear', 'currency', 'timeZone',
       'autoBackupEnabled', 'backupFrequency', 'notificationSettings', 'auditLogsEnabled', 'sessionTimeoutMinutes',
+      'idleScreenEnabled', 'idleScreenTimeoutSeconds',
     ];
 
     const disallowed = Object.keys(updateData).filter((k) => !ALLOWED_FIELDS.includes(k));
@@ -82,6 +92,22 @@ export const shopSettingsService = {
         throw new AppError('Credit note deadline must be a date as MM-DD (for example 11-30), or empty to turn the warning off', HTTP_STATUS.BAD_REQUEST);
       }
       payload.creditNoteDeadline = value;
+    }
+    if (payload.theme !== undefined && !THEMES.includes(payload.theme)) {
+      throw new AppError(`Invalid theme. Must be one of: ${THEMES.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+    if (payload.language !== undefined && !LANGUAGES.includes(payload.language)) {
+      throw new AppError(`Invalid language. Must be one of: ${LANGUAGES.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
+    }
+    if (payload.idleScreenEnabled !== undefined && typeof payload.idleScreenEnabled !== 'boolean') {
+      throw new AppError('idleScreenEnabled must be true or false', HTTP_STATUS.BAD_REQUEST);
+    }
+    if (payload.idleScreenTimeoutSeconds !== undefined) {
+      const seconds = Number(payload.idleScreenTimeoutSeconds);
+      if (!IDLE_SCREEN_SECONDS.includes(seconds)) {
+        throw new AppError(`Idle screen timeout must be one of: ${IDLE_SCREEN_SECONDS.join(', ')} seconds`, HTTP_STATUS.BAD_REQUEST);
+      }
+      payload.idleScreenTimeoutSeconds = seconds;
     }
     if (payload.defaultDiscount !== undefined) {
       const num = Number(payload.defaultDiscount);

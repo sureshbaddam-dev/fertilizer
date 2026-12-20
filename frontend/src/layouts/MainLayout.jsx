@@ -7,19 +7,53 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import VedixaWorkspaceLoader from '../components/common/VedixaWorkspaceLoader';
+import UnsavedBillPrompt from '../components/billing/UnsavedBillPrompt';
+import { useInactivityTimeout } from '../hooks/useInactivityTimeout';
+import { hasUnsavedBill } from '../utils/unsavedBill';
+import { SELECTION_PATH } from '../utils/customerSelection';
 
 export default function MainLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, isAuthReady } = useAuth();
-  const { settings, isLoading: isSettingsLoading } = useSettings();
+  const { settings, preferences, isLoading: isSettingsLoading } = useSettings();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isBillingOpen, setIsBillingOpen] = useState(false);
   const [quickAddedProduct, setQuickAddedProduct] = useState(null);
+  // 'idle' or 'manual' while asking whether to leave an unsaved bill for the Customer Selection screen
+  const [leavePrompt, setLeavePrompt] = useState(null);
 
   const isDashboardRoute = location.pathname === '/' || location.pathname === '/dashboard';
   const effectiveIsBillingOpen = isDashboardRoute && (isBillingOpen || Boolean(location.state?.openBillingDrawer));
+  // Customer picked on the Customer Selection screen (location.key makes each visit distinct)
+  const billingPreset = isDashboardRoute ? location.state?.billingCustomer || null : null;
+
+  // Customer Selection screen: never leave an unsaved bill without asking
+  const requestCustomerSelection = useCallback(
+    (reason) => {
+      if (hasUnsavedBill()) {
+        setLeavePrompt(reason);
+        return;
+      }
+      navigate(SELECTION_PATH);
+    },
+    [navigate]
+  );
+  const handleStayOnBill = useCallback(() => setLeavePrompt(null), []);
+  const handleLeaveBill = useCallback(() => {
+    setLeavePrompt(null);
+    navigate(SELECTION_PATH);
+  }, [navigate]);
+  const handleOpenCustomerSelection = useCallback(() => requestCustomerSelection('manual'), [requestCustomerSelection]);
+
+  // Idle screen (Settings > Preferences): only on the billing screen (the Dashboard, where the billing
+  // drawer lives); paused while the unsaved-bill question is open
+  useInactivityTimeout({
+    enabled: Boolean(isAuthReady && isDashboardRoute && preferences.idleScreenEnabled && !leavePrompt),
+    seconds: preferences.idleScreenTimeoutSeconds,
+    onTimeout: () => requestCustomerSelection('idle'),
+  });
 
   // Open billing drawer + navigate to dashboard if triggered on another route
   const triggerGlobalBilling = useCallback(() => {
@@ -103,6 +137,7 @@ export default function MainLayout() {
   }
 
   return (
+    <>
     <PageLayout
       sidebarOpen={sidebarOpen}
       isBillingOpen={effectiveIsBillingOpen}
@@ -112,9 +147,19 @@ export default function MainLayout() {
       onCloseNewBill={handleCloseNewBill}
       onQuickAddProduct={handleQuickAddProduct}
       quickAddedProduct={quickAddedProduct}
+      billingPreset={billingPreset}
+      billingPresetKey={billingPreset ? location.key : null}
+      onOpenCustomerSelection={handleOpenCustomerSelection}
     >
       <PageTracker />
       <Outlet context={{ onOpenNewBill: handleOpenNewBill, onQuickAddProduct: handleQuickAddProduct, isBillingOpen: effectiveIsBillingOpen }} />
     </PageLayout>
+    <UnsavedBillPrompt
+      isOpen={Boolean(leavePrompt)}
+      seconds={leavePrompt === 'idle' ? preferences.idleScreenTimeoutSeconds : null}
+      onStay={handleStayOnBill}
+      onLeave={handleLeaveBill}
+    />
+    </>
   );
 }

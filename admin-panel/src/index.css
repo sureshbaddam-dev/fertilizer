@@ -6,5 +6,178 @@ body {
   margin: 0;
   background-color: #020617;
   color: #f8fafc;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  font-family: 'Inter Variable', 'Noto Sans Telugu Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+}
+
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   Dropdowns (every <select> in the app): VEDIXA styling without changing how they work.
+   Browsers with customisable selects (Chrome/Edge 135+) get a fully themed menu: deep teal panel,
+   lime marker on the chosen option, keyboard navigation and accessibility from the native element.
+   Other browsers keep the native menu, coloured where the browser allows it.
+   Unlayered on purpose, so it also applies to selects that use the appearance-none utility.
+   ========================================================================== */
+:root {
+  --vx-menu-bg: #014747;
+  --vx-menu-text: #e7f3f1;
+  --vx-menu-hover: rgba(255, 255, 255, 0.08);
+  --vx-menu-selected: rgba(207, 244, 117, 0.12);
+  --vx-menu-accent: #cff475;
+  --vx-menu-border: rgba(207, 244, 117, 0.22);
+}
+
+@supports (appearance: base-select) {
+  select:not([multiple]):not([size]),
+  select:not([multiple]):not([size])::picker(select) {
+    appearance: base-select;
+  }
+
+  /* Layout of the closed control comes from the browser and each select's own classes */
+  select:not([multiple]):not([size]) {
+    cursor: pointer;
+  }
+
+  select:not([multiple]):not([size]):disabled {
+    cursor: not-allowed;
+  }
+
+  /* Chevron arrow in the brand colour; turns over while the menu is open */
+  select:not([multiple]):not([size])::picker-icon {
+    content: '';
+    width: 0.85em;
+    height: 0.85em;
+    margin-inline-start: auto;
+    background-color: var(--color-brand, #047857);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: rotate 0.15s ease;
+  }
+
+  select:not([multiple]):not([size]):open::picker-icon {
+    rotate: 180deg;
+  }
+
+  /* Selects that draw their own arrow icon keep just that one */
+  select.appearance-none::picker-icon {
+    display: none;
+  }
+
+  select:not([multiple]):not([size])::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    min-width: anchor-size(width);
+    max-height: min(320px, 60vh);
+    overflow-y: auto;
+    border: 1px solid var(--vx-menu-border);
+    border-radius: 12px;
+    background: var(--vx-menu-bg);
+    color: var(--vx-menu-text);
+    box-shadow: 0 12px 28px rgba(1, 40, 40, 0.28);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(207, 244, 117, 0.4) transparent;
+    opacity: 0;
+    translate: 0 -4px;
+    transition:
+      opacity 0.14s ease,
+      translate 0.14s ease,
+      display 0.14s allow-discrete,
+      overlay 0.14s allow-discrete;
+  }
+
+  select:not([multiple]):not([size]):open::picker(select) {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  @starting-style {
+    select:not([multiple]):not([size]):open::picker(select) {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+
+  select:not([multiple]):not([size]) option {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    min-height: 32px;
+    padding: 6px 12px 6px 10px;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--vx-menu-text);
+    font-weight: 400;
+    line-height: 1.35;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  select:not([multiple]):not([size]) option:hover,
+  select:not([multiple]):not([size]) option:focus-visible {
+    background: var(--vx-menu-hover);
+    color: #ffffff;
+    outline: none;
+  }
+
+  select:not([multiple]):not([size]) option:checked {
+    background: var(--vx-menu-selected);
+    color: var(--vx-menu-accent);
+    font-weight: 500;
+  }
+
+  /* Lime marker in front of the chosen option; the space is kept for the others so text lines up */
+  select:not([multiple]):not([size]) option::checkmark {
+    content: '';
+    width: 3px;
+    height: 1.1em;
+    border-radius: 2px;
+    background: var(--vx-menu-accent);
+  }
+
+  select:not([multiple]):not([size]) option:not(:checked)::checkmark {
+    visibility: hidden;
+  }
+
+  select:not([multiple]):not([size]) option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  select:not([multiple]):not([size]) optgroup {
+    padding: 6px 4px 2px;
+    color: rgba(231, 243, 241, 0.6);
+    font-size: 0.85em;
+    font-weight: 500;
+  }
+}
+
+@supports not (appearance: base-select) {
+  select option {
+    background-color: var(--vx-menu-bg);
+    color: var(--vx-menu-text);
+  }
+
+  select option:checked {
+    color: var(--vx-menu-accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  select::picker(select),
+  select::picker-icon {
+    transition: none !important;
+  }
+}
+

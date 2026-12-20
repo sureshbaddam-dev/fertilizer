@@ -37,6 +37,7 @@ import {
   CustomerListPage,
   CustomerLedgerPage,
   GeneralCustomersPage,
+  CustomerSelectionPage,
   InventoryPage,
   StockAdjustmentsPage,
   ReportsPage,
@@ -92,6 +93,16 @@ export const appRouter = createBrowserRouter([
     element: (
       <ProtectedRoute>
         {withSuspense(FullScreenSubscriptionPage)}
+      </ProtectedRoute>
+    ),
+    errorElement: <RouteErrorPage />,
+  },
+  {
+    // Full-screen Customer Selection (its own design, outside the main layout)
+    path: '/select-customer',
+    element: (
+      <ProtectedRoute>
+        {withSuspense(CustomerSelectionPage)}
       </ProtectedRoute>
     ),
     errorElement: <RouteErrorPage />,

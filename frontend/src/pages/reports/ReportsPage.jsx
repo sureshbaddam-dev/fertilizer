@@ -46,6 +46,7 @@ import CorporateReportPrintDocument from '../../components/reports/CorporateRepo
 import GstReportsPanel from '../../components/reports/GstReportsPanel';
 import PageLayout from '../../components/ui/PageHeaderContainer';
 import { exportReportToPDF, exportReportToExcel, printExecutiveReport } from '../../utils/reportExporter';
+import { useT } from '../../i18n';
 
 const BRAND_GREEN = '#047857';
 
@@ -53,6 +54,7 @@ export default function ReportsPage() {
   const navigate = useNavigate();
   const { settings: shopSettings } = useSettings();
   const { user } = useAuth();
+  const t = useT();
 
   // Main Tab State: 'SALES' | 'PURCHASES' | 'OVERALL_BUSINESS' | 'GST'
   const [activeTab, setActiveTab] = useState('SALES');
@@ -169,7 +171,7 @@ export default function ReportsPage() {
 
   return (
     <PageLayout
-      title="Business Reports & Analytics"
+      title={t('reports.title')}
       breadcrumb="Vedixa ERP > Reports"
       icon={BarChart3}
       action={isGstTab ? null : (
@@ -180,7 +182,7 @@ export default function ReportsPage() {
             className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs"
           >
             <FileText className="w-3.5 h-3.5 text-rose-600" />
-            <span>Export PDF</span>
+            <span>{t('reports.exportPdf')}</span>
           </button>
           <button
             type="button"
@@ -188,7 +190,7 @@ export default function ReportsPage() {
             className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Export Excel</span>
+            <span>{t('reports.exportExcel')}</span>
           </button>
           <button
             type="button"
@@ -196,7 +198,7 @@ export default function ReportsPage() {
             className="px-3 py-1.5 bg-[#047857] hover:bg-emerald-800 text-white rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Report</span>
+            <span>{t('reports.print')}</span>
           </button>
         </div>
       )}
@@ -228,7 +230,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <ShoppingCart className="w-4 h-4" />
-                <span>1. SALES</span>
+                <span>{t('reports.tabSales')}</span>
               </button>
 
               <button
@@ -241,7 +243,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>2. PURCHASES</span>
+                <span>{t('reports.tabPurchases')}</span>
               </button>
 
               <button
@@ -254,7 +256,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <Award className="w-4 h-4" />
-                <span>3. OVERALL BUSINESS</span>
+                <span>{t('reports.tabOverall')}</span>
               </button>
 
               <button
@@ -267,7 +269,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <Receipt className="w-4 h-4" />
-                <span>4. GST REPORTS</span>
+                <span>{t('reports.tabGst')}</span>
               </button>
             </div>
 

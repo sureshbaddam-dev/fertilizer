@@ -80,13 +80,17 @@ export default function SecurityPage() {
           <h3 className="font-extrabold text-gray-900 text-xs">Session &amp; Quick Security</h3>
           <div className="space-y-2">
             <div>
-              <label className="font-semibold text-gray-700 block">Auto Session Logout Timeout</label>
-              <select className="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg text-gray-900 font-bold">
+              <label htmlFor="session-logout-timeout" className="font-semibold text-gray-700 block">Auto Session Logout Timeout</label>
+              <select id="session-logout-timeout" disabled className="w-full px-3 py-1.5 bg-gray-100 border border-gray-300 rounded-lg text-gray-500 font-bold">
                 <option>30 Minutes</option>
                 <option>1 Hour</option>
                 <option>8 Hours (End of Shift)</option>
                 <option>Never (Stay Logged In)</option>
               </select>
+              <p className="mt-1 text-[11px] text-amber-700 font-semibold">
+                Not active yet: automatic logout is not built. To return to the Customer Selection screen when idle,
+                use Settings &gt; Preferences &gt; Idle Screen Timeout.
+              </p>
             </div>
           </div>
         </div>

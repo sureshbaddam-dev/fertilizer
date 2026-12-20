@@ -28,6 +28,9 @@ import { calculateInvoiceTotals, resolveEffectiveDiscount, resolveEffectiveGstRa
 import { createBillKeyTracker } from '../../utils/billSubmission';
 import { sellableBatches } from '../../utils/batchSelection';
 import { formatAmount, roundPaise } from '../../utils/money';
+import { GENERAL_CUSTOMER_NAME, isGeneralMobileRequired } from '../../utils/customerSelection';
+import { setUnsavedBill } from '../../utils/unsavedBill';
+import { useT } from '../../i18n';
 import { toast } from '../../contexts/ToastContext';
 
 // Memoized Cart Item Row Component to isolate re-renders on quantity / price input
@@ -123,8 +126,9 @@ const CartItemRow = React.memo(function CartItemRow({
   );
 });
 
-export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
+export default function BillingDrawer({ isOpen, onClose, quickAddedProduct, presetCustomer, presetKey }) {
   const queryClient = useQueryClient();
+  const t = useT();
   const currentUser = authService.getCurrentUser();
   const currentUserId = currentUser?.id || currentUser?._id;
 
@@ -137,6 +141,9 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   // General Customer Details (Default to empty with placeholder)
   const [generalName, setGeneralName] = useState('');
   const [generalMobile, setGeneralMobile] = useState('');
+  // Set when Billing was opened from the General Customer button: the bill is saved under the
+  // "General Customer" identity and the mobile number becomes optional.
+  const [generalIdentityPreset, setGeneralIdentityPreset] = useState(false);
 
   // Customer Autocomplete Field State
   const [customerInput, setCustomerInput] = useState('');
@@ -412,6 +419,36 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     }
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, handleExplicitClose]);
+
+  // Customer chosen on the Customer Selection screen: applied once per visit (presetKey changes each
+  // time), while rendering, as React recommends for state that follows a prop
+  const [appliedPresetKey, setAppliedPresetKey] = useState(null);
+  if (isOpen && presetCustomer && presetKey && appliedPresetKey !== presetKey) {
+    setAppliedPresetKey(presetKey);
+    if (presetCustomer.type === 'ADDED' && presetCustomer.customer?._id) {
+      setCustomerMode('add');
+      setSelectedCustomer(presetCustomer.customer);
+      setCustomerInput(presetCustomer.customer.name || '');
+      setIsCustomerDropdownOpen(false);
+      setGeneralIdentityPreset(false);
+    } else {
+      setCustomerMode('general');
+      setSelectedCustomer(null);
+      setCustomerInput('');
+      setGeneralName(GENERAL_CUSTOMER_NAME);
+      setGeneralMobile('');
+      setGeneralIdentityPreset(true);
+    }
+  }
+
+  // Tell the inactivity timeout and the Select Customer button about an unsaved bill. The cart is
+  // kept while the drawer is closed or hidden on another page, so any items count as unsaved work.
+  useEffect(() => {
+    setUnsavedBill(items.length > 0);
+  }, [items.length]);
+  useEffect(() => () => setUnsavedBill(false), []);
+
+  const generalMobileRequired = isGeneralMobileRequired({ presetIdentity: generalIdentityPreset, name: generalName });
 
   // Stabilized Item Update Handlers via useCallback with strict stock checking
   const handleUpdateQty = useCallback((id, delta) => {
@@ -759,7 +796,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     let isAddedCust = false;
 
     if (customerMode === 'general') {
-      if (!generalName.trim() || !generalMobile.trim()) {
+      if (!generalName.trim() || (generalMobileRequired && !generalMobile.trim())) {
         toast.warning('Please enter General Customer Name and Mobile Number.');
         return null;
       }
@@ -876,6 +913,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     setCustomerInput('');
     setGeneralName('');
     setGeneralMobile('');
+    setGeneralIdentityPreset(false);
     setItems([]);
     setManualDiscountValue('');
     setPaidAmountInput('');
@@ -1301,9 +1339,9 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         {/* Drawer Header */}
       <div className="sticky top-0 z-10 bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between shadow-2xs">
         <div className="flex items-center gap-2">
-          <h2 className="text-base font-extrabold text-gray-900">Billing Cart</h2>
+          <h2 className="text-base font-extrabold text-gray-900">{t('billing.cart')}</h2>
           <span className="px-2.5 py-0.5 text-xs font-bold text-[#047857] bg-emerald-50 border border-emerald-200 rounded-full font-mono">
-            New Bill (Auto)
+            {t('billing.newBillAuto')}
           </span>
         </div>
 
@@ -1311,7 +1349,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           type="button"
           onClick={handleExplicitClose}
           className="p-1.5 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
-          title="Close Drawer (Esc or F2)"
+          title={t('billing.closeDrawer')}
         >
           <X className="w-5 h-5" />
         </button>
@@ -1335,7 +1373,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 }}
                 className="w-4 h-4 text-[#00783C] accent-[#00783C]"
               />
-              <span>General Customer</span>
+              <span>{t('billing.generalCustomer')}</span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer">
@@ -1349,7 +1387,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 }}
                 className="w-4 h-4 text-[#00783C] accent-[#00783C]"
               />
-              <span>Add / Search Customer</span>
+              <span>{t('billing.addSearchCustomer')}</span>
             </label>
           </div>
 
@@ -1357,15 +1395,15 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           {customerMode === 'general' && (
             <div className="space-y-2 pt-1 border-t border-gray-200/60">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-gray-800">General Customer Details</span>
+                <span className="font-bold text-gray-800">{t('billing.generalDetails')}</span>
                 <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-semibold">
-                  Saved on Bill Only
+                  {t('billing.savedOnBillOnly')}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-gray-700 block">Customer Name *</label>
+                  <label className="text-[10px] font-bold text-gray-700 block">{t('billing.customerName')} *</label>
                   <input
                     type="text"
                     required
@@ -1377,10 +1415,12 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-gray-700 block">Mobile Number *</label>
+                  <label className="text-[10px] font-bold text-gray-700 block">
+                    {generalMobileRequired ? `${t('billing.mobileNumber')} *` : t('billing.mobileOptional')}
+                  </label>
                   <input
                     type="tel"
-                    required
+                    required={generalMobileRequired}
                     maxLength={10}
                     value={generalMobile}
                     onChange={(e) => setGeneralMobile(e.target.value.replace(/\D/g, ''))}
@@ -1588,7 +1628,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 className="text-red-600 hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Clear All</span>
+                <span>{t('billing.clearAll')}</span>
               </button>
             )}
           </div>
@@ -1622,7 +1662,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         <div className="bg-gray-50/70 border border-gray-200/80 p-3.5 rounded-2xl space-y-2.5 font-sans">
           
           <div className="flex justify-between text-gray-600 font-medium">
-            <span>Subtotal</span>
+            <span>{t('billing.subtotal')}</span>
             <span className="font-mono font-bold text-gray-900">
               ₹ {formatAmount(subtotal)}
             </span>
@@ -1841,7 +1881,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
         {/* PAYMENT MODE & NOTES */}
         <div className="space-y-2">
-          <label className="text-[11px] font-semibold text-gray-700 block">Payment Mode</label>
+          <label className="text-[11px] font-semibold text-gray-700 block">{t('billing.paymentMode')}</label>
           <div className="grid grid-cols-5 gap-1.5">
             {['Cash', 'UPI', 'Card', 'Credit', 'Bank Transfer'].map((mode) => (
               <button
@@ -1889,7 +1929,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             ) : (
               <>
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print Bill</span>
+                <span>{t('billing.printBill')}</span>
               </>
             )}
           </button>

@@ -14,10 +14,12 @@ import { isShopDiscountActive } from '../../utils/pricing';
 import StockAlertsModal from '../../components/dashboard/StockAlertsModal';
 import { dashboardService } from '../../services/dashboardService';
 import { subscriptionService } from '../../services/subscriptionService';
+import { useT } from '../../i18n';
 
 export default function HomePage() {
   const outletContext = useOutletContext();
   const onQuickAddProduct = outletContext?.onQuickAddProduct;
+  const t = useT();
 
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
@@ -78,7 +80,7 @@ export default function HomePage() {
 
           {/* Stock Alerts Card */}
           <Card
-            title="Stock Alerts"
+            title={t('dashboard.stockAlerts')}
             icon={Bell}
             action={
               <Badge variant={stockAlerts.totalAlerts > 0 ? 'warning' : 'success'}>
@@ -114,7 +116,7 @@ export default function HomePage() {
                 className="w-full"
                 onClick={() => setIsAlertsModalOpen(true)}
               >
-                View All Alerts
+                {t('dashboard.viewAllAlerts')}
               </Button>
             </div>
           </Card>
@@ -127,7 +129,7 @@ export default function HomePage() {
                   <Tag className="w-4 h-4 fill-emerald-600/20" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="helper-text text-[10px] uppercase font-bold block text-slate-400">Shop Discount</span>
+                  <span className="helper-text text-[10px] uppercase font-bold block text-slate-400">{t('dashboard.shopDiscount')}</span>
                   <span className="font-extrabold text-slate-900 text-xs block truncate">{discountLabel}</span>
                 </div>
               </div>
@@ -137,7 +139,7 @@ export default function HomePage() {
                 className="text-emerald-700 hover:text-emerald-800 hover:bg-emerald-100/50 text-xs shrink-0 px-2"
                 onClick={() => setIsDiscountModalOpen(true)}
               >
-                Manage
+                {t('dashboard.manage')}
               </Button>
             </div>
           </Card>

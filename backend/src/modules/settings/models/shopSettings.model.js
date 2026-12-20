@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { IDLE_SCREEN_SECONDS, IDLE_SCREEN_DEFAULT_SECONDS } from '../preferences.constants.js';
 
 const shopSettingsSchema = new mongoose.Schema(
   {
@@ -46,7 +47,7 @@ const shopSettingsSchema = new mongoose.Schema(
     pricesIncludeGst: { type: Boolean, default: false },
     // Last day ("MM-DD") after a sale's financial year to issue a GST credit note. Used only to
     // show a warning (to be confirmed by the shop's CA); empty turns the warning off.
-    creditNoteDeadline: { type: String, default: '11-30', match: /^(d{2}-d{2})?$/ },
+    creditNoteDeadline: { type: String, default: '11-30', match: /^(\d{2}-\d{2})?$/ },
     invoiceNotes: { type: String, default: '' },
     termsAndConditions: { type: String, default: '' },
     footerText: { type: String, default: 'Computer generated tax invoice' },
@@ -114,6 +115,9 @@ const shopSettingsSchema = new mongoose.Schema(
     dateFormat: { type: String, default: 'DD/MM/YYYY' },
     timeFormat: { type: String, default: '12h' },
     keyboardShortcuts: { type: Boolean, default: true },
+    // Idle screen: after this many seconds without activity on the billing screen, the Customer Selection screen shows.
+    idleScreenEnabled: { type: Boolean, default: true },
+    idleScreenTimeoutSeconds: { type: Number, default: IDLE_SCREEN_DEFAULT_SECONDS, enum: IDLE_SCREEN_SECONDS },
 
     // 9. System Settings
     autoBackupEnabled: { type: Boolean, default: true },
