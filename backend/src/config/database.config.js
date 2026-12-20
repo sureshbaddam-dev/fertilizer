@@ -2,6 +2,20 @@ import mongoose from 'mongoose';
 import { envConfig } from './env.config.js';
 import { logger } from './logger.config.js';
 
+// Billing, purchases and returns use transactions. A standalone server (no replica set) cannot run them,
+// so the app falls back to saving without one: fine for local development, but every change of a bill is
+// then no longer all-or-nothing. Production (Atlas) is a replica set. Say so once, at startup.
+const warnIfStandalone = async () => {
+  try {
+    const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+    if (!hello.setName && hello.msg !== 'isdbgrid') {
+      logger.warn('MongoDB is a standalone server: transactions are not available, so bills, purchases and returns are saved without one. Run MongoDB as a replica set (as Atlas does) to keep these saves all-or-nothing.');
+    }
+  } catch (err) {
+    logger.debug(`MongoDB topology check skipped: ${err.message}`);
+  }
+};
+
 export const connectDatabase = async () => {
   try {
     if (mongoose.connection.readyState === 1) {
@@ -27,6 +41,7 @@ export const connectDatabase = async () => {
       retryWrites: true,
     });
     logger.info(`Primary MongoDB connected successfully to database: ${mongoose.connection.name}`);
+    await warnIfStandalone();
     return mongoose.connection;
   } catch (error) {
     logger.error(`Failed to connect to Primary MongoDB: ${error.message}. Primary database write operations are halted. Do NOT fall back to backup database.`);

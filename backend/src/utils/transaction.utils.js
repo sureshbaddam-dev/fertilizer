@@ -1,16 +1,23 @@
 import mongoose from 'mongoose';
 import { logger } from '../config/logger.config.js';
 
+const TRANSACTION_UNSUPPORTED_TEXT = ['replica set member', 'Transaction numbers are only allowed', 'Transactions are not supported'];
+
 /**
  * Checks whether an error indicates a standalone MongoDB deployment without transaction support.
+ * MongoDB driver 7 reports the server's refusal (code 20, "Transaction numbers are only allowed on a
+ * replica set member or mongos") under a different message ("This MongoDB deployment does not support
+ * retryable writes...") and keeps the server's error as originalError, so the chain is checked too.
+ * Only the server's own wording counts: other code-20 errors are not treated as "standalone".
  */
 export const isTransactionUnsupportedError = (err) => {
-  const msg = String(err?.message || '');
-  return (
-    msg.includes('replica set member') ||
-    msg.includes('Transaction numbers are only allowed') ||
-    msg.includes('Transactions are not supported')
-  );
+  const seen = new Set();
+  for (let e = err; e && typeof e === 'object' && !seen.has(e); e = e.originalError || e.errorResponse?.originalError) {
+    seen.add(e);
+    const msg = String(e.message || e.errmsg || '');
+    if (TRANSACTION_UNSUPPORTED_TEXT.some((text) => msg.includes(text))) return true;
+  }
+  return false;
 };
 
 /**
