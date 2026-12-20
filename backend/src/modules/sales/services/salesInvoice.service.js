@@ -403,13 +403,13 @@ export const salesInvoiceService = {
       if (invoiceObj.customerId && mongoose.Types.ObjectId.isValid(invoiceObj.customerId)) {
         const query = Customer.findOne({ _id: invoiceObj.customerId, userId });
         const res = typeof query?.select === 'function' && typeof query?.lean === 'function'
-          ? await query.select('_id name mobile village mandal district address customerType gstin').lean().exec()
+          ? await query.select('_id name mobile village mandal district state address customerType gstin').lean().exec()
           : await query.exec();
         customerDoc = res?.toObject ? res.toObject() : res;
       } else if (invoiceObj.customerMobile && invoiceObj.customerType === 'ADDED') {
         const query = Customer.findOne({ userId, mobile: invoiceObj.customerMobile, customerType: 'ADDED', isActive: true });
         const res = typeof query?.select === 'function' && typeof query?.lean === 'function'
-          ? await query.select('_id name mobile village mandal district address customerType gstin').lean().exec()
+          ? await query.select('_id name mobile village mandal district state address customerType gstin').lean().exec()
           : await query.exec();
         customerDoc = res?.toObject ? res.toObject() : res;
       }
@@ -449,6 +449,19 @@ export const salesInvoiceService = {
         }
       }
     });
+  },
+
+  /**
+   * Whether the bill sent with this submission key was saved (also when it was cancelled since).
+   * The billing screen asks before saving a recovered bill, so it can never become a second bill.
+   */
+  async findSaveAttempt(idempotencyKey, userId) {
+    if (!userId) throw new Error('userId is required');
+    const invoice = await SalesInvoice.findOne(
+      { userId, idempotencyKey: String(idempotencyKey || '').slice(0, 200) },
+      'invoiceNumber totalAmount customerName createdAt'
+    ).lean().exec();
+    return { saved: Boolean(invoice), invoice: invoice || null };
   },
 
   async saveInvoiceOnce(data, userId) {
@@ -1135,6 +1148,10 @@ export const salesInvoiceService = {
         taxableAmount: authoritativeTaxableAmount,
         taxAmount: authoritativeTaxAmount,
         gstType,
+        sellerGstin: String(shopSettingsForGst?.gstNumber || '').trim().toUpperCase(),
+        sellerState: String(shopSettingsForGst?.state || '').trim(),
+        customerGstin: String(customerDoc?.gstin || '').trim().toUpperCase(),
+        customerState: String(customerDoc?.state || '').trim(),
         pricesIncludeGst,
         cgstAmount: bill.cgstAmount,
         sgstAmount: bill.sgstAmount,

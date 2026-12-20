@@ -78,6 +78,12 @@ const salesInvoiceSchema = new mongoose.Schema(
     // true when the entered prices already contained GST (shop setting at billing time)
     pricesIncludeGst: { type: Boolean, default: false },
     gstType: { type: String, enum: ['CGST_SGST', 'IGST'], default: 'CGST_SGST' },
+    // GST identities as they were when the bill was made, for the printed tax invoice. Bills saved
+    // before these existed do not have them; their print falls back to the current shop/customer record.
+    sellerGstin: { type: String },
+    sellerState: { type: String },
+    customerGstin: { type: String },
+    customerState: { type: String },
     cgstAmount: { type: Number, default: 0 },
     sgstAmount: { type: Number, default: 0 },
     igstAmount: { type: Number, default: 0 },

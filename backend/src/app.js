@@ -5,6 +5,7 @@ import { envConfig } from './config/env.config.js';
 import { logger } from './config/logger.config.js';
 import { configureSecurityMiddlewares } from './middlewares/security.middleware.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
+import { requestIdMiddleware } from './middlewares/requestId.middleware.js';
 import { sendSuccess } from './common/apiResponse.js';
 import mongoose from 'mongoose';
 import { getRedisClient } from './config/redis.config.js';
@@ -30,6 +31,9 @@ const app = express();
 
 // Trust reverse proxy headers (Render, Vercel, Cloudflare) for rate limiting & IP tracking
 app.set('trust proxy', 1);
+
+// Correlation id for every request (used in error logs and error responses)
+app.use(requestIdMiddleware);
 
 // Serve uploaded assets statically with cross-origin access enabled
 app.use(

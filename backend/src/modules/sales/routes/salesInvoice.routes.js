@@ -14,6 +14,7 @@ router.get('/reports/gst-summary', salesInvoiceController.getGstDocumentSummary)
 router.get('/returns', salesInvoiceController.listReturns);
 router.get('/returns/:returnId', salesInvoiceController.getReturnById);
 router.post('/preview', salesInvoiceController.previewInvoice);
+router.get('/attempts/:key', salesInvoiceController.getSaveAttempt);
 router.get('/:id', salesInvoiceController.getInvoiceById);
 router.post('/', salesInvoiceController.createInvoice);
 router.put('/:id', salesInvoiceController.updateInvoice);

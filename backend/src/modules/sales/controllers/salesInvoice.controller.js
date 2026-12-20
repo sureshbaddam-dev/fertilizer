@@ -66,7 +66,19 @@ export const salesInvoiceController = {
       const data = await salesInvoiceService.createInvoice(req.body, userId);
       return sendSuccess(res, 'Invoice created successfully', data, HTTP_STATUS.CREATED);
     } catch (err) {
-      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      // The shared error handler logs it with the request ID, keeps billing messages (stock, limits,
+      // validation) and replaces anything unexpected, such as a database error, with a safe message
+      return next(err);
+    }
+  },
+
+  // Read only: whether an earlier attempt to save a bill went through although its reply was lost
+  async getSaveAttempt(req, res, next) {
+    try {
+      const data = await salesInvoiceService.findSaveAttempt(req.params.key, req.user._id);
+      return sendSuccess(res, 'Bill save attempt checked', data, HTTP_STATUS.OK);
+    } catch (err) {
+      return next(err);
     }
   },
 
@@ -76,7 +88,7 @@ export const salesInvoiceController = {
       const data = await salesInvoiceService.previewInvoice(req.body, userId);
       return sendSuccess(res, 'Invoice preview generated successfully', data, HTTP_STATUS.OK);
     } catch (err) {
-      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return next(err);
     }
   },
 
@@ -118,7 +130,7 @@ export const salesInvoiceController = {
       const data = await salesInvoiceService.updateInvoice(req.params.id, req.body, userId);
       return sendSuccess(res, 'Sales invoice updated successfully', data, HTTP_STATUS.OK);
     } catch (err) {
-      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return next(err);
     }
   },
 
@@ -128,7 +140,7 @@ export const salesInvoiceController = {
       const result = await salesInvoiceService.restoreInvoice(req.params.id, userId);
       return sendSuccess(res, result.message, result.invoice, HTTP_STATUS.OK);
     } catch (err) {
-      return res.status(err.statusCode || HTTP_STATUS.BAD_REQUEST).json({ success: false, message: err.message });
+      return next(err);
     }
   },
 };

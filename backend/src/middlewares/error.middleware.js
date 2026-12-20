@@ -1,5 +1,4 @@
 import { HTTP_STATUS } from '../common/httpStatuses.js';
-import { sendError } from '../common/apiResponse.js';
 import { logger, redactSensitiveText } from '../config/logger.config.js';
 import { AppError } from '../utils/appError.js';
 
@@ -90,24 +89,20 @@ export const globalErrorHandler = (err, req, res, _next) => {
   }
 
   // 8. Safe Client Response Construction
-  const isProduction = process.env.NODE_ENV === 'production';
+  // Unexpected and server-side failures never reach the browser in any environment: no database
+  // messages, connection details or stack traces. The full error is in the server log above, found
+  // by the request id that the response carries.
   const is5xxOrNonOperational = error.statusCode >= 500 || !error.isOperational;
+  const clientMessage = is5xxOrNonOperational ? GENERIC_PRODUCTION_ERROR_MESSAGE : error.message;
+  const clientErrors = is5xxOrNonOperational ? null : error.errors || null;
 
-  let clientMessage = error.message;
-  let clientErrors = error.errors || null;
-
-  if (isProduction && is5xxOrNonOperational) {
-    clientMessage = GENERIC_PRODUCTION_ERROR_MESSAGE;
-    clientErrors = null;
-  } else if (!isProduction) {
-    if (!clientErrors) {
-      clientErrors = { stack: error.stack };
-    } else if (typeof clientErrors === 'object' && !Array.isArray(clientErrors)) {
-      clientErrors = { ...clientErrors, stack: error.stack };
-    }
-  }
-
-  return sendError(res, clientMessage, clientErrors, error.statusCode);
+  const requestId = req?.id || null;
+  return res.status(error.statusCode).json({
+    success: false,
+    message: clientMessage,
+    errors: clientErrors,
+    ...(requestId ? { requestId } : {}),
+  });
 };
 
 export const notFoundHandler = (req, res, next) => {
