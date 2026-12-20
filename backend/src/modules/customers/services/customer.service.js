@@ -4,7 +4,7 @@ import { CustomerPayment } from '../models/customerPayment.model.js';
 import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
 import { getShopPrefixLetter } from '../../../utils/shopSettingsCache.utils.js';
 import { logger } from '../../../config/logger.config.js';
-import { calculateInvoicePaymentStatus, normalizeMoney } from '../../../utils/pricingUtils.js';
+import { normalizeMoney } from '../../../utils/pricingUtils.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { RECEIPT_PAYMENT_MODES } from '../../../common/paymentModes.js';
