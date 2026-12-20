@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkProductionApiUrl } from '../build-tools/apiUrlCheck.mjs';
+import { TEST_API_URL, checkProductionApiUrl, checkTestApiUrl } from '../build-tools/apiUrlCheck.mjs';
 
 const NAMES = ['VITE_API_URL'];
 
@@ -30,6 +30,17 @@ test('invalid addresses stop the build and the value is never echoed', () => {
     const r = checkProductionApiUrl({ VITE_API_URL: value }, NAMES);
     assert.equal(r.ok, false, value);
     assert.match(r.errors.join(' '), expected, value);
+    assert.ok(!JSON.stringify(r).includes(value), 'the value is not in the result');
+  }
+});
+
+test('a test build accepts only addresses that cannot be a real server', () => {
+  const allowed = [TEST_API_URL, 'http://127.0.0.1:5998', 'http://localhost:5998/api/v1', 'https://api.invalid'];
+  for (const value of allowed) assert.equal(checkTestApiUrl({ [NAMES[0]]: value }, NAMES).ok, true, value);
+  const refused = ['https://live-api.onrender.com/api/v1', 'https://api.vedixaerp.com', 'https://example.test.evil.com', 'not a url'];
+  for (const value of refused) {
+    const r = checkTestApiUrl({ [NAMES[0]]: value }, NAMES);
+    assert.equal(r.ok, false, value);
     assert.ok(!JSON.stringify(r).includes(value), 'the value is not in the result');
   }
 });

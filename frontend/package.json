@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:test": "vite build --mode test --outDir build/test",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write ."
