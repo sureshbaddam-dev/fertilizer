@@ -244,24 +244,28 @@ export const configureSecurityMiddlewares = (app) => {
   });
 
   // Rate Limiting Tier 1B: Identifier-Based Auth Limiter (Protects accounts against distributed attacks across rotating IPs)
+  // The account is named by mobile or email (shop sign-in) or by username (Admin Panel sign-in). Admin usernames get
+  // their own key space, so an admin name can never share a counter with a shop's mobile number or email.
+  const accountIdentifier = (req) => {
+    const raw = req.body?.mobile || req.body?.email;
+    if (raw) {
+      return typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase().replace(/[\s\-()]/g, '') : null;
+    }
+    const username = req.body?.username;
+    if (typeof username === 'string' && username.trim()) return `admin:${username.trim().toLowerCase()}`;
+    return null;
+  };
   const authIdentifierLimiter = rateLimit({
     windowMs: envConfig.rateLimit.windowMs,
     max: 15, // Max 15 attempts per account identifier per 15 minutes
     standardHeaders: true,
     legacyHeaders: false,
     store: new RedisRateLimitStore('rl:auth:id:'),
-    keyGenerator: (req) => {
-      const raw = req.body?.mobile || req.body?.email;
-      if (raw && typeof raw === 'string') {
-        return raw.trim().toLowerCase().replace(/[\s\-()]/g, '');
-      }
-      return 'anonymous';
-    },
+    keyGenerator: (req) => accountIdentifier(req) || 'anonymous',
     skip: (req) => {
       if (req.method === 'OPTIONS') return true;
       if (envConfig.env === 'development') return true;
-      const raw = req.body?.mobile || req.body?.email;
-      if (!raw || typeof raw !== 'string' || !raw.trim()) return true;
+      if (!accountIdentifier(req)) return true;
       return false;
     },
     handler: (_req, res) => {
