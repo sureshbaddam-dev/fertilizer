@@ -110,6 +110,47 @@ let isHandlingUnauthorized = false;
 
 let refreshRequest = null;
 
+const REFRESH_LOCK = 'vedixa-admin-session-refresh';
+const REFRESH_TIME_LIMIT_MS = 15000;
+
+// One refresh request with a time limit. When the limit is reached the request is cancelled (or never sent,
+// if it is still waiting for its CSRF token), so a refresh given up here cannot change the cookie later,
+// after another tab has already gone ahead with it.
+const sendRefresh = () => {
+  const controller = new AbortController();
+  let timer;
+  const timeLimit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error('The session refresh took too long'), { code: 'ECONNABORTED' }));
+      controller.abort();
+    }, REFRESH_TIME_LIMIT_MS);
+  });
+  const request = axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, __skipAuthRetry: true, signal: controller.signal });
+  return Promise.race([request, timeLimit]).finally(() => clearTimeout(timer));
+};
+
+// Open admin tabs share the refresh cookie, so refreshes must not overlap across tabs either: the browser's
+// Web Locks queue them, and the next tab's request then carries the cookie the previous refresh set.
+// Without Web Locks (or if the browser refuses the lock) the refresh runs as before, within this tab only.
+const refreshAcrossTabs = async () => {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (typeof locks?.request !== 'function') return sendRefresh();
+  let sent = false;
+  try {
+    return await locks.request(REFRESH_LOCK, () => { sent = true; return sendRefresh(); });
+  } catch (err) {
+    if (sent) throw err;
+    return sendRefresh();
+  }
+};
+
+// The server accepts each refresh cookie once; a second refresh sent while the first is still running
+// looks like a copied cookie and ends every admin session. So all callers share one request at a time.
+const refreshSessionOnce = () => {
+  refreshRequest ||= refreshAcrossTabs().finally(() => { refreshRequest = null; });
+  return refreshRequest;
+};
+
 // Interceptor to handle 401 Unauthorized globally and avoid request loops
 axios.interceptors.response.use(
   (response) => response,
@@ -127,9 +168,7 @@ axios.interceptors.response.use(
     if (error.response?.status === 401 && !original.__authRetry && !original.__skipAuthRetry && !/\/auth\/(login|logout|refresh)/.test(url)) {
       original.__authRetry = true;
       try {
-        refreshRequest ||= axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, __skipAuthRetry: true })
-          .finally(() => { refreshRequest = null; });
-        const refreshed = await refreshRequest;
+        const refreshed = await refreshSessionOnce();
         const data = refreshed.data?.data;
         if (data?.csrfToken) memoryCsrfToken = data.csrfToken;
         if (data?.accessToken) {
@@ -210,7 +249,7 @@ export const adminApiService = {
   },
 
   refreshAdminToken: async () => {
-    const res = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, __skipAuthRetry: true });
+    const res = await refreshSessionOnce();
     const data = res.data?.data;
     if (data?.csrfToken) memoryCsrfToken = data.csrfToken;
     if (data?.accessToken) memoryAccessToken = data.accessToken;

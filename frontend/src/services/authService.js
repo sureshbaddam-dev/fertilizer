@@ -16,6 +16,49 @@ const notifyListeners = () => {
 };
 
 
+const REFRESH_LOCK = 'vedixa-website-session-refresh';
+const REFRESH_TIME_LIMIT_MS = 15000;
+
+// One refresh request with a time limit for the whole of it, including the wait for a CSRF token. When the
+// limit is reached the request is cancelled (or never sent), so a refresh given up here cannot change the
+// cookie later, after another tab has already gone ahead with it. A time-out does not end the session.
+const sendRefresh = (payload) => {
+  const controller = new AbortController();
+  let timer;
+  const timeLimit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject({ success: false, code: 'ECONNABORTED', statusCode: 408, message: 'The session refresh took too long. Please try again.' });
+      controller.abort();
+    }, REFRESH_TIME_LIMIT_MS);
+  });
+  const request = apiClient.post('/auth/refresh', payload, { signal: controller.signal });
+  return Promise.race([request, timeLimit]).finally(() => clearTimeout(timer));
+};
+
+// Open tabs share the refresh cookie, and the server ends the session when a used one comes back. So
+// refreshes must not overlap across tabs: the browser's Web Locks queue them, and the next tab's request
+// then carries the cookie the previous refresh set. Without Web Locks (or if the browser refuses the lock)
+// the refresh runs as before, within this tab only.
+const refreshAcrossTabs = async (payload) => {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (typeof locks?.request !== 'function') return sendRefresh(payload);
+  let sent = false;
+  try {
+    return await locks.request(REFRESH_LOCK, () => { sent = true; return sendRefresh(payload); });
+  } catch (err) {
+    if (sent) throw err;
+    return sendRefresh(payload);
+  }
+};
+
+// Refreshes with the cookie started at the same time in this tab share one request
+let cookieRefresh = null;
+const refreshSession = (payload) => {
+  if (payload.refreshToken) return refreshAcrossTabs(payload);
+  cookieRefresh ||= refreshAcrossTabs(payload).finally(() => { cookieRefresh = null; });
+  return cookieRefresh;
+};
+
 const saveTokens = (data) => {
   try {
     queryClient.clear();
@@ -156,7 +199,7 @@ export const authService = {
   async refreshToken(optionalRefreshToken = null) {
     try {
       const payload = optionalRefreshToken ? { refreshToken: optionalRefreshToken } : {};
-      const response = await apiClient.post('/auth/refresh', payload);
+      const response = await refreshSession(payload);
       const resPayload = response?.data || response;
       if (resPayload?.user) {
         const normalized = normalizeUser(resPayload.user);

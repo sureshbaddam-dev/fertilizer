@@ -144,9 +144,13 @@ apiClient.interceptors.response.use(
       try {
         const { authService } = await import('./authService');
         await authService.refreshToken();
+        // Clear the flag before answering the queue: a 401 that arrives later starts its own refresh
+        // instead of joining a queue that has already been answered (it would wait forever).
+        isRefreshing = false;
         processQueue(null);
         return apiClient(originalRequest);
       } catch (refreshErr) {
+        isRefreshing = false;
         processQueue(refreshErr);
         // Only a refused session ends the login; a network or server problem does not
         if (refreshErr?.statusCode !== 401) return Promise.reject(refreshErr);

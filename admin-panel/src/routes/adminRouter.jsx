@@ -95,7 +95,7 @@ export const adminRouter = createBrowserRouter([
   },
   {
     path: '*',
-    element: <AdminRouteErrorPage />,
+    element: <AdminRouteErrorPage notFound />,
     errorElement: <AdminRouteErrorPage />,
   },
 ]);

@@ -2,7 +2,8 @@ import React from 'react';
 import { useRouteError, isRouteErrorResponse, useNavigate } from 'react-router-dom';
 import { AlertTriangle, RefreshCw, Home, ArrowLeft, FileQuestion } from 'lucide-react';
 
-export default function AdminRouteErrorPage({ compact = false }) {
+// notFound: rendered by the catch-all route for an unknown address (there is no route error to inspect)
+export default function AdminRouteErrorPage({ compact = false, notFound = false }) {
   const error = useRouteError();
   const navigate = useNavigate();
   const isDev = import.meta.env.DEV;
@@ -10,7 +11,10 @@ export default function AdminRouteErrorPage({ compact = false }) {
   let is404 = false;
   let errorMessage = "We couldn't load this administrative page. Please try again.";
 
-  if (isRouteErrorResponse(error)) {
+  if (notFound && !error) {
+    is404 = true;
+    errorMessage = "The requested admin page or module was not found.";
+  } else if (isRouteErrorResponse(error)) {
     if (error.status === 404) {
       is404 = true;
       errorMessage = "The requested admin page or module was not found.";
