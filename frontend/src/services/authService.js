@@ -227,6 +227,15 @@ export const authService = {
     }
   },
 
+  // Ends the shop's sessions on every device (this one too). Only a confirmed sign-out clears this browser;
+  // if the request fails, the user stays signed in here and can try again.
+  async logoutAllDevices() {
+    const res = await apiClient.post('/auth/logout-all', {});
+    clearTokens();
+    notifyListeners();
+    return res;
+  },
+
   handleForceLogout() {
     clearTokens();
     notifyListeners();

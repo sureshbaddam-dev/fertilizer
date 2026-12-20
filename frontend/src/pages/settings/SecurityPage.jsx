@@ -4,6 +4,7 @@ import { Lock, Save } from 'lucide-react';
 import { authService } from '../../services/authService';
 import { toast } from '../../contexts/ToastContext';
 import { getSafeErrorMessage } from '../../utils/apiError';
+import LogoutAllDevicesCard from '../../components/settings/LogoutAllDevicesCard';
 
 const STRONG_PASSWORD = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
@@ -94,6 +95,8 @@ export default function SecurityPage() {
             </div>
           </div>
         </div>
+
+        <LogoutAllDevicesCard />
       </div>
     </div>
   );
