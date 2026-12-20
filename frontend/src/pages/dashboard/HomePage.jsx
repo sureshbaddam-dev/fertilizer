@@ -19,6 +19,8 @@ import { useT } from '../../i18n';
 export default function HomePage() {
   const outletContext = useOutletContext();
   const onQuickAddProduct = outletContext?.onQuickAddProduct;
+  // Billing Desk: while the billing drawer is open, only the products are shown beside it
+  const isBillingOpen = Boolean(outletContext?.isBillingOpen);
   const t = useT();
 
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
@@ -62,8 +64,9 @@ export default function HomePage() {
         hasActiveSub={hasActiveSub}
       />
 
-      {/* 2. Bottom Dashboard Summary Cards Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+      {/* 2. Bottom Dashboard Summary Cards Grid (Dashboard only, not on the Billing Desk) */}
+      {!isBillingOpen && (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5" data-testid="dashboard-summary">
         {/* Today's Summary Card */}
         <div className="lg:col-span-5 flex flex-col">
           <TodaySummary summaryData={dashboardData?.todaySummary} />
@@ -145,6 +148,7 @@ export default function HomePage() {
           </Card>
         </div>
       </div>
+      )}
 
       {/* Modals */}
       <ShopDiscountModal

@@ -70,6 +70,7 @@ export default function PageLayout({
       <Suspense fallback={null}>
         <BillingDrawer
           isOpen={showDrawer}
+          onOpen={onOpenNewBill}
           onClose={onCloseNewBill}
           quickAddedProduct={quickAddedProduct}
           presetCustomer={billingPreset}

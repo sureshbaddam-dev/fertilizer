@@ -10,7 +10,12 @@ import VedixaWorkspaceLoader from '../components/common/VedixaWorkspaceLoader';
 import UnsavedBillPrompt from '../components/billing/UnsavedBillPrompt';
 import { useInactivityTimeout } from '../hooks/useInactivityTimeout';
 import { hasUnsavedBill } from '../utils/unsavedBill';
+import { billDraft } from '../utils/billDraft';
 import { SELECTION_PATH } from '../utils/customerSelection';
+import { createEditTracker } from '../utils/unsavedEdits';
+
+// The subscription page has its own idle timer, which knows when a payment is in progress
+const IDLE_EXEMPT_PATHS = ['/subscription'];
 
 export default function MainLayout() {
   const navigate = useNavigate();
@@ -43,16 +48,33 @@ export default function MainLayout() {
   const handleStayOnBill = useCallback(() => setLeavePrompt(null), []);
   const handleLeaveBill = useCallback(() => {
     setLeavePrompt(null);
+    billDraft.discard(); // the button says Discard Bill: do not offer it again
     navigate(SELECTION_PATH);
   }, [navigate]);
   const handleOpenCustomerSelection = useCallback(() => requestCustomerSelection('manual'), [requestCustomerSelection]);
 
-  // Idle screen (Settings > Preferences): only on the billing screen (the Dashboard, where the billing
-  // drawer lives); paused while the unsaved-bill question is open
+  // Typing on the current page that is not saved yet (forms, modals); forgotten when the page changes
+  const [editTracker] = useState(() => createEditTracker());
+  useEffect(() => {
+    editTracker.start();
+    return () => editTracker.stop();
+  }, [editTracker]);
+  useEffect(() => {
+    editTracker.reset();
+  }, [location.pathname, editTracker]);
+
+  // Idle screen (Settings > Preferences): on every page of the app; paused while the unsaved-bill
+  // question is open. An unsaved bill gets the question (never discarded); a page with unsaved typing
+  // stays as it is and the countdown starts again.
+  const idleExempt = IDLE_EXEMPT_PATHS.some((p) => location.pathname === p || location.pathname.startsWith(`${p}/`));
   useInactivityTimeout({
-    enabled: Boolean(isAuthReady && isDashboardRoute && preferences.idleScreenEnabled && !leavePrompt),
+    enabled: Boolean(isAuthReady && !idleExempt && preferences.idleScreenEnabled && !leavePrompt),
     seconds: preferences.idleScreenTimeoutSeconds,
-    onTimeout: () => requestCustomerSelection('idle'),
+    onTimeout: () => {
+      if (!hasUnsavedBill() && editTracker.hasUnsavedEdits()) return false;
+      requestCustomerSelection('idle');
+      return true;
+    },
   });
 
   // Open billing drawer + navigate to dashboard if triggered on another route

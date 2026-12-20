@@ -13,6 +13,11 @@ export const invoiceService = {
     return await apiClient.post('/invoices', data);
   },
 
+  /** Read only: whether the bill sent with this submission key was saved. */
+  async getSaveAttempt(key) {
+    return await apiClient.get(`/invoices/attempts/${encodeURIComponent(key)}`);
+  },
+
   async previewInvoice(data) {
     return await apiClient.post('/invoices/preview', data);
   },
