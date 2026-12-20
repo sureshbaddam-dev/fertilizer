@@ -30,6 +30,7 @@ import { toast } from '../../contexts/ToastContext';
 import { useDebounce } from '../../hooks/useDebounce';
 import { VEDIXA_LOGO_BASE64 } from '../../utils/vedixaLogoBase64';
 import { getSafeErrorMessage } from '../../utils/apiError';
+import { customReminderMessage } from '../../utils/whatsappTemplates';
 
 // Delete Confirmation Modal Component
 function DeleteCustomerModal({ isOpen, onClose, customer, onDeleteSuccess }) {
@@ -624,7 +625,9 @@ export default function CustomerListPage() {
   const handleSingleWhatsApp = (e, c) => {
     e.stopPropagation();
     const shopName = (shopSettings?.shopName || shopSettings?.businessName || shopSettings?.name || '').trim();
-    const text = `🌾 *${shopName || 'Store'}*\nHello ${c.name},\nYour outstanding due balance is ₹ ${(c.outstandingBalance || 0).toLocaleString('en-IN')}.\nThank you!`;
+    // The shop's own reminder template (Settings > Notifications) once edited; otherwise the standard reminder
+    const text = customReminderMessage({ shopSettings, customerName: c.name, due: c.outstandingBalance || 0 })
+      ?? `🌾 *${shopName || 'Store'}*\nHello ${c.name},\nYour outstanding due balance is ₹ ${(c.outstandingBalance || 0).toLocaleString('en-IN')}.\nThank you!`;
     window.open(`https://api.whatsapp.com/send?phone=${c.mobile}&text=${encodeURIComponent(text)}`, '_blank');
   };
 

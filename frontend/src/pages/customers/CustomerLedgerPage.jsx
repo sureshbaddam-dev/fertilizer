@@ -37,6 +37,7 @@ import vedixaLogoImg from '../../assets/vedixa_logo.webp';
 import { toast } from '../../contexts/ToastContext';
 import { getSafeErrorMessage } from '../../utils/apiError';
 import { formatAmount } from '../../utils/money';
+import { customLedgerMessage } from '../../utils/whatsappTemplates';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -411,7 +412,15 @@ export default function CustomerLedgerPage() {
     const cleanPhone = custMobile.replace(/\D/g, '');
     const formattedPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
 
-    const waMsg = buildWhatsAppStatementMessage({
+    // The shop's own ledger template (Settings > Notifications) once edited; otherwise the standard statement
+    const waMsg = customLedgerMessage({
+      shopSettings,
+      customerName: customer?.name || '',
+      period: monthlyCalculation?.monthLabel || 'Statement',
+      totalPurchases: monthlyCalculation.newPurchases,
+      totalPaid: monthlyCalculation.payments,
+      due: monthlyCalculation.closingDue,
+    }) ?? buildWhatsAppStatementMessage({
       monthLabel: monthlyCalculation?.monthLabel || 'Statement',
       totalPurchases: monthlyCalculation.newPurchases,
       payments: monthlyCalculation.payments,
