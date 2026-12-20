@@ -2,25 +2,11 @@ import { escapeHtml } from './escapeHtml.js';
 import { getItemUnitPrice, formatItemDiscount, formatCurrency } from './pricing.js';
 import { authService } from '../services/authService.js';
 import { formatInvoiceCustomerAddress } from './statementCalculator.js';
+import { buildFullShopAddress } from './shopAddress.js';
+import { buildGstInvoiceHtml, buildGstInvoiceModel, isGstInvoice } from './gstInvoiceDocument.js';
 
-export function buildFullShopAddress(shopSettings = {}) {
-  const parts = [];
-  const rawAddr = shopSettings.address || shopSettings.shopAddress || shopSettings.addressLine || '';
-  const village = shopSettings.village || shopSettings.area || '';
-  const mandal = shopSettings.mandal || '';
-  const district = shopSettings.district || '';
-  const state = shopSettings.state || '';
-  const pincode = shopSettings.pincode || shopSettings.pinCode || '';
-
-  if (rawAddr) parts.push(rawAddr.trim());
-  if (village && (!rawAddr || !rawAddr.toLowerCase().includes(village.toLowerCase()))) parts.push(village.trim());
-  if (mandal && (!rawAddr || !rawAddr.toLowerCase().includes(mandal.toLowerCase()))) parts.push(mandal.trim());
-  if (district && (!rawAddr || !rawAddr.toLowerCase().includes(district.toLowerCase()))) parts.push(district.trim());
-  if (state && (!rawAddr || !rawAddr.toLowerCase().includes(state.toLowerCase()))) parts.push(state.trim());
-  if (pincode && (!rawAddr || !rawAddr.includes(String(pincode)))) parts.push(String(pincode).trim());
-
-  return parts.filter(Boolean).join(', ') || '-';
-}
+// Kept here as well: other modules import it from this file
+export { buildFullShopAddress };
 
 /**
  * Builds a clean, professional, print-ready HTML string for an A4 Tax Invoice.
@@ -516,8 +502,20 @@ ${Number(invoice?.cgstAmount) > 0 || Number(invoice?.sgstAmount) > 0 ? `
  * Triggers native browser print dialog for the real HTML/CSS Tax Invoice via an isolated hidden iframe.
  * Absolutely NO screenshots, NO canvas capture, NO images-of-DOM, NO toast interference.
  */
+/**
+ * The invoice document to print or preview: the GST tax invoice for a bill that charged GST,
+ * otherwise the plain invoice (unchanged).
+ */
+export function buildPrintableInvoiceHtml(invoice, shopSettings = {}) {
+  if (!invoice) return '';
+  if (!isGstInvoice(invoice)) return buildInvoiceHtml(invoice, shopSettings);
+  const authUser = authService.getCurrentUser() || {};
+  const model = buildGstInvoiceModel(invoice, shopSettings, { shopName: authUser.shopName || authUser.businessName || '' });
+  return buildGstInvoiceHtml(model);
+}
+
 export async function printInvoiceHtml(invoice, shopSettings = {}) {
-  const htmlContent = buildInvoiceHtml(invoice, shopSettings);
+  const htmlContent = buildPrintableInvoiceHtml(invoice, shopSettings);
   if (!htmlContent) return false;
 
   let iframe = document.getElementById('vedixa-invoice-print-frame');

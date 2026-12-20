@@ -2,6 +2,8 @@ import { getItemUnitPrice, formatItemDiscount, normalizeMoney, formatCurrency } 
 import { formatCustomerLedgerAddress, formatInvoiceCustomerAddress } from './statementCalculator.js';
 import { buildFullShopAddress } from './invoicePrintHelper.js';
 import { VEDIXA_LOGO_BASE64 } from './vedixaLogoBase64.js';
+import { buildGstInvoiceModel, isGstInvoice } from './gstInvoiceDocument.js';
+import { createGstInvoicePdf } from './gstInvoicePdf.js';
 
 export { buildFullShopAddress };
 
@@ -598,6 +600,11 @@ export async function printMonthlyStatementPdf(customer, shopSettings, monthlyDa
  * Programmatically constructs a clean A4 retail invoice document.
  */
 export async function buildInvoicePdfDoc(invoice = {}, shopSettings = {}) {
+  // A bill that charged GST gets the GST tax invoice layout (same figures as the printed one)
+  if (isGstInvoice(invoice)) {
+    const { jsPDF, autoTable } = await getJsPdf();
+    return createGstInvoicePdf(buildGstInvoiceModel(invoice, shopSettings), { JsPDF: jsPDF, autoTable });
+  }
   const { jsPDF, autoTable } = await getJsPdf();
   const doc = new jsPDF({
     orientation: 'portrait',

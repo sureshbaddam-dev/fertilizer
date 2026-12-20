@@ -2,9 +2,13 @@ import { getItemUnitPrice, formatItemDiscount, formatCurrency } from '../../util
 import { buildFullShopAddress } from '../../utils/invoicePrintHelper';
 import { formatInvoiceCustomerAddress } from '../../utils/statementCalculator';
 import { authService } from '../../services/authService';
+import { isGstInvoice } from '../../utils/gstInvoiceDocument';
+import GstInvoicePreview from './GstInvoicePreview';
 
 export default function PrintableInvoice({ invoice, shopSettings = {}, className = '' }) {
   if (!invoice) return null;
+  // A bill that charged GST is shown exactly as its printed GST tax invoice
+  if (isGstInvoice(invoice)) return <GstInvoicePreview invoice={invoice} shopSettings={shopSettings} className={className} />;
 
   const authUser = authService.getCurrentUser() || {};
 
