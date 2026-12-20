@@ -22,6 +22,7 @@ import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { createSafeSearchRegex, sanitizeSearchInput } from '../../../utils/regex.utils.js';
 import { redisService } from '../../../services/redis.service.js';
+import { sessionService } from '../../auth/session.service.js';
 
 export const logAdminAuditAction = async ({
   adminId,
@@ -440,6 +441,9 @@ export const adminService = {
     await user.save();
 
     if (!isActive) {
+      // Blocking ends every signed-in device now, so unblocking later does not bring old sessions back
+      await sessionService.revokeAll(userId, 'blocked');
+      await User.updateOne({ _id: userId }, { $set: { sessionsRevokedAt: new Date() } });
       await Promise.all([
         redisService.del(`cache:sub:${userId}`).catch(() => {}),
         redisService.del(`refresh_token:${userId}`).catch(() => {}),
@@ -1189,6 +1193,11 @@ export const adminService = {
 
     const oldStatus = targetAdmin.isActive;
     targetAdmin.isActive = isActive;
+    if (!isActive) {
+      // Deactivating ends the admin's sessions (as admin logout does), so reactivating does not revive old tokens
+      targetAdmin.adminSessionVersion = Number(targetAdmin.adminSessionVersion || 0) + 1;
+      targetAdmin.adminRefreshJtiHash = null;
+    }
     await targetAdmin.save();
 
     await Promise.all([
