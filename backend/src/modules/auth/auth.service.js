@@ -766,6 +766,17 @@ export const authService = {
       throw new AppError('Please enter a valid 15-character GSTIN number (e.g. 36AAAAA0000A1Z5)', HTTP_STATUS.BAD_REQUEST);
     }
 
+    // Once setup is complete, this endpoint must not become a way around the profile rule that the login
+    // mobile number cannot be changed (and it would also mark the new number verified without an OTP).
+    // Repeating the same setup, e.g. a retried request, stays allowed.
+    const currentUser = await User.findById(userId).select('isProfileComplete mobile').lean();
+    if (!currentUser) {
+      throw new AppError('User account not found', HTTP_STATUS.NOT_FOUND);
+    }
+    if (currentUser.isProfileComplete && ![cleanMobile, tenDigitMobile].includes(String(currentUser.mobile || ''))) {
+      throw new AppError('Shop setup is already complete. The login mobile number cannot be changed here.', HTTP_STATUS.BAD_REQUEST);
+    }
+
     const existingMobileUser = await User.findOne({
       _id: { $ne: userId },
       mobile: { $in: [cleanMobile, tenDigitMobile] },
