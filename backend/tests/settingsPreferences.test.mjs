@@ -93,7 +93,9 @@ test('invalid preference values are refused and nothing is changed', async () =>
     { idleScreenEnabled: 'yes' },
     { idleScreenTimeoutSeconds: 0 },
     { idleScreenTimeoutSeconds: 35 },
-    { idleScreenTimeoutSeconds: 60 },
+    { idleScreenTimeoutSeconds: 90 },
+    { idleScreenTimeoutSeconds: 660 },
+    { idleScreenTimeoutSeconds: 3600 },
     { idleScreenTimeoutSeconds: 'soon' },
   ]) {
     const res = await asA('PATCH', '/settings/profile', body);
@@ -105,8 +107,8 @@ test('invalid preference values are refused and nothing is changed', async () =>
   }
 });
 
-test('every idle screen duration offered in Settings (30, 40, 50 seconds) is accepted', async () => {
-  for (const seconds of [30, 40, 50]) {
+test('every idle screen duration offered in Settings (30, 40, 50 seconds, 1 to 10 minutes) is accepted', async () => {
+  for (const seconds of [30, 40, 50, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600]) {
     const res = await asA('PATCH', '/settings/profile', { idleScreenEnabled: true, idleScreenTimeoutSeconds: seconds });
     assert.equal(res.status, 200, `${seconds}: ${res.text}`);
     assert.equal(res.data.idleScreenTimeoutSeconds, seconds);

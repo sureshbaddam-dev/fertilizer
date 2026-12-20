@@ -89,3 +89,68 @@ test('customers are sorted A-Z, ignoring case, with numbers in natural order', (
   // The API response itself is not reordered
   assert.equal(api.data.customers[0].name, 'venkatesh Agro');
 });
+
+// ---- As many rows as fit on the screen, the rest by scrolling --------------------------------------
+import { SELECTION_ROWS, selectionColumnCount, selectionLayout } from '../src/utils/customerSelection.js';
+
+const people = (n) => Array.from({ length: n }, (_, i) => ({ _id: String(i), name: `C${String(i).padStart(3, '0')}` }));
+const rowsOf = ({ columns, rowCount }) =>
+  Array.from({ length: rowCount }, (_, r) => columns.map((col) => col[r]?.name).filter(Boolean));
+
+test('columns follow the screen width: 4 desktop, 3 tablet, 2 phone', () => {
+  assert.equal(selectionColumnCount(1920), 4);
+  assert.equal(selectionColumnCount(1200), 4);
+  assert.equal(selectionColumnCount(1199), 3);
+  assert.equal(selectionColumnCount(768), 3);
+  assert.equal(selectionColumnCount(767), 2);
+  assert.equal(selectionColumnCount(360), 2);
+});
+
+test('every customer is laid out exactly once, however long the list (no pages, no limit)', () => {
+  assert.equal(SELECTION_ROWS, 4);
+  for (const n of [0, 1, 16, 17, 45, 500]) {
+    for (const columns of [2, 3, 4]) {
+      const layout = selectionLayout(people(n), { columns });
+      const names = layout.columns.flat().map((c) => c.name).sort();
+      assert.deepEqual(names, people(n).map((c) => c.name));
+      assert.ok(layout.columns.length <= columns);
+    }
+  }
+});
+
+test('no fixed row limit: every row that fits the screen shows; only a longer list scrolls', () => {
+  const long = selectionLayout(people(45), { columns: 4 });
+  assert.equal(long.columns.length, 4);
+  assert.equal(long.rowCount, 12);
+  assert.equal(long.visibleRows, 12);
+  assert.equal(long.scrollable, false);
+  // 14 rows fit: all 12 show, no scrollbar
+  assert.deepEqual(selectionLayout(people(45), { columns: 4, capacity: 14 }), { ...long, visibleRows: 12, scrollable: false });
+  // 9 rows fit: 9 show, the list scrolls for the other 3
+  const short = selectionLayout(people(45), { columns: 4, capacity: 9 });
+  assert.equal(short.visibleRows, 9);
+  assert.equal(short.scrollable, true);
+  // Exactly as many rows as fit: no scrollbar
+  assert.equal(selectionLayout(people(48), { columns: 4, capacity: 12 }).scrollable, false);
+  assert.equal(selectionLayout(people(49), { columns: 4, capacity: 12 }).scrollable, true);
+  assert.equal(selectionLayout(people(45), { columns: 2 }).rowCount, 23);
+  assert.equal(selectionLayout(people(500), { columns: 4, capacity: 0 }).visibleRows, 1);
+});
+
+test('names read A-Z along each row, so the first rows on screen hold the first names', () => {
+  const rows = rowsOf(selectionLayout(people(45), { columns: 4 }));
+  assert.deepEqual(rows[0], ['C000', 'C001', 'C002', 'C003']);
+  assert.deepEqual(rows[1], ['C004', 'C005', 'C006', 'C007']);
+  assert.deepEqual(rows.flat(), people(45).map((c) => c.name));
+  assert.deepEqual(rows[11], ['C044']);
+});
+
+test('a short list uses only the columns it needs, so it stays centred', () => {
+  assert.equal(selectionLayout(people(3), { columns: 4 }).columns.length, 1);
+  // Spread evenly, like the reference: 3 columns of 3
+  assert.deepEqual(selectionLayout(people(9), { columns: 4 }).columns.map((c) => c.length), [3, 3, 3]);
+  assert.equal(selectionLayout(people(9), { columns: 4, capacity: 20 }).visibleRows, 3);
+  assert.deepEqual(selectionLayout(people(10), { columns: 4 }).columns.map((c) => c.length), [4, 3, 3]);
+  assert.deepEqual(selectionLayout(people(13), { columns: 4 }).columns.map((c) => c.length), [4, 3, 3, 3]);
+  assert.deepEqual(selectionLayout([], { columns: 4 }), { columns: [[]], rowCount: 0, visibleRows: 1, scrollable: false });
+});

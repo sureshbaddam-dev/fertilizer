@@ -1,5 +1,8 @@
 // Inactivity timer. Activity only records a time (cheap enough for every mousemove); a single timer
 // checks, when it fires, whether the full idle period has really passed and re-arms itself if not.
+// Timers do not run while the computer sleeps, so the idle period can be over before the timer fires.
+// The input that wakes the computer must not count as activity then: activity() and checkNow() compare
+// the clock first and time out at once when the period has already passed.
 
 export const ACTIVITY_EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'touchmove', 'wheel', 'pointerdown', 'scroll'];
 
@@ -32,16 +35,28 @@ export function createInactivityTimer({
     }
   }
 
+  // Times out now if the idle period is already over; returns whether it did
+  const expireIfOverdue = () => {
+    if (!running || now() - lastActivity < timeoutMs) return false;
+    if (timerId !== null) clearTimer(timerId);
+    check();
+    return true;
+  };
+
   return {
     start() {
       lastActivity = now();
       running = true;
       arm(timeoutMs);
     },
-    /** Call on any user activity. */
+    /** Call on any user activity. Returns true if the idle period was already over (it timed out instead). */
     activity() {
+      if (expireIfOverdue()) return true;
       lastActivity = now();
+      return false;
     },
+    /** Call when the page becomes active again (tab shown, computer woken). Not activity by itself. */
+    checkNow: expireIfOverdue,
     stop() {
       running = false;
       if (timerId !== null) clearTimer(timerId);

@@ -1,9 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { customerService } from '../../services/customerService';
 import { subscriptionService } from '../../services/subscriptionService';
 import { useAuth } from '../../contexts/AuthContext';
+import { useSettings } from '../../contexts/SettingsContext';
+import { useInactivityTimeout } from '../../hooks/useInactivityTimeout';
+import { useScreenWakeLock } from '../../hooks/useScreenWakeLock';
 import { useT } from '../../i18n';
 import SubscriptionRequiredModal from '../../components/common/SubscriptionRequiredModal';
 import {
@@ -12,10 +15,22 @@ import {
   billingNavigation,
   isEmptyAreaTarget,
   selectableCustomers,
+  selectionColumnCount,
+  selectionLayout,
 } from '../../utils/customerSelection';
 import './customerSelection.css';
 
 const action = { [ACTION_ATTRIBUTE]: '' };
+
+// The brand mark, the same file the browser tab and home-screen icon use
+const BRAND_MARK_SRC = '/apple-touch-icon.png';
+
+const subscribeToResize = (onChange) => {
+  window.addEventListener('resize', onChange);
+  return () => window.removeEventListener('resize', onChange);
+};
+const useColumnCount = () =>
+  useSyncExternalStore(subscribeToResize, () => selectionColumnCount(window.innerWidth), () => 4);
 
 function Leaves({ className }) {
   return (
@@ -74,8 +89,8 @@ export default function CustomerSelectionPage() {
   const t = useT();
   const { user } = useAuth();
   const userId = user?.id || user?._id;
-  const namesRef = useRef(null);
   const [isSubModalOpen, setIsSubModalOpen] = useState(false);
+  const columnCount = useColumnCount();
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['customer-selection', userId],
@@ -94,6 +109,67 @@ export default function CustomerSelectionPage() {
   const hasActiveSub = subData ? Boolean(subData.hasActiveSubscription) : true;
 
   const customers = useMemo(() => selectableCustomers(data), [data]);
+  // How many whole rows of names fit between General Customer and the hint, measured on the actual
+  // screen with the actual row height. Every row that fits is shown; the list scrolls only for the rest.
+  const areaRef = useRef(null);
+  const [capacity, setCapacity] = useState(Infinity);
+  const hasNames = customers.length > 0;
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    if (!hasNames || !area) return undefined;
+    const measure = () => {
+      const row = area.querySelector('.csel-name')?.getBoundingClientRect().height;
+      if (!row) return;
+      setCapacity(Math.max(1, Math.floor((area.getBoundingClientRect().height + 0.5) / row)));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [hasNames, columnCount]);
+
+  const view = useMemo(
+    () => selectionLayout(customers, { columns: columnCount, capacity }),
+    [customers, columnCount, capacity]
+  );
+
+  // Up/Down and Page keys scroll the list too, when it scrolls.
+  const listRef = useRef(null);
+  useEffect(() => {
+    if (!view.scrollable) return undefined;
+    const onKey = (e) => {
+      const list = listRef.current;
+      if (!list || e.altKey || e.ctrlKey || e.metaKey) return;
+      const names = list.querySelectorAll('.csel-col:first-child .csel-name');
+      const row = names.length > 1 ? names[1].offsetTop - names[0].offsetTop : list.clientHeight / 4;
+      const step = { ArrowDown: row, ArrowUp: -row, PageDown: list.clientHeight, PageUp: -list.clientHeight }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      list.scrollBy({ top: step, behavior: 'smooth' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view.scrollable]);
+
+  // This screen is where the idle timeout leads, so here it only puts the list back to the top for the
+  // next customer (no navigation, no reload)
+  const { preferences } = useSettings();
+  useInactivityTimeout({
+    enabled: Boolean(preferences.idleScreenEnabled),
+    seconds: preferences.idleScreenTimeoutSeconds,
+    onTimeout: () => {
+      listRef.current?.scrollTo?.({ top: 0 });
+      return false;
+    },
+  });
+
+  // Ask the browser to keep the display on while this screen is open and visible. The browser may say
+  // no (unsupported, battery saver, hidden tab); the screen works the same either way.
+  const wakeLockState = useScreenWakeLock(true);
 
   const goHome = useCallback(() => navigate(DASHBOARD_PATH), [navigate]);
 
@@ -111,22 +187,27 @@ export default function CustomerSelectionPage() {
 
   const handleBackgroundClick = (e) => {
     if (!isEmptyAreaTarget(e.target)) return;
-    // Dragging the names list's scrollbar is not a click on empty space
-    const list = namesRef.current;
-    if (list && e.target === list && e.nativeEvent.offsetX >= list.clientWidth) return;
-    // Nor is selecting text
+    // Selecting text is not a click on empty space
     if (window.getSelection?.()?.toString()) return;
     goHome();
   };
 
   return (
     <>
-      <div className="csel" onClick={handleBackgroundClick} data-testid="customer-selection">
+      <div className="csel" onClick={handleBackgroundClick} data-testid="customer-selection" data-wake-lock={wakeLockState}>
         <div className="csel-top">
-          <div className="csel-logo" aria-label="VEDIXA ERP">
-            <Leaves className="csel-logo-leaves" />
-            <span className="csel-logo-brand">VEDIXA</span>
-            <span className="csel-logo-erp">ERP</span>
+          <div className="csel-logo" role="img" aria-label="VEDIXA ERP">
+            {/* The mark is dark blue and green, so it sits on a white tile to stand out on the teal */}
+            <span className="csel-logo-mark" aria-hidden="true">
+              <span className="csel-logo-crop">
+                <img src={BRAND_MARK_SRC} alt="" width="180" height="180" draggable={false} />
+              </span>
+            </span>
+            <span className="csel-logo-word" aria-hidden="true">
+              <Leaves className="csel-logo-leaves" />
+              <span className="csel-logo-brand">VEDIXA</span>
+              <span className="csel-logo-erp">ERP</span>
+            </span>
           </div>
           <button type="button" className="csel-home" onClick={goHome} {...action} data-testid="selection-home">
             <HouseIcon />
@@ -149,7 +230,8 @@ export default function CustomerSelectionPage() {
           <span>{t('select.general')}</span>
         </button>
 
-        <div className="csel-names" ref={namesRef}>
+        {/* The names fill all the height between General Customer and the hint */}
+        <div className="csel-names" ref={areaRef}>
           {isLoading && <p className="csel-status">{t('select.loading')}</p>}
           {isError && (
             <p className="csel-status" role="alert">
@@ -159,19 +241,37 @@ export default function CustomerSelectionPage() {
           )}
           {!isLoading && !isError && customers.length === 0 && <p className="csel-status">{t('select.empty')}</p>}
           {customers.length > 0 && (
-            <div className="csel-grid" role="group" aria-label={t('select.title')}>
-              {customers.map((customer) => (
-                <button
-                  type="button"
-                  key={customer._id}
-                  className="csel-name"
-                  title={customer.mobile ? `${customer.name} · ${customer.mobile}` : customer.name}
-                  onClick={() => openBilling({ type: 'ADDED', customer })}
-                  {...action}
-                  data-testid="selection-customer"
-                >
-                  {customer.name}
-                </button>
+            <div
+              ref={listRef}
+              className={view.scrollable ? 'csel-list csel-list--scroll' : 'csel-list'}
+              role="group"
+              aria-label={t('select.title')}
+              // While the list scrolls, a click anywhere in it (between names, on the scrollbar) stays on this screen
+              {...(view.scrollable ? action : {})}
+              tabIndex={view.scrollable ? 0 : undefined}
+              // A short list gets wider columns, so fewer names need shortening, and only the rows it fills
+              style={{
+                '--csel-visible-rows': view.visibleRows,
+                ...(view.scrollable ? {} : { '--csel-fit': Math.max(view.columns.length, 3) }),
+              }}
+              data-testid="selection-grid"
+            >
+              {view.columns.map((column, c) => (
+                <div className="csel-col" key={c}>
+                  {column.map((customer) => (
+                    <button
+                      type="button"
+                      key={customer._id}
+                      className="csel-name"
+                      title={customer.mobile ? `${customer.name} · ${customer.mobile}` : customer.name}
+                      onClick={() => openBilling({ type: 'ADDED', customer })}
+                      {...action}
+                      data-testid="selection-customer"
+                    >
+                      {customer.name}
+                    </button>
+                  ))}
+                </div>
               ))}
             </div>
           )}

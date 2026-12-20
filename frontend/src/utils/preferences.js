@@ -10,10 +10,18 @@ export const LANGUAGE_OPTIONS = [
   { value: 'en', label: 'English' },
   { value: 'te', label: 'తెలుగు (Telugu)' },
 ];
-// Idle screen: seconds without activity on the billing screen before the Customer Selection screen shows.
-// The only place these values are defined on the website (the server checks the same list).
-export const IDLE_SCREEN_SECONDS_OPTIONS = [30, 40, 50];
+// Idle screen: seconds without activity before the Customer Selection screen shows: 30, 40, 50 seconds,
+// then 1 to 10 minutes. The only place these values are defined on the website (the server checks the same list).
+export const IDLE_SCREEN_SECONDS_OPTIONS = [30, 40, 50, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600];
 export const IDLE_SCREEN_DEFAULT_SECONDS = 30;
+
+/** How to show an idle duration: under a minute in seconds, otherwise in whole minutes. */
+export function idleDurationUnit(seconds) {
+  const s = Number(seconds) || 0;
+  if (s < 60) return { unit: 'seconds', n: s };
+  const n = Math.round(s / 60);
+  return { unit: n === 1 ? 'minute' : 'minutes', n };
+}
 
 export const DEFAULT_PREFERENCES = Object.freeze({
   theme: 'light',

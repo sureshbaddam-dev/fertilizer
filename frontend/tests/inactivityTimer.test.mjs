@@ -107,3 +107,63 @@ test('a zero or missing duration is refused, and mouse, keyboard and touch event
     assert.ok(ACTIVITY_EVENTS.includes(type), type);
   }
 });
+
+// Computer asleep: the clock moves on but no timer runs
+const sleepingClock = () => {
+  const clock = fakeClock();
+  let slept = 0;
+  return { ...clock, now: () => clock.now() + slept, sleep: (ms) => { slept += ms; } };
+};
+const setupSleep = (seconds, onTimeout = () => {}) => {
+  const clock = sleepingClock();
+  const calls = { fired: 0 };
+  const timer = createInactivityTimer({ timeoutMs: seconds * SEC, onTimeout: () => { calls.fired += 1; onTimeout(timer); }, ...clock });
+  return { clock, timer, calls };
+};
+
+test('after sleep, the input that wakes the computer times out at once instead of restarting the countdown', () => {
+  const { clock, timer, calls } = setupSleep(600);
+  timer.start();
+  clock.advance(2 * MIN); // used until 2 minutes before the lid was closed
+  clock.sleep(8 * 60 * MIN);
+  assert.equal(calls.fired, 0, 'nothing runs during sleep');
+  assert.equal(timer.activity(), true);
+  assert.equal(calls.fired, 1);
+  assert.equal(clock.pending(), 0, 'no second timeout waiting');
+  assert.equal(timer.activity(), false, 'later movement does nothing more');
+  clock.advance(60 * MIN);
+  assert.equal(calls.fired, 1);
+});
+
+test('after sleep, showing the page is enough (no input needed); fires once even when input follows', () => {
+  const { clock, timer, calls } = setupSleep(60);
+  timer.start();
+  clock.sleep(5 * MIN);
+  assert.equal(timer.checkNow(), true);
+  assert.equal(timer.checkNow(), false);
+  timer.activity();
+  assert.equal(calls.fired, 1);
+});
+
+test('a short sleep, or returning to the tab in time, changes nothing', () => {
+  const { clock, timer, calls } = setupSleep(600);
+  timer.start();
+  clock.sleep(3 * MIN);
+  assert.equal(timer.checkNow(), false, 'coming back is not activity by itself');
+  assert.equal(timer.activity(), false);
+  clock.advance(10 * MIN - 1);
+  assert.equal(calls.fired, 0, 'full period again after real activity');
+  clock.advance(1);
+  assert.equal(calls.fired, 1);
+});
+
+test('after sleep with unsaved typing (timeout refused): the countdown starts again, once', () => {
+  const { clock, timer, calls } = setupSleep(30, (t) => t.start());
+  timer.start();
+  clock.sleep(60 * MIN);
+  assert.equal(timer.activity(), true);
+  assert.equal(calls.fired, 1);
+  assert.equal(clock.pending(), 1);
+  clock.advance(29 * SEC);
+  assert.equal(calls.fired, 1);
+});

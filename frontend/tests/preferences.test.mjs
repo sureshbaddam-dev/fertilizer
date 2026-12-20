@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_PREFERENCES,
   IDLE_SCREEN_SECONDS_OPTIONS,
+  idleDurationUnit,
   LANGUAGE_OPTIONS,
   THEME_OPTIONS,
   applyPreferencesToDocument,
@@ -30,14 +31,18 @@ test('preferences fall back to the defaults for anything missing or invalid', ()
     normalizePreferences({ theme: 'neon', language: 'fr', idleScreenEnabled: 'false', idleScreenTimeoutSeconds: 0 }),
     DEFAULT_PREFERENCES
   );
-  for (const bad of [35, 60, 30.5, '40x', null]) {
+  for (const bad of [35, 90, 660, 30.5, '40x', null]) {
     assert.equal(normalizePreferences({ idleScreenTimeoutSeconds: bad }).idleScreenTimeoutSeconds, 30, String(bad));
   }
   assert.equal(normalizePreferences({ idleScreenTimeoutSeconds: '40' }).idleScreenTimeoutSeconds, 40);
 });
 
 test('the Settings options: 30, 40 and 50 seconds; both themes; English and Telugu', () => {
-  assert.deepEqual(IDLE_SCREEN_SECONDS_OPTIONS, [30, 40, 50]);
+  assert.deepEqual(IDLE_SCREEN_SECONDS_OPTIONS, [30, 40, 50, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600]);
+  // Every offered duration survives a save/load round trip unchanged
+  for (const s of IDLE_SCREEN_SECONDS_OPTIONS) assert.equal(normalizePreferences({ idleScreenTimeoutSeconds: s }).idleScreenTimeoutSeconds, s);
+  assert.deepEqual(IDLE_SCREEN_SECONDS_OPTIONS.map((s) => { const d = idleDurationUnit(s); return `${d.n} ${d.unit}`; }),
+    ['30 seconds', '40 seconds', '50 seconds', '1 minute', '2 minutes', '3 minutes', '4 minutes', '5 minutes', '6 minutes', '7 minutes', '8 minutes', '9 minutes', '10 minutes']);
   assert.equal(DEFAULT_PREFERENCES.idleScreenTimeoutSeconds, 30);
   assert.deepEqual(THEME_OPTIONS.map((o) => o.value), ['light', 'emerald-modern']);
   assert.deepEqual(LANGUAGE_OPTIONS.map((o) => o.value), ['en', 'te']);

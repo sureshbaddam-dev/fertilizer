@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useT } from '../../i18n';
+import { idleDurationUnit } from '../../utils/preferences';
 
 /**
  * Asked before leaving a page that holds an unsaved bill (idle screen timeout or the Select Customer
@@ -42,7 +43,7 @@ export default function UnsavedBillPrompt({ isOpen, seconds, onStay, onLeave }) 
           <div className="space-y-1">
             <h2 id="unsaved-bill-title" className="text-sm font-extrabold text-slate-900">{t('idle.unsavedTitle')}</h2>
             <p id="unsaved-bill-body" className="text-xs text-slate-600">
-              {t('idle.unsavedBody', { seconds: seconds ?? '–' })}
+              {t('idle.unsavedBody', { duration: seconds ? t(`idle.duration.${idleDurationUnit(seconds).unit}`, { n: idleDurationUnit(seconds).n }) : '–' })}
             </p>
           </div>
         </div>

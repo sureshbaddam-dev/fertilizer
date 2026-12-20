@@ -4,7 +4,7 @@ import { useSettings } from '../../contexts/SettingsContext';
 import { toast } from '../../contexts/ToastContext';
 import { useT } from '../../i18n';
 import { getSafeErrorMessage } from '../../utils/apiError';
-import { IDLE_SCREEN_SECONDS_OPTIONS, LANGUAGE_OPTIONS, THEME_OPTIONS } from '../../utils/preferences';
+import { IDLE_SCREEN_SECONDS_OPTIONS, LANGUAGE_OPTIONS, THEME_OPTIONS, idleDurationUnit } from '../../utils/preferences';
 
 const selectClass = 'w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg text-gray-900 font-medium disabled:bg-gray-100 disabled:text-gray-500';
 
@@ -102,7 +102,10 @@ export default function PreferencesPage() {
                 onChange={(e) => change('idleScreenTimeoutSeconds', Number(e.target.value))}
                 className={selectClass}
               >
-                {IDLE_SCREEN_SECONDS_OPTIONS.map((n) => <option key={n} value={n}>{t('prefs.seconds', { n })}</option>)}
+                {IDLE_SCREEN_SECONDS_OPTIONS.map((s) => {
+                  const { unit, n } = idleDurationUnit(s);
+                  return <option key={s} value={s}>{t(`prefs.${unit}`, { n })}</option>;
+                })}
               </select>
             </div>
             <p className="text-[11px] text-gray-500">{t('prefs.idleScreenHelp')}</p>

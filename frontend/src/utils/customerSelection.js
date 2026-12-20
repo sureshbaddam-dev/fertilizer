@@ -47,3 +47,39 @@ export function selectableCustomers(apiResponse) {
 export function isGeneralMobileRequired({ presetIdentity, name }) {
   return !(presetIdentity && String(name || '').trim() === GENERAL_CUSTOMER_NAME);
 }
+
+/** A short list is spread over up to this many rows (9 names: 3 columns of 3) instead of one long column. */
+export const SELECTION_ROWS = 4;
+
+/** Columns of names for a screen width: 4 on desktops, 3 on tablets, 2 on phones. */
+export function selectionColumnCount(width) {
+  if (width < 768) return 2;
+  if (width < 1200) return 3;
+  return 4;
+}
+
+/**
+ * Lays every customer out in columns. Names read A-Z along each row, left to right, then on to the
+ * next row, so the rows at the top hold the first names and scrolling down continues the list.
+ * When everyone fits in `rows` rows, only as many columns as needed are used (9 names: 3 columns of 3),
+ * so a short list stays balanced and centred. There is no limit on rows: `capacity` is how many whole
+ * rows fit on the screen, and the list scrolls only when it has more rows than that.
+ */
+export function selectionLayout(customers, { columns = 4, rows = SELECTION_ROWS, capacity = Infinity } = {}) {
+  const list = Array.isArray(customers) ? customers : [];
+  const maxColumns = Math.max(1, Math.trunc(columns) || 1);
+  const balance = Math.max(1, Math.trunc(rows) || 1);
+  const columnTotal = list.length > maxColumns * balance
+    ? maxColumns
+    : Math.max(1, Math.min(maxColumns, Math.ceil(list.length / balance)));
+  const cols = Array.from({ length: columnTotal }, () => []);
+  list.forEach((customer, i) => cols[i % columnTotal].push(customer));
+  const rowCount = Math.ceil(list.length / columnTotal);
+  const fit = Number.isFinite(capacity) ? Math.max(1, Math.trunc(capacity)) : Infinity;
+  return {
+    columns: cols,
+    rowCount,
+    visibleRows: Math.max(1, Math.min(rowCount, fit)),
+    scrollable: rowCount > fit,
+  };
+}
