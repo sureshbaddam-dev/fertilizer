@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { Search, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, ChevronLeft, ChevronRight, ArrowUp, ArrowDown, ChevronsUpDown } from 'lucide-react';
+import { sortRows, nextSort } from './ui/tableUtils';
+import { SkeletonRows } from './ui/Skeleton';
+import ErrorState from './ui/ErrorState';
 
 export default function DataTable({
   columns,
@@ -9,7 +12,12 @@ export default function DataTable({
   activeFilter,
   onFilterChange,
   onRowClick,
+  loading = false,
+  error = '',
+  onRetry,
+  emptyMessage = 'No records matching search criteria.',
 }) {
+  const [sort, setSort] = useState(null);
   const [search, setSearch] = useState('');
   const [internalFilter, setInternalFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
@@ -44,9 +52,12 @@ export default function DataTable({
     });
   }, [data, search, searchableKeys]);
 
-  const totalPages = Math.ceil(filteredData.length / pageSize) || 1;
+  // Columns marked sortable: click the header to sort ascending, descending, then back to the original order
+  const sortedData = useMemo(() => sortRows(filteredData, sort, columns), [filteredData, sort, columns]);
+
+  const totalPages = Math.ceil(sortedData.length / pageSize) || 1;
   const safeCurrentPage = Math.min(currentPage, totalPages);
-  const paginatedData = filteredData.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
+  const paginatedData = sortedData.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs font-sans antialiased text-slate-800">
@@ -59,7 +70,7 @@ export default function DataTable({
             value={search}
             onChange={handleSearchChange}
             placeholder={searchPlaceholder}
-            className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-none focus:border-emerald-600 font-medium"
+            className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-none focus:border-teal-600 font-medium"
           />
         </div>
 
@@ -91,17 +102,36 @@ export default function DataTable({
           <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] font-bold tracking-wider border-b border-slate-200">
             <tr>
               {columns.map((col) => (
-                <th key={col.key || col.header} className="p-4">
-                  {col.header}
+                <th key={col.key || col.header} className="p-4" aria-sort={sort?.key === col.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+                  {col.sortable ? (
+                    <button
+                      type="button"
+                      onClick={() => { setSort(nextSort(sort, col.key)); setCurrentPage(1); }}
+                      className="inline-flex items-center gap-1 uppercase font-bold tracking-wider hover:text-slate-800 cursor-pointer"
+                    >
+                      {col.header}
+                      {sort?.key === col.key
+                        ? (sort.direction === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)
+                        : <ChevronsUpDown className="w-3 h-3 opacity-50" />}
+                    </button>
+                  ) : col.header}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {paginatedData.length === 0 ? (
+            {loading ? (
+              <SkeletonRows rows={5} columns={columns.length} />
+            ) : error ? (
+              <tr>
+                <td colSpan={columns.length}>
+                  <ErrorState message={error} onRetry={onRetry} />
+                </td>
+              </tr>
+            ) : paginatedData.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} className="p-8 text-center text-slate-400 font-semibold">
-                  No records matching search criteria.
+                  {emptyMessage}
                 </td>
               </tr>
             ) : (
@@ -128,7 +158,7 @@ export default function DataTable({
       {/* Pagination Footer */}
       <div className="p-4 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between">
         <span className="text-xs text-slate-500 font-semibold">
-          Showing {paginatedData.length} of {filteredData.length} entries
+          Showing {paginatedData.length} of {sortedData.length} entries
         </span>
 
         <div className="flex items-center gap-2">

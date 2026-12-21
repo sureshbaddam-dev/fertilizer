@@ -14,11 +14,24 @@ router.post('/', backupAdminAuth, backupController.createBackup);
 router.get('/overview', backupAdminAuth, backupController.getBackupOverview);
 router.get('/', backupAdminAuth, backupController.getBackupHistory);
 
+// One shop's data only (super_admin, admin)
+router.post('/shop', backupAdminAuth, backupController.createShopBackup);
+
+// Storage, daily schedule and retention. Viewing: super_admin, admin. Changing: super_admin only.
+router.get('/settings', backupAdminAuth, backupController.getSettings);
+router.patch('/settings/schedule', superAdminOnly, backupController.updateSchedule);
+router.patch('/settings/storage', superAdminOnly, backupController.updateStorage);
+router.get('/retention/preview', backupAdminAuth, backupController.previewRetention);
+router.post('/retention/apply', superAdminOnly, backupController.applyRetention);
+
 // Restore History (super_admin, admin)
 router.get('/restore/history', backupAdminAuth, backupController.getRestoreHistory);
 
 // Specific Backup Details (super_admin, admin)
 router.get('/:backupId', backupAdminAuth, backupController.getBackupDetails);
+
+// Re-check a backup's checksums (super_admin, admin; reads only)
+router.post('/:backupId/verify', backupAdminAuth, backupController.verifyBackup);
 
 // Highly Sensitive / Destructive Operations: STRICTLY SUPER_ADMIN ONLY
 router.get('/:backupId/download', superAdminOnly, backupController.downloadBackup);

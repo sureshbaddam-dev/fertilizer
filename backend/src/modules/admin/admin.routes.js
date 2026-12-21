@@ -4,6 +4,11 @@ import { adminController } from './controllers/admin.controller.js';
 
 import adminAuthRoutes from './adminAuth.routes.js';
 import backupRoutes from './backup.routes.js';
+import { adminAlertController } from './controllers/adminAlert.controller.js';
+import { adminActivityController } from './controllers/adminActivity.controller.js';
+import { systemHealthController } from './controllers/systemHealth.controller.js';
+import { announcementController } from './controllers/announcement.controller.js';
+import { dataTransferController } from './controllers/dataTransfer.controller.js';
 
 const router = express.Router();
 
@@ -31,6 +36,10 @@ router.patch('/users/:userId/status', adminOnly, adminController.toggleUserStatu
 
 // Backups & Recovery Console (Specific least-privilege endpoints enforced in backup.routes.js)
 router.use('/backups', backupRoutes);
+
+// System alerts (failed, skipped or corrupted backups) for super_admin and admin
+router.get('/alerts', adminOnly, adminAlertController.list);
+router.patch('/alerts/:alertId/read', adminOnly, adminAlertController.markRead);
 
 // Subscriptions & Financial Management (Restricted strictly to super_admin, admin, finance_admin)
 router.post('/subscriptions/grant-plan', financeAdminAuth, adminController.grantAdminSubscription);
@@ -64,6 +73,29 @@ router.get('/notifications/history', adminController.getNotificationsHistory);
 
 // Audit Logs (Restricted to super_admin and admin)
 router.get('/audit-logs', adminOnly, adminController.getAuditLogs);
+
+// Admin Activity: sign-ins and admin actions, filtered and paged on the server
+router.get('/activity/summary', adminOnly, adminActivityController.summary);
+router.get('/activity/logins', adminOnly, adminActivityController.logins);
+router.get('/activity/audit-logs', adminOnly, adminActivityController.auditLogs);
+
+// System Health: live checks of the API, databases, backups, scheduler, storage and recent errors
+router.get('/system/health', adminOnly, systemHealthController.report);
+
+// Announcements: drafts, scheduling, publish / unpublish to all or selected shops
+router.get('/announcements', adminOnly, announcementController.list);
+router.post('/announcements', adminOnly, announcementController.create);
+router.get('/announcements/:id', adminOnly, announcementController.get);
+router.patch('/announcements/:id', adminOnly, announcementController.update);
+router.post('/announcements/:id/publish', adminOnly, announcementController.publish);
+router.post('/announcements/:id/unpublish', adminOnly, announcementController.unpublish);
+
+// Shop Data Transfer: COPY only (the source is never changed). Super admin only.
+router.post('/data-transfer/preview', superAdminOnly, dataTransferController.preview);
+router.get('/data-transfer/history', superAdminOnly, dataTransferController.history);
+router.post('/data-transfer', superAdminOnly, dataTransferController.execute);
+router.get('/data-transfer/:id', superAdminOnly, dataTransferController.get);
+router.post('/data-transfer/:id/undo', superAdminOnly, dataTransferController.undo);
 
 // System Settings (Read: adminOnly; Write: superAdminOnly)
 router.get('/settings', adminOnly, adminController.getSystemSettings);

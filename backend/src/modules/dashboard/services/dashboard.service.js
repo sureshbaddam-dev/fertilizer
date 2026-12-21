@@ -340,6 +340,13 @@ export const dashboardService = {
       SupportTicket.find({ userId }).sort({ updatedAt: -1 }).limit(5).lean(),
     ]);
 
+    // Read on any device: the shop's saved read records for these notifications
+    const { AnnouncementRead } = await import('../../admin/models/announcementRead.model.js');
+    const readIds = new Set((await AnnouncementRead.find(
+      { userId, notificationId: { $in: adminNotifs.map((an) => an._id) } },
+      'notificationId'
+    ).lean()).map((r) => String(r.notificationId)));
+
     adminNotifs.forEach((an) => {
       const isTicketMsg = an.title?.includes('Ticket') || an.message?.includes('TCK-');
       const isoCreated = an.createdAt ? new Date(an.createdAt).toISOString() : new Date().toISOString();
@@ -350,7 +357,7 @@ export const dashboardService = {
         message: an.message,
         timestamp: isoCreated,
         createdAt: isoCreated,
-        read: false,
+        read: readIds.has(String(an._id)),
         category: isTicketMsg ? 'Support Tickets' : 'Admin Announcements',
         path: isTicketMsg ? '/support' : '/dashboard',
       });

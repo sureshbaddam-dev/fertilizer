@@ -379,6 +379,58 @@ export const adminApiService = {
     return res.data?.data;
   },
 
+  /** One page of backups, newest first. params: { page, limit, type, status } */
+  getBackupHistoryPage: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/backups`, { ...getAuthHeaders(), params: { page: 1, limit: 20, ...params } });
+    return res.data?.data;
+  },
+
+  createShopBackup: async (userId) => {
+    const res = await axios.post(`${API_BASE_URL}/backups/shop`, { userId }, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  verifyBackup: async (backupId) => {
+    const res = await axios.post(`${API_BASE_URL}/backups/${encodeURIComponent(backupId)}/verify`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  getBackupSettings: async () => {
+    const res = await axios.get(`${API_BASE_URL}/backups/settings`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  updateBackupSchedule: async (enabled) => {
+    const res = await axios.patch(`${API_BASE_URL}/backups/settings/schedule`, { enabled }, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  updateBackupStorageQuota: async (quotaMB) => {
+    const res = await axios.patch(`${API_BASE_URL}/backups/settings/storage`, { quotaMB }, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  previewBackupRetention: async () => {
+    const res = await axios.get(`${API_BASE_URL}/backups/retention/preview`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  applyBackupRetention: async (confirmationText) => {
+    const res = await axios.post(`${API_BASE_URL}/backups/retention/apply`, { confirmationText }, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  // System alerts (failed, skipped or corrupted backups): super_admin and admin
+  getAdminAlerts: async ({ unreadOnly = false, limit = 20 } = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/alerts`, { ...getAuthHeaders(), params: { unreadOnly, limit } });
+    return res.data?.data;
+  },
+
+  markAdminAlertRead: async (alertId) => {
+    const res = await axios.patch(`${API_BASE_URL}/alerts/${encodeURIComponent(alertId)}/read`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
   // Subscriptions & Pricing
   grantAdminSubscription: async (data) => {
     const res = await axios.post(`${API_BASE_URL}/subscriptions/grant-plan`, data, getAuthHeaders());
@@ -535,6 +587,158 @@ export const adminApiService = {
     const backendRoot = API_BASE_URL.replace('/admin', '');
     const res = await axios.get(`${backendRoot}/support/admin/notifications/unread`, getAuthHeaders());
     return res.data?.data?.notifications || [];
+  },
+
+  // Coupons (super_admin, admin, finance_admin). The server validates every rule.
+  /** params: { page, limit, search, status, type, sort, order } */
+  getCoupons: async (params = {}) => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  getCoupon: async (couponId) => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons/${encodeURIComponent(couponId)}`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  getCouponUsage: async (couponId, params = {}) => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons/${encodeURIComponent(couponId)}/usage`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  createCoupon: async (data) => {
+    const res = await axios.post(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons`, data, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  updateCoupon: async (couponId, data) => {
+    const res = await axios.patch(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons/${encodeURIComponent(couponId)}`, data, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  setCouponActive: async (couponId, isActive) => {
+    const res = await axios.patch(`${BACKEND_BASE}/api/v1/subscriptions/admin/coupons/${encodeURIComponent(couponId)}/status`, { isActive }, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  // Demo requests (super_admin, admin, finance_admin)
+  /** params: { page, limit, search, status ('open' or a status), assigned ('me' | 'unassigned' | adminId), from, to, order } */
+  getDemoRequests: async (params = {}) => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  getDemoRequest: async (id) => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/${encodeURIComponent(id)}`, getAuthHeaders());
+    return res.data?.data?.demoRequest;
+  },
+
+  getDemoAssignees: async () => {
+    const res = await axios.get(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/assignees`, getAuthHeaders());
+    return res.data?.data?.admins || [];
+  },
+
+  /** body: { status, expectedStatus, note?, scheduledAt? } */
+  setDemoRequestStatus: async (id, body) => {
+    const res = await axios.patch(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/${encodeURIComponent(id)}/status`, body, getAuthHeaders());
+    return res.data?.data?.demoRequest;
+  },
+
+  assignDemoRequest: async (id, adminId) => {
+    const res = await axios.patch(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/${encodeURIComponent(id)}/assign`, { adminId: adminId || null }, getAuthHeaders());
+    return res.data?.data?.demoRequest;
+  },
+
+  addDemoRequestNote: async (id, text) => {
+    const res = await axios.post(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/${encodeURIComponent(id)}/notes`, { text }, getAuthHeaders());
+    return res.data?.data?.demoRequest;
+  },
+
+  approveDemoRequest: async (id, adminNotes = '') => {
+    const res = await axios.post(`${BACKEND_BASE}/api/v1/subscriptions/admin/demo-requests/${encodeURIComponent(id)}/approve`, { adminNotes }, getAuthHeaders());
+    return res.data?.data?.demoRequest;
+  },
+
+  // Admin Activity (super_admin, admin)
+  getAdminActivitySummary: async () => {
+    const res = await axios.get(`${API_BASE_URL}/activity/summary`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** params: { page, limit, outcome, adminId, search, from, to } */
+  getAdminSignIns: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/activity/logins`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  /** params: { page, limit, action, targetType, adminId, search, from, to } */
+  getAdminActions: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/activity/audit-logs`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  // System Health (super_admin, admin): live checks, nothing cached
+  getSystemHealth: async () => {
+    const res = await axios.get(`${API_BASE_URL}/system/health`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  // Announcements (super_admin, admin)
+  getAnnouncements: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/announcements`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  getAnnouncement: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/announcements/${encodeURIComponent(id)}`, getAuthHeaders());
+    return res.data?.data?.announcement;
+  },
+
+  /** body: { title, message, category, audience: 'ALL' | 'SELECTED', targetUserIds, scheduledAt } */
+  createAnnouncement: async (body) => {
+    const res = await axios.post(`${API_BASE_URL}/announcements`, body, getAuthHeaders());
+    return res.data?.data?.announcement;
+  },
+
+  updateAnnouncement: async (id, body) => {
+    const res = await axios.patch(`${API_BASE_URL}/announcements/${encodeURIComponent(id)}`, body, getAuthHeaders());
+    return res.data?.data?.announcement;
+  },
+
+  publishAnnouncement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/announcements/${encodeURIComponent(id)}/publish`, {}, getAuthHeaders());
+    return res.data?.data?.announcement;
+  },
+
+  unpublishAnnouncement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/announcements/${encodeURIComponent(id)}/unpublish`, {}, getAuthHeaders());
+    return res.data?.data?.announcement;
+  },
+
+  // Shop Data Transfer: COPY only (super_admin)
+  previewDataTransfer: async ({ sourceUserId, destinationUserId }) => {
+    const res = await axios.post(`${API_BASE_URL}/data-transfer/preview`, { sourceUserId, destinationUserId }, getAuthHeaders());
+    return res.data?.data?.preview;
+  },
+
+  executeDataTransfer: async ({ sourceUserId, destinationUserId, confirmationText }) => {
+    const res = await axios.post(`${API_BASE_URL}/data-transfer`, { sourceUserId, destinationUserId, confirmationText }, getAuthHeaders());
+    return res.data?.data?.transfer;
+  },
+
+  getDataTransfers: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/data-transfer/history`, { ...getAuthHeaders(), params });
+    return res.data?.data;
+  },
+
+  getDataTransfer: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/data-transfer/${encodeURIComponent(id)}`, getAuthHeaders());
+    return res.data?.data?.transfer;
+  },
+
+  undoDataTransfer: async (id, confirmationText) => {
+    const res = await axios.post(`${API_BASE_URL}/data-transfer/${encodeURIComponent(id)}/undo`, { confirmationText }, getAuthHeaders());
+    return res.data?.data?.transfer;
   },
 
   markSupportNotificationRead: async (id) => {

@@ -12,10 +12,19 @@ import {
   adminActivateSubscription,
   createCoupon,
   getAllCoupons,
+  getCoupon,
+  updateCoupon,
+  setCouponStatus,
+  getCouponUsage,
   requestFreeDemo,
   getDemoRequests,
   approveDemoRequest,
   rejectDemoRequest,
+  getDemoRequest,
+  getDemoAssignees,
+  setDemoRequestStatus,
+  assignDemoRequest,
+  addDemoRequestNote,
 } from './subscription.controller.js';
 
 const router = Router();
@@ -41,7 +50,16 @@ const adminAuth = requireAdminRole(['super_admin', 'admin', 'finance_admin']);
 router.post('/admin/activate', adminAuth, adminActivateSubscription);
 router.post('/admin/coupons', adminAuth, createCoupon);
 router.get('/admin/coupons', adminAuth, getAllCoupons);
+router.get('/admin/coupons/:id', adminAuth, getCoupon);
+router.patch('/admin/coupons/:id', adminAuth, updateCoupon);
+router.patch('/admin/coupons/:id/status', adminAuth, setCouponStatus);
+router.get('/admin/coupons/:id/usage', adminAuth, getCouponUsage);
 router.get('/admin/demo-requests', adminAuth, getDemoRequests);
+router.get('/admin/demo-requests/assignees', adminAuth, getDemoAssignees);
+router.get('/admin/demo-requests/:id', adminAuth, getDemoRequest);
+router.patch('/admin/demo-requests/:id/status', adminAuth, setDemoRequestStatus);
+router.patch('/admin/demo-requests/:id/assign', adminAuth, assignDemoRequest);
+router.post('/admin/demo-requests/:id/notes', adminAuth, addDemoRequestNote);
 router.post('/admin/demo-requests/:id/approve', adminAuth, approveDemoRequest);
 router.post('/admin/demo-requests/:id/reject', adminAuth, rejectDemoRequest);
 

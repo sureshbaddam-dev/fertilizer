@@ -1,6 +1,22 @@
 import { HTTP_STATUS } from '../common/httpStatuses.js';
 import { logger, redactSensitiveText } from '../config/logger.config.js';
 import { AppError } from '../utils/appError.js';
+import { SystemErrorLog } from '../modules/admin/models/systemErrorLog.model.js';
+
+// Path with ids and long tokens replaced, so stored paths carry no personal identifiers
+const genericPath = (path) => String(path || '')
+  .split('/')
+  .map((part) => (/^[0-9a-f]{24}$/i.test(part) || /^\d{4,}$/.test(part) || part.length > 40 ? ':id' : part))
+  .join('/');
+
+// Stored messages also lose URLs with credentials, e-mail addresses and long numbers (phones, ids)
+const scrubStoredMessage = (message) => redactSensitiveText(String(message || ''))
+  .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s]*@[^\s]+/gi, '[REDACTED]')
+  .replace(/[^\s@]+@[^\s@]+\.[a-z]{2,}/gi, '[email]')
+  .replace(/\+?\d[\d\s-]{8,}\d/g, '[number]')
+  .slice(0, 300);
+
+const mongooseReady = () => SystemErrorLog.db?.readyState === 1;
 
 export const GENERIC_PRODUCTION_ERROR_MESSAGE = 'An unexpected internal server error occurred. Please try again later.';
 
@@ -83,6 +99,17 @@ export const globalErrorHandler = (err, req, res, _next) => {
     logger.error(safeLogMsg);
     if (is5xx && error.stack) {
       console.error(redactSensitiveText(error.stack));
+    }
+    // Saved for System Health without waiting; a failure here is ignored
+    if (is5xx && mongooseReady()) {
+      SystemErrorLog.create({
+        statusCode: error.statusCode,
+        name: String(error.name || 'Error').slice(0, 80),
+        message: scrubStoredMessage(error.message),
+        method: reqMethod,
+        path: genericPath(reqPath),
+        requestId: String(reqId).slice(0, 80),
+      }).catch(() => {});
     }
   } catch (_logErr) {
     // Logging failure must NEVER crash the error handler

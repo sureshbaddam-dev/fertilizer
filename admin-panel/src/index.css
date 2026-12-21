@@ -181,3 +181,16 @@ table {
   }
 }
 
+
+/* Control Center sidebar: thin, dark scrollbar on the navy background */
+.nav-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(195, 205, 224, 0.18) transparent;
+}
+.nav-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.nav-scroll::-webkit-scrollbar-thumb {
+  background: rgba(195, 205, 224, 0.18);
+  border-radius: 3px;
+}

@@ -1,111 +1,125 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  Users,
-  Sparkles,
-  WalletCards,
-  TrendingUp,
-  IndianRupee,
-  DatabaseBackup,
-  FileBarChart,
   Bell,
-  LifeBuoy,
-  ShieldCheck,
-  History,
-  Settings,
   LogOut,
-  ChevronDown,
   Menu,
   X,
-  Search,
   Clock,
   KeyRound,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ChevronRight,
+  ShieldAlert,
+  LifeBuoy,
 } from 'lucide-react';
-import { adminApiService, clearAdminSession, hasAllowedAdminRole } from '../services/adminApiService';
+import { adminApiService, clearAdminSession } from '../services/adminApiService';
 import { useAdminAuth } from '../routes/AdminProtectedRoute';
-import vedixaLogo from '../assets/vedixa_logo.png';
+import BrandLogo from './BrandLogo';
 import { formatISTTime, formatCurrentISTDateHeader } from '../utils/adminDateUtils';
+import { navigationFor, findNavItem, CORE_ADMIN_ROLES, SIDEBAR_COLLAPSED_KEY } from './adminNavigation';
 
-const ALL_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
-const FINANCE_ROLES = ['super_admin', 'admin', 'finance_admin'];
-const CORE_ADMIN_ROLES = ['super_admin', 'admin'];
+const ROLE_LABELS = { super_admin: 'Super Admin', admin: 'Admin', finance_admin: 'Finance Admin', support_admin: 'Support Admin' };
+const readCollapsed = () => {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+/** Runs `fn` now, every `ms`, and when the tab becomes visible again; skipped while the tab is hidden. */
+const usePolling = (fn, ms, isEnabled = true) => {
+  const busy = useRef(false);
+  const run = useCallback(async () => {
+    if (!isEnabled || busy.current || (typeof document !== 'undefined' && document.hidden)) return;
+    busy.current = true;
+    try {
+      await fn();
+    } catch {
+      // A failed poll is retried on the next tick
+    } finally {
+      busy.current = false;
+    }
+  }, [fn, isEnabled]);
+  useEffect(() => {
+    if (!isEnabled) return undefined;
+    run();
+    const timer = setInterval(run, ms);
+    const onVisible = () => { if (!document.hidden) run(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [run, ms, isEnabled]);
+  return run;
+};
+
+// Header content and page content share one column: same width limit and side padding, so they line up
+const PAGE_COLUMN = 'mx-auto w-full min-w-0 max-w-7xl px-3 sm:px-5 lg:px-6';
 
 export default function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { adminUser } = useAdminAuth();
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth >= 1024;
-    }
-    return true;
-  });
-  const [openSubmenus, setOpenSubmenus] = useState({
-    leads: location.pathname.startsWith('/admin/leads') || location.pathname.startsWith('/admin/analytics'),
-  });
-  const [unreadNotifications, setUnreadNotifications] = useState([]);
-  const [isNotifDropdownOpen, setIsNotifDropdownOpen] = useState(false);
+  const currentUser = adminUser || { ownerName: 'Admin', role: '' };
+  const role = String(currentUser.role || '').toLowerCase();
+  const canSeeSystemAlerts = CORE_ADMIN_ROLES.includes(role);
 
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(readCollapsed);
+  const [isBellOpen, setIsBellOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
-  const currentUser = adminUser || { ownerName: 'Admin', mobile: '', role: '' };
+  const [supportNotifications, setSupportNotifications] = useState([]);
+  const [systemAlerts, setSystemAlerts] = useState({ items: [], unreadCount: 0 });
 
-  const isFetchingNotifsRef = React.useRef(false);
-
-  const fetchUnreadNotifications = async () => {
-    if (typeof document !== 'undefined' && document.hidden) return;
-    if (isFetchingNotifsRef.current) return;
-    isFetchingNotifsRef.current = true;
-    try {
-      const notifs = await adminApiService.getUnreadSupportNotifications();
-      setUnreadNotifications(notifs || []);
-    } catch (_err) {
-      // Ignore polling errors
-    } finally {
-      isFetchingNotifsRef.current = false;
-    }
-  };
+  const refreshSupport = usePolling(
+    useCallback(async () => setSupportNotifications((await adminApiService.getUnreadSupportNotifications()) || []), []),
+    30000
+  );
+  const refreshAlerts = usePolling(
+    useCallback(async () => setSystemAlerts((await adminApiService.getAdminAlerts({ unreadOnly: true, limit: 10 })) || { items: [], unreadCount: 0 }), []),
+    60000,
+    canSeeSystemAlerts
+  );
 
   useEffect(() => {
-    fetchUnreadNotifications();
-    // Every 30 s (was 10 s); a tab coming back into view refreshes at once
-    const interval = setInterval(fetchUnreadNotifications, 30000);
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        fetchUnreadNotifications();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
-    return () => {
-      clearInterval(interval);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-    };
-  }, []);
-
-  // Update expanded submenu state and auto-close mobile drawer when route changes
-  useEffect(() => {
-    setOpenSubmenus((prev) => ({
-      ...prev,
-      leads: (location.pathname.startsWith('/admin/leads') || location.pathname.startsWith('/admin/analytics')) ? true : prev.leads,
-    }));
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setIsSidebarOpen(false);
-    }
+    setIsMobileOpen(false);
+    setIsBellOpen(false);
   }, [location.pathname]);
 
-  const toggleSubmenu = (key) => {
-    setOpenSubmenus((prev) => ({ ...prev, [key]: !prev[key] }));
+  // While the mobile drawer is open the page behind it does not scroll, and Escape closes it
+  useEffect(() => {
+    if (!isMobileOpen) return undefined;
+    const root = document.documentElement;
+    const previous = root.style.overflow;
+    root.style.overflow = 'hidden';
+    const onKey = (e) => { if (e.key === 'Escape') setIsMobileOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      root.style.overflow = previous;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isMobileOpen]);
+
+  const toggleCollapsed = () => {
+    setIsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // Not stored (private window): the choice lasts for this visit
+      }
+      return next;
+    });
   };
 
   const handleConfirmLogout = async () => {
     try {
       await adminApiService.adminLogout();
-    } catch (_err) {
-      // Ignore network errors
+    } catch {
+      // Signed out locally either way
     } finally {
       clearAdminSession();
       setIsLogoutModalOpen(false);
@@ -113,395 +127,279 @@ export default function AdminLayout() {
     }
   };
 
-  const handleNotificationClick = async (notif) => {
+  const openSupportNotification = async (notif) => {
     try {
       await adminApiService.markSupportNotificationRead(notif._id);
-    } catch (_err) {
-      // Ignore
+    } catch {
+      // Opening the ticket matters more than the read mark
     }
-    setIsNotifDropdownOpen(false);
-    fetchUnreadNotifications();
+    setIsBellOpen(false);
+    refreshSupport();
     navigate('/admin/support');
   };
 
-  const closeMobileSidebar = () => {
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setIsSidebarOpen(false);
+  const openSystemAlert = async (alert) => {
+    try {
+      await adminApiService.markAdminAlertRead(alert._id);
+    } catch {
+      // Still open the page
     }
+    setIsBellOpen(false);
+    refreshAlerts();
+    navigate('/admin/backups');
   };
 
-  // Grouped Navigation Structure aligned with backend RBAC in admin.routes.js & backup.routes.js
-  const navGroups = [
-    {
-      groupTitle: 'OVERVIEW',
-      items: [
-        { label: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard, allowedRoles: ALL_ADMIN_ROLES },
-      ],
-    },
-    {
-      groupTitle: 'MANAGEMENT',
-      items: [
-        { label: 'Users', path: '/admin/users', icon: Users, allowedRoles: ALL_ADMIN_ROLES },
-        { label: 'Subscriptions', path: '/admin/subscriptions', icon: Sparkles, allowedRoles: FINANCE_ROLES },
-        { label: 'Payments', path: '/admin/payments', icon: WalletCards, allowedRoles: FINANCE_ROLES },
-      ],
-    },
-    {
-      groupTitle: 'GROWTH',
-      items: [
-        { label: 'Website Analytics', path: '/admin/analytics/visitors', icon: TrendingUp, allowedRoles: ALL_ADMIN_ROLES },
-      ],
-    },
-    {
-      groupTitle: 'FINANCE',
-      items: [
-        { label: 'Revenue Analytics', path: '/admin/revenue', icon: IndianRupee, allowedRoles: FINANCE_ROLES },
-      ],
-    },
-    {
-      groupTitle: 'OPERATIONS',
-      items: [
-        { label: 'Backups & Recovery', path: '/admin/backups', icon: DatabaseBackup, allowedRoles: CORE_ADMIN_ROLES },
-        { label: 'Reports', path: '/admin/reports', icon: FileBarChart, allowedRoles: ALL_ADMIN_ROLES },
-        { label: 'Notifications', path: '/admin/notifications', icon: Bell, allowedRoles: CORE_ADMIN_ROLES },
-        { label: 'Support Tickets', path: '/admin/support', icon: LifeBuoy, badgeCount: unreadNotifications.length, allowedRoles: ALL_ADMIN_ROLES },
-      ],
-    },
-    {
-      groupTitle: 'ADMINISTRATION',
-      items: [
-        { label: 'Admins & Roles', path: '/admin/admins', icon: ShieldCheck, allowedRoles: CORE_ADMIN_ROLES },
-        { label: 'Audit Logs', path: '/admin/audit-logs', icon: History, allowedRoles: CORE_ADMIN_ROLES },
-        { label: 'System Settings', path: '/admin/settings', icon: Settings, allowedRoles: CORE_ADMIN_ROLES },
-        { label: 'Account Security', path: '/admin/account/security', icon: KeyRound, allowedRoles: ALL_ADMIN_ROLES },
-      ],
-    },
-  ]
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => hasAllowedAdminRole(currentUser.role, item.allowedRoles)),
-    }))
-    .filter((group) => group.items.length > 0);
+  const groups = navigationFor(role);
+  const badges = { support: supportNotifications.length };
+  const current = findNavItem(location.pathname);
+  const bellCount = supportNotifications.length + (canSeeSystemAlerts ? systemAlerts.unreadCount || 0 : 0);
 
-  const currentFullPath = location.pathname + location.search;
-
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex font-sans antialiased overflow-x-hidden w-full max-w-full">
-      {/* Mobile Sidebar Overlay Backdrop */}
-      {isSidebarOpen && (
-        <div
-          onClick={() => setIsSidebarOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs lg:hidden transition-opacity"
-          aria-label="Close sidebar overlay"
-        />
-      )}
-
-      {/* SIDEBAR */}
-      <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col transition-all duration-300 ease-in-out shrink-0 ${
-          isSidebarOpen ? 'translate-x-0 shadow-2xl lg:shadow-none' : '-translate-x-full lg:translate-x-0 lg:w-20'
-        }`}
-      >
-        {/* Sidebar Header: VEDIXA Logo & VEDIXA Admin */}
-        <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <img src={vedixaLogo} alt="VEDIXA" className="h-7 w-auto object-contain" />
-            <div className={`${!isSidebarOpen && 'lg:hidden'}`}>
-              <h1 className="text-sm font-extrabold text-slate-900 leading-none tracking-tight">VEDIXA</h1>
-              <p className="text-[10px] text-emerald-600 font-bold tracking-wide uppercase">Admin</p>
-            </div>
-          </div>
-          <button
-            onClick={() => setIsSidebarOpen(false)}
-            className="lg:hidden p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition"
-            aria-label="Close menu"
-          >
-            <X className="w-5 h-5" />
-          </button>
+  const sidebar = (isDrawer) => {
+    const narrow = !isDrawer && isCollapsed;
+    return (
+      <div className="flex h-full flex-col bg-navy-900 text-slate-100">
+        <div className={`flex shrink-0 items-center border-b border-navy-700 ${narrow ? 'h-16 justify-center px-2' : 'h-[88px] justify-between px-4'}`}>
+          <BrandLogo isCompact={narrow} />
+          {isDrawer && (
+            <button onClick={() => setIsMobileOpen(false)} className="rounded-md p-1.5 text-slate-100 hover:bg-navy-700 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400" aria-label="Close menu">
+              <X className="h-5 w-5" />
+            </button>
+          )}
         </div>
 
-        {/* Grouped Navigation Links */}
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
-          {navGroups.map((group, idx) => (
-            <div key={idx} className="space-y-1">
-              <h3 className={`px-2.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 ${!isSidebarOpen && 'lg:hidden'}`}>
-                {group.groupTitle}
-              </h3>
-              {group.items.map((item, itemIdx) => {
-                const Icon = item.icon;
-
-                if (item.submenuKey) {
-                  const isOpen = openSubmenus[item.submenuKey];
-                  const isParentActive = item.items.some(
-                    (sub) => currentFullPath === sub.path || (sub.path.includes('?') && location.pathname === sub.path.split('?')[0])
-                  );
-
+        <nav className="nav-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Admin sections">
+          {groups.map((group) => (
+            <div key={group.id}>
+              {narrow ? (
+                <div className="mx-2 mb-2 border-t border-navy-700" aria-hidden="true" />
+              ) : (
+                <p className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-300">{group.title}</p>
+              )}
+              <ul className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const count = item.badge ? badges[item.badge] || 0 : 0;
                   return (
-                    <div key={itemIdx} className="space-y-0.5">
-                      <button
-                        onClick={() => toggleSubmenu(item.submenuKey)}
-                        className={`w-full h-10 flex items-center justify-between px-2.5 rounded-lg text-xs font-semibold transition ${
-                          isParentActive
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                        }`}
-                        title={!isSidebarOpen ? item.label : undefined}
+                    <li key={item.path}>
+                      <NavLink
+                        to={item.path}
+                        end={item.exact}
+                        title={narrow ? item.label : undefined}
+                        className={({ isActive }) => `group relative flex h-9 items-center rounded-lg text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-400 ${
+                          narrow ? 'justify-center' : 'gap-2.5 px-2.5'
+                        } ${isActive
+                          ? 'bg-teal-500/20 font-semibold text-white ring-1 ring-inset ring-teal-400/40'
+                          : 'font-medium text-slate-100 hover:bg-navy-700 hover:text-white'}`}
                       >
-                        <div className="flex items-center space-x-2.5 min-w-0">
-                          <Icon className={`w-4 h-4 shrink-0 stroke-[2] ${isParentActive ? 'text-emerald-600' : 'text-slate-400'}`} />
-                          <span className={`${!isSidebarOpen && 'lg:hidden'} truncate`}>{item.label}</span>
-                        </div>
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                            isOpen ? 'rotate-180' : ''
-                          } ${!isSidebarOpen && 'lg:hidden'}`}
-                        />
-                      </button>
-                      {isOpen && (
-                        <div className={`pl-7 space-y-0.5 ${!isSidebarOpen && 'lg:hidden'}`}>
-                          {item.items.map((sub, subIdx) => {
-                            const isSubActive = sub.path.includes('?')
-                              ? currentFullPath === sub.path
-                              : location.pathname === sub.path && !location.search;
-
-                            return (
-                              <NavLink
-                                key={subIdx}
-                                to={sub.path}
-                                onClick={closeMobileSidebar}
-                                className={`block h-8 px-2.5 leading-8 rounded-md text-[11px] font-medium transition ${
-                                  isSubActive
-                                    ? 'bg-emerald-50/80 text-emerald-700 font-bold'
-                                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
-                                }`}
-                              >
-                                {sub.label}
-                              </NavLink>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                return (
-                  <NavLink
-                    key={itemIdx}
-                    to={item.path}
-                    onClick={closeMobileSidebar}
-                    end={item.path === '/admin/dashboard'}
-                    className={({ isActive }) =>
-                      `h-10 flex items-center justify-between px-2.5 rounded-lg text-xs font-semibold transition ${
-                        isActive
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                      }`
-                    }
-                    title={!isSidebarOpen ? item.label : undefined}
-                  >
-                    {({ isActive }) => (
-                      <>
-                        <div className="flex items-center space-x-2.5 min-w-0">
-                          <Icon className={`w-4 h-4 shrink-0 stroke-[2] ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
-                          <span className={`${!isSidebarOpen && 'lg:hidden'} truncate`}>{item.label}</span>
-                        </div>
-                        {item.badgeCount > 0 && (
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-500 text-white shrink-0 ${
-                              !isSidebarOpen && 'lg:hidden'
-                            }`}
-                          >
-                            {item.badgeCount}
-                          </span>
+                        {({ isActive }) => (
+                          <>
+                            {isActive && <span className="absolute inset-y-1.5 left-0 w-1 rounded-r-full bg-teal-400" aria-hidden="true" />}
+                            <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-teal-300' : 'text-slate-200 group-hover:text-teal-200'}`} aria-hidden="true" />
+                            {!narrow && <span className="truncate">{item.label}</span>}
+                            {count > 0 && (
+                              <span className={`rounded-full bg-rose-500 text-[10px] font-semibold text-white ${narrow ? 'absolute right-1 top-1 h-2 w-2' : 'ml-auto px-1.5 py-0.5'}`}>
+                                {narrow ? '' : count}
+                              </span>
+                            )}
+                          </>
                         )}
-                      </>
-                    )}
-                  </NavLink>
-                );
-              })}
+                      </NavLink>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           ))}
-        </div>
+        </nav>
 
-        {/* Sidebar Footer: Standalone Logout Navigation Action */}
-        <div className="p-3 border-t border-slate-200 shrink-0">
+        <div className="shrink-0 space-y-1 border-t border-navy-700 p-3">
+          {!isDrawer && (
+            <button
+              onClick={toggleCollapsed}
+              className={`flex h-9 w-full items-center rounded-lg text-[13px] text-slate-100 hover:bg-navy-700 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400 ${narrow ? 'justify-center' : 'gap-2.5 px-2.5'}`}
+              aria-label={narrow ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={narrow ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {narrow ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+              {!narrow && <span>Collapse</span>}
+            </button>
+          )}
           <button
             onClick={() => setIsLogoutModalOpen(true)}
-            className="w-full h-10 flex items-center space-x-2.5 px-2.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-red-50 hover:text-red-600 transition cursor-pointer"
-            title={!isSidebarOpen ? "Logout" : undefined}
+            className={`flex h-9 w-full items-center rounded-lg text-[13px] text-slate-100 hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400 ${narrow ? 'justify-center' : 'gap-2.5 px-2.5'}`}
+            title={narrow ? 'Logout' : undefined}
           >
-            <LogOut className="w-4 h-4 shrink-0 stroke-[2] text-slate-400" />
-            <span className={`${!isSidebarOpen && 'lg:hidden'} truncate`}>Logout</span>
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            {!narrow && <span>Logout</span>}
           </button>
         </div>
+      </div>
+    );
+  };
+
+  return (
+    // The document is the one page scroller. The shell clips sideways overflow with overflow-x: clip, which (unlike
+    // overflow-x: hidden) does not create a scroll container, so the sidebar and header stay sticky to the viewport.
+    <div className="flex min-h-dvh w-full overflow-x-clip bg-slate-50 font-sans text-slate-800 antialiased">
+      {/* Desktop sidebar: viewport height, stays in place; only its menu scrolls */}
+      <aside className={`sticky top-0 z-40 hidden h-dvh shrink-0 self-start transition-[width] duration-200 lg:block ${isCollapsed ? 'w-[68px]' : 'w-64'}`}>
+        {sidebar(false)}
       </aside>
 
-      {/* MAIN CONTENT AREA */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
-        {/* TOP HEADER */}
-        <header className="h-14 bg-white border-b border-slate-200 px-3 sm:px-4 md:px-6 flex items-center justify-between sticky top-0 z-30 shrink-0 w-full max-w-full">
-          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
-            <button
-              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              className="text-slate-500 hover:text-slate-700 p-2 rounded-lg hover:bg-slate-100 transition cursor-pointer shrink-0"
-              aria-label="Toggle navigation menu"
-            >
-              <Menu className="w-5 h-5" />
+      {/* Mobile drawer */}
+      {isMobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <div className="absolute inset-0 bg-slate-900/60" onClick={() => setIsMobileOpen(false)} aria-hidden="true" />
+          <aside className="absolute inset-y-0 left-0 w-72 shadow-2xl">{sidebar(true)}</aside>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 w-full shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur">
+          <div className={PAGE_COLUMN + ' flex h-14 items-center justify-between'}>
+          <div className="flex min-w-0 items-center gap-2">
+            <button onClick={() => setIsMobileOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" aria-label="Open navigation menu">
+              <Menu className="h-5 w-5" />
             </button>
-            <div className="relative hidden md:block w-56 lg:w-64">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search users, mobile, leads..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-emerald-600 focus:bg-white transition"
-              />
-            </div>
+            {current && (
+              <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
+                <span className="hidden truncate text-slate-400 sm:inline">{current.group.title}</span>
+                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 sm:inline" aria-hidden="true" />
+                <span className="truncate font-semibold text-slate-800">{current.item.label}</span>
+              </nav>
+            )}
           </div>
 
-          <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
-            {/* Live Support Notifications Bell */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+            <span className="hidden rounded-md bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 lg:inline">{formatCurrentISTDateHeader()}</span>
+
             <div className="relative">
               <button
-                onClick={() => setIsNotifDropdownOpen(!isNotifDropdownOpen)}
-                className="relative p-2 text-slate-500 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
-                title="Notifications"
-                aria-label="Support notifications"
+                onClick={() => setIsBellOpen((v) => !v)}
+                className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                aria-label={`Notifications${bellCount ? ` (${bellCount} unread)` : ''}`}
+                aria-expanded={isBellOpen}
               >
-                <Bell className="w-4 h-4 stroke-[2]" />
-                {unreadNotifications.length > 0 && (
-                  <span className="absolute top-1 right-1 w-4 h-4 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center animate-pulse">
-                    {unreadNotifications.length}
+                <Bell className="h-4 w-4" />
+                {bellCount > 0 && (
+                  <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-semibold text-white">
+                    {bellCount > 99 ? '99+' : bellCount}
                   </span>
                 )}
               </button>
-
-              {/* Notification Dropdown Menu */}
-              {isNotifDropdownOpen && (
+              {isBellOpen && (
                 <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setIsNotifDropdownOpen(false)}
-                  />
-                  <div className="absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-80 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 py-2">
-                    <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
-                      <h4 className="text-xs font-bold text-slate-800">Support Notifications</h4>
-                      <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                        {unreadNotifications.length} Unread
-                      </span>
-                    </div>
-                    <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                      {unreadNotifications.length === 0 ? (
-                        <p className="px-4 py-6 text-center text-xs text-slate-400 font-medium">
-                          No pending support notifications
-                        </p>
-                      ) : (
-                        unreadNotifications.map((notif) => (
-                          <div
-                            key={notif._id}
-                            onClick={() => handleNotificationClick(notif)}
-                            className="px-4 py-3 hover:bg-slate-50 cursor-pointer transition flex items-start space-x-3"
-                          >
-                            <div className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
-                            <div className="flex-1 min-w-0">
-                              <p className="text-xs font-bold text-slate-800 truncate">{notif.subject}</p>
-                              <p className="text-[11px] text-slate-500 truncate">From: {notif.userName} ({notif.userMobile})</p>
-                              <span className="text-[10px] text-slate-400 flex items-center space-x-1 mt-1">
-                                <Clock className="w-3 h-3" />
-                                <span>{formatISTTime(notif.createdAt)}</span>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsBellOpen(false)} aria-hidden="true" />
+                  <div className="absolute right-0 z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-sm rounded-xl border border-slate-200 bg-white shadow-raised sm:w-96">
+                    {canSeeSystemAlerts && (
+                      <section>
+                        <h4 className="flex items-center gap-1.5 border-b border-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-800">
+                          <ShieldAlert className="h-3.5 w-3.5 text-rose-600" /> System alerts
+                          <span className="ml-auto text-[11px] font-medium text-slate-400">{systemAlerts.unreadCount || 0} unread</span>
+                        </h4>
+                        <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto">
+                          {(systemAlerts.items || []).length === 0 ? (
+                            <p className="px-4 py-4 text-center text-xs text-slate-400">No unread system alerts</p>
+                          ) : (
+                            systemAlerts.items.map((a) => (
+                              <button key={a._id} onClick={() => openSystemAlert(a)} className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-slate-50">
+                                <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${a.severity === 'CRITICAL' ? 'bg-rose-500' : 'bg-amber-500'}`} />
+                                <span className="min-w-0">
+                                  <span className="block truncate text-xs font-semibold text-slate-800">{a.title}</span>
+                                  <span className="line-clamp-2 block text-[11px] text-slate-500">{a.message}</span>
+                                  <span className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-400"><Clock className="h-3 w-3" />{formatISTTime(a.createdAt)}</span>
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </section>
+                    )}
+                    <section>
+                      <h4 className="flex items-center gap-1.5 border-y border-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-800">
+                        <LifeBuoy className="h-3.5 w-3.5 text-teal-600" /> Support
+                        <span className="ml-auto text-[11px] font-medium text-slate-400">{supportNotifications.length} unread</span>
+                      </h4>
+                      <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto">
+                        {supportNotifications.length === 0 ? (
+                          <p className="px-4 py-4 text-center text-xs text-slate-400">No pending support notifications</p>
+                        ) : (
+                          supportNotifications.map((n) => (
+                            <button key={n._id} onClick={() => openSupportNotification(n)} className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-slate-50">
+                              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                              <span className="min-w-0">
+                                <span className="block truncate text-xs font-semibold text-slate-800">{n.subject}</span>
+                                <span className="block truncate text-[11px] text-slate-500">From: {n.userName} ({n.userMobile})</span>
+                                <span className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-400"><Clock className="h-3 w-3" />{formatISTTime(n.createdAt)}</span>
                               </span>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    <div className="px-4 py-2 border-t border-slate-100 text-center">
-                      <button
-                        onClick={() => { setIsNotifDropdownOpen(false); navigate('/admin/support'); }}
-                        className="text-xs font-semibold text-emerald-600 hover:text-emerald-700 underline cursor-pointer"
-                      >
-                        View Support Tickets →
-                      </button>
-                    </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                      <div className="border-t border-slate-100 px-4 py-2 text-center">
+                        <button onClick={() => { setIsBellOpen(false); navigate('/admin/support'); }} className="text-xs font-semibold text-teal-700 hover:text-teal-800">
+                          Open Support Center
+                        </button>
+                      </div>
+                    </section>
                   </div>
                 </>
               )}
             </div>
 
-            {/* Date Pill (Desktop) */}
-            <div className="hidden lg:flex items-center space-x-2 px-3 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-medium text-slate-600">
-              <span>{formatCurrentISTDateHeader()}</span>
-            </div>
-
-            {/* Admin Profile & Logout */}
-            <div className="flex items-center space-x-2 border-l border-slate-200 pl-2 sm:pl-3">
-              <div className="w-7 h-7 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0">
-                {(currentUser?.ownerName || currentUser?.name || 'S').charAt(0).toUpperCase()}
-              </div>
+            <div className="flex items-center gap-2 border-l border-slate-200 pl-2 sm:pl-3">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy-800 text-xs font-semibold text-white">
+                {(currentUser.ownerName || currentUser.name || 'A').charAt(0).toUpperCase()}
+              </span>
               <div className="hidden sm:block">
-                <p className="text-xs font-bold text-slate-800 leading-tight truncate max-w-[120px]">
-                  {currentUser?.ownerName || currentUser?.name || 'Super Admin'}
-                </p>
-                <p className="text-[10px] text-emerald-600 font-semibold">Active Session</p>
+                <p className="max-w-[140px] truncate text-xs font-semibold leading-tight text-slate-800">{currentUser.ownerName || currentUser.name || 'Admin'}</p>
+                <p className="text-[10px] font-medium text-teal-700">{ROLE_LABELS[role] || 'Admin'}</p>
               </div>
               <button
                 onClick={() => navigate('/admin/account/security')}
                 title="Account Security (change password)"
-                className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer shrink-0"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-teal-50 hover:text-teal-700"
                 aria-label="Account Security"
               >
-                <KeyRound className="w-4 h-4 stroke-[2]" />
+                <KeyRound className="h-4 w-4" />
               </button>
               <button
                 onClick={() => setIsLogoutModalOpen(true)}
                 title="Logout"
-                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition ml-0.5 cursor-pointer shrink-0"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                 aria-label="Logout"
               >
-                <LogOut className="w-4 h-4 stroke-[2]" />
+                <LogOut className="h-4 w-4" />
               </button>
             </div>
           </div>
+          </div>
         </header>
 
-        {/* PAGE BODY */}
-        <main className="flex-1 p-3 sm:p-4 md:p-6 max-w-7xl w-full min-w-0 mx-auto space-y-4 sm:space-y-6">
+        <main className={PAGE_COLUMN + ' flex-1 space-y-5 py-3 sm:py-5 lg:py-6'}>
           <Outlet />
         </main>
       </div>
 
-      {/* LOGOUT CONFIRMATION MODAL */}
       {isLogoutModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 font-sans">
-          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl p-5 sm:p-6 max-w-sm w-full space-y-4">
-            <div className="flex items-center space-x-3 text-red-600 border-b border-slate-100 pb-3">
-              <div className="p-2.5 bg-red-50 rounded-2xl border border-red-100 shrink-0">
-                <LogOut className="w-5 h-5 stroke-[2]" />
-              </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-xl bg-white p-5 shadow-raised" role="dialog" aria-modal="true" aria-labelledby="logout-title">
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                <LogOut className="h-4 w-4" />
+              </span>
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Confirm Logout</h3>
-                <p className="text-xs text-slate-500 font-medium">VEDIXA Admin Panel</p>
+                <h3 id="logout-title" className="text-base font-semibold text-slate-900">Log out?</h3>
+                <p className="text-xs text-slate-500">VEDIXA Control Center</p>
               </div>
             </div>
-
-            <p className="text-xs text-slate-600 leading-relaxed font-medium">
-              Are you sure you want to logout from the VEDIXA Admin Panel? Your active session will be closed.
-            </p>
-
-            <div className="pt-2 flex items-center justify-end space-x-3">
-              <button
-                type="button"
-                onClick={() => setIsLogoutModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
-              >
+            <p className="text-sm text-slate-600">Your session on this device will end.</p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setIsLogoutModalOpen(false)} className="h-9 rounded-lg px-3.5 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50">
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmLogout}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer"
-              >
-                Confirm Logout
+              <button onClick={handleConfirmLogout} className="h-9 rounded-lg bg-rose-600 px-3.5 text-sm font-semibold text-white hover:bg-rose-700">
+                Log out
               </button>
             </div>
           </div>
@@ -510,4 +408,3 @@ export default function AdminLayout() {
     </div>
   );
 }
-

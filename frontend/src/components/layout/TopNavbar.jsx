@@ -243,7 +243,14 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     }, 150);
   };
 
+  // Admin announcements ("admin-" ids) are also saved on the server; a failure there is not shown
+  const saveAdminReads = (ids) => {
+    const adminIds = ids.filter((x) => typeof x === 'string' && x.startsWith('admin-'));
+    if (adminIds.length) dashboardService.markAdminNotificationsRead(adminIds).catch(() => {});
+  };
+
   const handleMarkAsRead = (id) => {
+    if (!readNotifIds.includes(id)) saveAdminReads([id]);
     const nextIds = Array.from(new Set([...readNotifIds, id]));
     setReadNotifIds(nextIds);
     try {
@@ -255,6 +262,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
   const handleMarkAllRead = () => {
     const allIds = notificationsList.map((n) => n.id);
+    saveAdminReads(notificationsList.filter((n) => !n.read).map((n) => n.id));
     setReadNotifIds(allIds);
     try {
       localStorage.setItem('vedixa_read_notifs', JSON.stringify(allIds));
@@ -474,7 +482,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                   <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                     {filteredNotifications.length > 0 ? (
                       filteredNotifications.map((notif) => {
-                        const isRead = readNotifIds.includes(notif.id);
+                        const isRead = notif.read;
                         return (
                           <div
                             key={notif.id}

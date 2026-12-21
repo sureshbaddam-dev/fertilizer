@@ -15,6 +15,7 @@ const restoreHistorySchema = new mongoose.Schema(
       default: 'IN_PROGRESS',
     },
     startedAt: { type: Date, default: Date.now },
+    heartbeatAt: { type: Date },
     completedAt: { type: Date },
     createdByAdminId: { type: String, default: 'SYSTEM' },
     createdByAdminName: { type: String, default: 'System Admin' },

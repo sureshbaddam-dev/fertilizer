@@ -1,8 +1,10 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { getBackupDbConnection } from '../../../config/backupDb.config.js';
 import { getBackupModels } from '../models/backupAtlas.model.js';
 import { getRestoreHistoryModel } from '../models/restoreAtlas.model.js';
-import { assertSnapshotMatchesStats, backupService, loadBackupSnapshotData } from './backup.service.js';
+import { assertSnapshotMatchesStats, backupService, loadBackupSnapshotData, verifyBackupData } from './backup.service.js';
+import { acquireJobLock, RESTORE_LOCK } from './backupJobLock.service.js';
 import { logAdminAuditAction } from './admin.service.js';
 
 // Live Production Models from Main DB (READ-ONLY FOR COMPARISON, INSERT-ONLY FOR RESTORE)
@@ -225,6 +227,17 @@ const loadVerifiedSnapshot = async (backupId) => {
   if (metadata.status !== 'COMPLETED') {
     throw new AppError(`Backup ${backupId} did not complete and cannot be restored.`, HTTP_STATUS.BAD_REQUEST);
   }
+  if (metadata.verification?.status === 'FAILED') {
+    throw new AppError(`Backup ${backupId} failed its integrity check and cannot be restored.`, HTTP_STATUS.BAD_REQUEST);
+  }
+  // Checksummed backups are checked in full before anything is compared or written
+  if ((metadata.formatVersion || 1) >= 2) {
+    try {
+      await verifyBackupData(backupConn, metadata);
+    } catch (err) {
+      throw new AppError(`${err.message}. Nothing was restored.`, HTTP_STATUS.BAD_REQUEST);
+    }
+  }
   const snapshotData = await loadBackupSnapshotData(backupConn, metadata.backupId);
   assertSnapshotMatchesStats(snapshotData, metadata.collectionStats);
 
@@ -241,6 +254,10 @@ const loadVerifiedSnapshot = async (backupId) => {
 const buildRestorePlan = async ({ backupId, targetUserId }) => {
   const { metadata, snapshotData } = await loadVerifiedSnapshot(backupId);
   const isAll = targetUserId === 'ALL';
+  // A shop backup holds one shop only: it can restore that shop, never another one
+  if (metadata.scope === 'SHOP' && !isAll && String(targetUserId) !== String(metadata.targetUserId)) {
+    throw new AppError('This backup holds another shop. Choose that shop, or a full backup.', HTTP_STATUS.BAD_REQUEST);
+  }
   const collections = {};
 
   for (const colName of DEPENDENCY_ORDER) {
@@ -484,8 +501,6 @@ const restoreGroup = async (group) => {
   else await withOptionalTransaction(write);
 };
 
-let isRestoreInProgress = false;
-
 export const restoreService = {
   analyzeBackupForRestore: async ({ backupId, targetUserId = 'ALL' }) => {
     assertTarget(targetUserId);
@@ -564,15 +579,20 @@ export const restoreService = {
       }
     }
 
-    if (isRestoreInProgress) {
-      throw new AppError('A restore is already in progress. Please wait for it to finish.', HTTP_STATUS.CONFLICT);
-    }
-    isRestoreInProgress = true;
-
     let restoreHistory = null;
     let safetyBackupId = '';
     const now = new Date();
-    const restoreId = `RESTORE-${now.toISOString().replace(/[-:T.]/g, '').slice(0, 14)}-${Math.floor(100 + Math.random() * 900)}`;
+    const restoreId = `RESTORE-${now.toISOString().replace(/[-:T.]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    // One restore at a time across all servers; held in the backup database and renewed while it runs
+    const lock = await acquireJobLock(RESTORE_LOCK, restoreId, {
+      onHeartbeat: async (at) => {
+        if (restoreHistory) await getRestoreHistoryModel(await getBackupDbConnection()).updateOne({ restoreId }, { $set: { heartbeatAt: at } });
+      },
+    });
+    if (!lock) {
+      throw new AppError('A restore is already in progress. Please wait for it to finish.', HTTP_STATUS.CONFLICT);
+    }
     const audit = (action, details) => adminUser && logAdminAuditAction({
       adminId: adminUser._id,
       adminName: adminUser.ownerName,
@@ -617,6 +637,7 @@ export const restoreService = {
       const results = new Map();
       const problems = [];
       for (const group of groupByShop(plan, selected)) {
+        lock.assertHeld();
         let isRestored = true;
         try {
           await restoreGroup(group);
@@ -698,7 +719,7 @@ export const restoreService = {
       await audit('DATABASE_RESTORE_FAILED', `Restore ${restoreId} failed: ${err.message}. Pre-restore safety backup: ${safetyBackupId || 'not created'}.`);
       throw err;
     } finally {
-      isRestoreInProgress = false;
+      await lock.release();
     }
   },
 
