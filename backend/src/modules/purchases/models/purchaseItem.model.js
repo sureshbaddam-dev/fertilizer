@@ -68,6 +68,9 @@ const purchaseItemSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    cgstAmount: { type: Number, default: 0 },
+    sgstAmount: { type: Number, default: 0 },
+    igstAmount: { type: Number, default: 0 },
     taxAmount: {
       type: Number,
       default: 0,

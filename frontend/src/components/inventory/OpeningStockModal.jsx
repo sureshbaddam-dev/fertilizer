@@ -3,9 +3,14 @@ import { Package, X, Check, Search, AlertCircle, ShieldCheck, Plus } from 'lucid
 import ProductAvatar from '../ui/ProductAvatar';
 import QuickAddProductDrawer from '../purchases/QuickAddProductDrawer';
 import { productService } from '../../services/productService';
-import { useAuth } from '../../contexts/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from '../../contexts/ToastContext';
+
+const generateOpeningBatchNo = () => {
+  const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const randStr = Math.floor(1000 + Math.random() * 9000);
+  return `OPN-${todayStr}-${randStr}`;
+};
 
 export default function OpeningStockModal({
   isOpen,
@@ -14,28 +19,75 @@ export default function OpeningStockModal({
   initialData = null,
   onSaveSuccess,
 }) {
+  if (!isOpen) return null;
+
+  return (
+    <OpeningStockModalContent
+      key={initialData?._id || 'new-opening-stock'}
+      onClose={onClose}
+      products={products}
+      initialData={initialData}
+      onSaveSuccess={onSaveSuccess}
+    />
+  );
+}
+
+function OpeningStockModalContent({
+  onClose,
+  products = [],
+  initialData = null,
+  onSaveSuccess,
+}) {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
 
   const isEditMode = Boolean(initialData && initialData._id);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedProduct, setSelectedProduct] = useState(null);
+  const resolvedInitialProd = initialData
+    ? initialData.productId && typeof initialData.productId === 'object'
+      ? initialData.productId
+      : products.find((p) => (p._id || p.id) === initialData.productId) || {
+          _id: initialData.productId,
+          name: initialData.productName || 'Product',
+        }
+    : null;
+
+  const [searchQuery, setSearchQuery] = useState(() => resolvedInitialProd?.name || '');
+  const [selectedProduct, setSelectedProduct] = useState(() => resolvedInitialProd);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isAddProductDrawerOpen, setIsAddProductDrawerOpen] = useState(false);
   const [localCreatedProducts, setLocalCreatedProducts] = useState([]);
 
   // Form Fields
-  const [batchNumber, setBatchNumber] = useState('');
-  const [quantity, setQuantity] = useState('');
-  const [purchaseRate, setPurchaseRate] = useState('');
-  const [mrp, setMrp] = useState('');
-  const [saleRate, setSaleRate] = useState('');
-  const [expiryDate, setExpiryDate] = useState('');
-  const [manufacturingDate, setManufacturingDate] = useState('');
-  const [openingDate, setOpeningDate] = useState(new Date().toISOString().split('T')[0]);
-  const [location, setLocation] = useState('Main Godown');
-  const [notes, setNotes] = useState('');
+  const [batchNumber, setBatchNumber] = useState(() =>
+    initialData ? initialData.batchNumber || '' : generateOpeningBatchNo()
+  );
+  const [quantity, setQuantity] = useState(() =>
+    initialData ? String(initialData.initialQuantity ?? initialData.quantity ?? initialData.currentStock ?? '') : ''
+  );
+  const [purchaseRate, setPurchaseRate] = useState(() =>
+    initialData ? String(initialData.purchaseRate ?? initialData.costPrice ?? '') : ''
+  );
+  const [mrp, setMrp] = useState(() =>
+    initialData && initialData.mrp ? String(initialData.mrp) : ''
+  );
+  const [saleRate, setSaleRate] = useState(() =>
+    initialData && (initialData.saleRate || initialData.sellingPrice)
+      ? String(initialData.saleRate || initialData.sellingPrice)
+      : ''
+  );
+  const [expiryDate, setExpiryDate] = useState(() =>
+    initialData && initialData.expiryDate ? new Date(initialData.expiryDate).toISOString().split('T')[0] : ''
+  );
+  const [manufacturingDate, setManufacturingDate] = useState(() =>
+    initialData && initialData.manufacturingDate ? new Date(initialData.manufacturingDate).toISOString().split('T')[0] : ''
+  );
+  const [openingDate, setOpeningDate] = useState(() =>
+    initialData && initialData.openingDate
+      ? new Date(initialData.openingDate).toISOString().split('T')[0]
+      : new Date().toISOString().split('T')[0]
+  );
+  const [location, setLocation] = useState(() => initialData?.location || 'Main Godown');
+  const [notes, setNotes] = useState(() => initialData?.notes || '');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -45,60 +97,6 @@ export default function OpeningStockModal({
     ? Math.max(0, (Number(initialData?.initialQuantity || initialData?.quantity || 0) - Number(initialData?.currentStock ?? 0)))
     : 0;
 
-  const prevIsOpenRef = React.useRef(false);
-  const prevInitialDataIdRef = React.useRef(initialData?._id);
-
-  useEffect(() => {
-    const isJustOpened = isOpen && !prevIsOpenRef.current;
-    const isInitialDataChanged = initialData?._id !== prevInitialDataIdRef.current;
-    prevIsOpenRef.current = isOpen;
-    prevInitialDataIdRef.current = initialData?._id;
-
-    if (isJustOpened || isInitialDataChanged) {
-      if (initialData) {
-        // Populate edit mode
-        const prod = initialData.productId && typeof initialData.productId === 'object'
-          ? initialData.productId
-          : products.find((p) => (p._id || p.id) === initialData.productId) || {
-              _id: initialData.productId,
-              name: initialData.productName || 'Product',
-            };
-
-        setSelectedProduct(prod);
-        setSearchQuery(prod.name || '');
-        setBatchNumber(initialData.batchNumber || '');
-        setQuantity(String(initialData.initialQuantity ?? initialData.quantity ?? initialData.currentStock ?? ''));
-        setPurchaseRate(String(initialData.purchaseRate ?? initialData.costPrice ?? ''));
-        setMrp(initialData.mrp ? String(initialData.mrp) : '');
-        setSaleRate(initialData.saleRate || initialData.sellingPrice ? String(initialData.saleRate || initialData.sellingPrice) : '');
-        setExpiryDate(initialData.expiryDate ? new Date(initialData.expiryDate).toISOString().split('T')[0] : '');
-        setManufacturingDate(initialData.manufacturingDate ? new Date(initialData.manufacturingDate).toISOString().split('T')[0] : '');
-        setOpeningDate(initialData.openingDate ? new Date(initialData.openingDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]);
-        setLocation(initialData.location || 'Main Godown');
-        setNotes(initialData.notes || '');
-      } else if (isJustOpened) {
-        // Reset form for fresh entry
-        setSearchQuery('');
-        setSelectedProduct(null);
-        setIsDropdownOpen(false);
-        setLocalCreatedProducts([]);
-        const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const randStr = Math.floor(1000 + Math.random() * 9000);
-        setBatchNumber(`OPN-${todayStr}-${randStr}`);
-        setQuantity('');
-        setPurchaseRate('');
-        setMrp('');
-        setSaleRate('');
-        setExpiryDate('');
-        setManufacturingDate('');
-        setOpeningDate(new Date().toISOString().split('T')[0]);
-        setLocation('Main Godown');
-        setNotes('');
-        setErrorMessage('');
-      }
-    }
-  }, [isOpen, initialData]);
-
   // Handle ESC key safely (close child drawer first if open, or parent modal)
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -106,16 +104,14 @@ export default function OpeningStockModal({
         if (isAddProductDrawerOpen) {
           e.stopPropagation();
           setIsAddProductDrawerOpen(false);
-        } else if (isOpen) {
+        } else {
           onClose();
         }
       }
     };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [isOpen, isAddProductDrawerOpen, onClose]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAddProductDrawerOpen, onClose]);
 
   // Combine parent products with any locally created products for zero-latency dropdown availability
   const combinedProducts = React.useMemo(() => {
@@ -129,8 +125,6 @@ export default function OpeningStockModal({
     });
     return Array.from(map.values());
   }, [localCreatedProducts, products]);
-
-  if (!isOpen) return null;
 
   // Filter products for autocomplete dropdown
   const searchResults = combinedProducts.filter((p) => {

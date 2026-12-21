@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { authService } from '../services/authService';
 import { normalizeUser } from '../utils/imageUtils';
@@ -8,8 +8,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const queryClient = useQueryClient();
 
-  // Initialize synchronous state from storage
-  const [token, setToken] = useState(() => authService.getAccessToken());
+  // Non-sensitive user profile from persistent cache for instant UI rendering
   const [user, setUser] = useState(() => {
     const raw = authService.getCurrentUser();
     return normalizeUser(raw);
@@ -19,12 +18,9 @@ export function AuthProvider({ children }) {
 
   // Sync state helper
   const applyAuthData = useCallback(
-    (userData, accessToken = null) => {
+    (userData) => {
       const normalized = normalizeUser(userData);
       setUser(normalized);
-      if (accessToken) {
-        setToken(accessToken);
-      }
       if (normalized) {
         queryClient.setQueryData(['user-profile'], { success: true, data: normalized });
       }
@@ -32,48 +28,34 @@ export function AuthProvider({ children }) {
     [queryClient]
   );
 
-  // App startup / bootstrap session check
+  // App startup / bootstrap session check via HttpOnly cookies
   useEffect(() => {
     let isMounted = true;
 
     const bootstrapAuth = async () => {
       try {
-        const storedToken = authService.getAccessToken();
         const storedUser = authService.getCurrentUser();
 
-        if (!storedToken) {
-          if (isMounted) {
-            setUser(null);
-            setToken(null);
-            setIsAuthReady(true);
-          }
-          return;
-        }
-
-        // Set initial normalized user from cache for immediate render
+        // Optimistically set initial normalized user from cache for immediate render
         if (storedUser && isMounted) {
-          applyAuthData(storedUser, storedToken);
+          applyAuthData(storedUser);
         }
 
-        // Validate and refresh session if needed
+        // Validate and refresh session through cookies /me or /refresh
         await authService.initAuth();
 
-        const currentToken = authService.getAccessToken();
         const currentUser = authService.getCurrentUser();
-
         if (isMounted) {
-          if (currentToken && currentUser) {
-            applyAuthData(currentUser, currentToken);
-          } else if (!currentToken) {
+          if (currentUser) {
+            applyAuthData(currentUser);
+          } else {
             setUser(null);
-            setToken(null);
           }
         }
       } catch (err) {
         console.warn('[AuthContext] Session bootstrap error:', err);
         if (isMounted) {
           setUser(null);
-          setToken(null);
         }
       } finally {
         if (isMounted) {
@@ -87,13 +69,11 @@ export function AuthProvider({ children }) {
     // Listen to external auth events (e.g. force logout from 401 interceptor)
     const unsubscribe = authService.subscribe(() => {
       if (!isMounted) return;
-      const curToken = authService.getAccessToken();
       const curUser = authService.getCurrentUser();
-      if (!curToken) {
+      if (!curUser) {
         setUser(null);
-        setToken(null);
-      } else if (curUser) {
-        applyAuthData(curUser, curToken);
+      } else {
+        applyAuthData(curUser);
       }
     });
 
@@ -112,20 +92,17 @@ export function AuthProvider({ children }) {
         if (response.success && response.data) {
           const resData = response.data;
           const userPayload = resData.user || resData;
-          const accessToken = resData.accessToken;
-
-          // Normalize user immediately
           const normalized = normalizeUser(userPayload);
           setUser(normalized);
-          setToken(accessToken || authService.getAccessToken());
           setIsAuthReady(true);
 
-          // Prime React Query caches immediately so downstream queries don't lag
           queryClient.setQueryData(['user-profile'], { success: true, data: normalized });
           try {
-            queryClient.invalidateQueries(['shop-settings-global']);
-            queryClient.invalidateQueries(['my-subscription']);
-          } catch (_e) {}
+            queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+            queryClient.invalidateQueries({ queryKey: ['my-subscription'] });
+          } catch (_e) {
+            /* ignore cache invalidation error */
+          }
         }
         return response;
       } finally {
@@ -144,18 +121,17 @@ export function AuthProvider({ children }) {
         if (response.success && response.data) {
           const resData = response.data;
           const userPayload = resData.user || resData;
-          const accessToken = resData.accessToken;
-
           const normalized = normalizeUser(userPayload);
           setUser(normalized);
-          setToken(accessToken || authService.getAccessToken());
           setIsAuthReady(true);
 
           queryClient.setQueryData(['user-profile'], { success: true, data: normalized });
           try {
-            queryClient.invalidateQueries(['shop-settings-global']);
-            queryClient.invalidateQueries(['my-subscription']);
-          } catch (_e) {}
+            queryClient.invalidateQueries({ queryKey: ['shop-settings-global'] });
+            queryClient.invalidateQueries({ queryKey: ['my-subscription'] });
+          } catch (_e) {
+            /* ignore cache invalidation error */
+          }
         }
         return response;
       } finally {
@@ -172,7 +148,6 @@ export function AuthProvider({ children }) {
       await authService.logout();
     } finally {
       setUser(null);
-      setToken(null);
       queryClient.clear();
       setAuthLoading(false);
     }
@@ -185,18 +160,17 @@ export function AuthProvider({ children }) {
       const normalized = normalizeUser(merged);
       setUser(normalized);
       localStorage.setItem('vedixa_user', JSON.stringify(normalized));
-      localStorage.setItem('mandhi_user', JSON.stringify(normalized));
       queryClient.setQueryData(['user-profile'], { success: true, data: normalized });
     },
     [user, queryClient]
   );
 
-  const isAuthenticated = Boolean(token && user);
+  const isAuthenticated = Boolean(user);
 
   const contextValue = useMemo(
     () => ({
       user,
-      token,
+      token: isAuthenticated ? 'cookie_session' : null,
       isAuthenticated,
       isAuthReady,
       authLoading,
@@ -205,7 +179,7 @@ export function AuthProvider({ children }) {
       logout,
       updateUser,
     }),
-    [user, token, isAuthenticated, isAuthReady, authLoading, login, loginWithGoogle, logout, updateUser]
+    [user, isAuthenticated, isAuthReady, authLoading, login, loginWithGoogle, logout, updateUser]
   );
 
   return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;

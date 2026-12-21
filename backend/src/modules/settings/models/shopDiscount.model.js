@@ -30,6 +30,17 @@ const shopDiscountSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    applicabilityMode: {
+      type: String,
+      enum: ['ALL_PRODUCTS', 'SELECTED_CATEGORIES', 'EXCLUDE_PRODUCT_DISCOUNT'],
+      default: 'ALL_PRODUCTS',
+    },
+    applicableCategories: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Category',
+      },
+    ],
     notes: {
       type: String,
       default: '',

@@ -1,4 +1,3 @@
-import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileQuestion, Home, ArrowLeft } from 'lucide-react';
 import BrandLogo from '../../components/common/BrandLogo';

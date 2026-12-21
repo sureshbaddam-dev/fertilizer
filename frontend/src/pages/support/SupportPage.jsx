@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import PageLayout from '../../components/ui/PageHeaderContainer';
 import HelpSupportHome from './components/HelpSupportHome';

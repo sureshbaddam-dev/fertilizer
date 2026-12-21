@@ -1,13 +1,22 @@
-import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { subscriptionService } from '../../services/subscriptionService';
+import { useAuth } from '../../contexts/AuthContext';
 import SubscriptionRequired from './SubscriptionRequired';
 
 export default function SubscriptionGuard({ children, featureName = 'this feature' }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+
   const { data: subRes, isLoading } = useQuery({
     queryKey: ['my-subscription'],
     queryFn: subscriptionService.getMySubscription,
+    enabled: !isAdmin,
   });
+
+  // Admin and Super Admin accounts maintain unconditional access (matching backend bypass)
+  if (isAdmin) {
+    return children;
+  }
 
   const hasActiveSub = subRes?.data?.hasActiveSubscription || subRes?.hasActiveSubscription || false;
 

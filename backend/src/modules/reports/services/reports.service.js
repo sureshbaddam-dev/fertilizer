@@ -6,28 +6,38 @@ import { Customer } from '../../customers/models/customer.model.js';
 import { CustomerPayment } from '../../customers/models/customerPayment.model.js';
 import { ProductBatch } from '../../products/models/productBatch.model.js';
 import { StockLedger } from '../../purchases/models/stockLedger.model.js';
+import { ShopSettings } from '../../settings/models/shopSettings.model.js';
 import { productService } from '../../products/services/product.service.js';
+import { createSafeSearchRegex } from '../../../utils/regex.utils.js';
+import { keepSameTenant } from '../../../common/tenantScope.js';
+import { SalesReturn } from '../../sales/models/salesReturn.model.js';
+import { PurchaseReturn } from '../../purchases/models/purchaseReturn.model.js';
+import { Product as ProductModel } from '../../products/models/product.model.js';
+import { AppError } from '../../../utils/appError.js';
+import { HTTP_STATUS } from '../../../common/httpStatuses.js';
+import { istDateParts, istStartOf, istEndOf, parseIstDay, REPORT_TIMEZONE } from '../../../utils/istDates.js';
+import { aggregateGst, netRateRows } from './gstReport.service.js';
+import { fromPaise } from '../../../utils/money.js';
 
 export const reportsService = {
   async getBIAnalytics(filters = {}, userId) {
     if (!userId) throw new Error('userId is required');
     const userObjId = new mongoose.Types.ObjectId(userId);
 
+    // Days, months and years are Indian calendar days, whatever the server's timezone.
     const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
+    const { year: currentYear, month: currentMonth, day: currentDay } = istDateParts(now);
 
-    const startOfToday = new Date(currentYear, currentMonth, now.getDate());
-    const endOfToday = new Date(currentYear, currentMonth, now.getDate(), 23, 59, 59, 999);
+    const startOfToday = istStartOf(currentYear, currentMonth, currentDay);
+    const endOfToday = istEndOf(currentYear, currentMonth, currentDay);
 
-    const startOfWeek = new Date(now);
-    startOfWeek.setDate(now.getDate() - 7);
+    const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const startOfMonth = new Date(currentYear, currentMonth, 1);
-    const startOfPrevMonth = new Date(currentYear, currentMonth - 1, 1);
-    const endOfPrevMonth = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
+    const startOfMonth = istStartOf(currentYear, currentMonth, 1);
+    const startOfPrevMonth = istStartOf(currentYear, currentMonth - 1, 1);
+    const endOfPrevMonth = istEndOf(currentYear, currentMonth, 0);
 
-    const startOfYear = new Date(currentYear, 0, 1);
+    const startOfYear = istStartOf(currentYear, 0, 1);
 
     // Parse date period filters if supplied
     let periodStartDate = null;
@@ -42,11 +52,24 @@ export const reportsService = {
       periodStartDate = startOfMonth;
       periodEndDate = endOfToday;
     } else if (filters.dateRange === 'THIS_YEAR') {
+      // Calendar year (1 January); THIS_FINANCIAL_YEAR is the Indian April–March year
       periodStartDate = startOfYear;
       periodEndDate = endOfToday;
+    } else if (filters.dateRange === 'LAST_MONTH') {
+      periodStartDate = startOfPrevMonth;
+      periodEndDate = endOfPrevMonth;
+    } else if (filters.dateRange === 'THIS_FINANCIAL_YEAR') {
+      periodStartDate = istStartOf(currentMonth >= 3 ? currentYear : currentYear - 1, 3, 1);
+      periodEndDate = endOfToday;
     } else if (filters.startDate && filters.endDate) {
-      periodStartDate = new Date(filters.startDate);
-      periodEndDate = new Date(filters.endDate);
+      periodStartDate = parseIstDay(filters.startDate);
+      periodEndDate = parseIstDay(filters.endDate, { end: true });
+      if (!periodStartDate || !periodEndDate) {
+        throw new AppError('Please choose valid start and end dates.', HTTP_STATUS.BAD_REQUEST);
+      }
+      if (periodStartDate > periodEndDate) {
+        throw new AppError('The start date must be on or before the end date.', HTTP_STATUS.BAD_REQUEST);
+      }
     }
 
     // Build base SalesInvoice match query excluding cancelled/void invoices
@@ -56,14 +79,15 @@ export const reportsService = {
     };
 
     if (periodStartDate && periodEndDate) {
-      salesMatch.createdAt = { $gte: periodStartDate, $lte: periodEndDate };
+      salesMatch.date = { $gte: periodStartDate, $lte: periodEndDate };
     }
 
     if (filters.customer && filters.customer !== 'ALL') {
       if (mongoose.Types.ObjectId.isValid(filters.customer)) {
         salesMatch.customerId = new mongoose.Types.ObjectId(filters.customer);
       } else {
-        salesMatch.customerName = new RegExp(filters.customer, 'i');
+        const custRegex = createSafeSearchRegex(filters.customer, 'i', 100, 'Customer filter');
+        if (custRegex) salesMatch.customerName = custRegex;
       }
     }
 
@@ -80,11 +104,12 @@ export const reportsService = {
         catFilter = { userId: userObjId, categoryId: new mongoose.Types.ObjectId(filters.category), isDeleted: { $ne: true } };
       } else {
         const { Category } = await import('../../masters/models/category.model.js');
-        const catDocs = await Category.find({
+        const catRegex = createSafeSearchRegex(filters.category, 'i', 100, 'Category filter');
+        const catDocs = catRegex ? await Category.find({
           userId: userObjId,
-          $or: [{ name: new RegExp(filters.category, 'i') }, { slug: new RegExp(filters.category, 'i') }],
+          $or: [{ name: catRegex }, { slug: catRegex }],
           isDeleted: { $ne: true },
-        }).select('_id').lean().exec();
+        }).select('_id').lean().exec() : [];
         const catIds = catDocs.map((c) => c._id);
         catFilter = { userId: userObjId, categoryId: { $in: catIds }, isDeleted: { $ne: true } };
       }
@@ -110,13 +135,14 @@ export const reportsService = {
       if (mongoose.Types.ObjectId.isValid(filters.supplier)) {
         purchaseMatch.supplierId = new mongoose.Types.ObjectId(filters.supplier);
       } else {
-        const matchingSuppliers = await Supplier.find({
+        const supRegex = createSafeSearchRegex(filters.supplier, 'i', 100, 'Supplier filter');
+        const matchingSuppliers = supRegex ? await Supplier.find({
           userId: userObjId,
           $or: [
-            { name: new RegExp(filters.supplier, 'i') },
-            { companyName: new RegExp(filters.supplier, 'i') },
+            { name: supRegex },
+            { companyName: supRegex },
           ],
-        }).select('_id').lean().exec();
+        }).select('_id').lean().exec() : [];
         const supIds = matchingSuppliers.map((s) => s._id);
         purchaseMatch.supplierId = supIds.length > 0 ? { $in: supIds } : new mongoose.Types.ObjectId();
       }
@@ -125,7 +151,11 @@ export const reportsService = {
     // Build CustomerPayment match query
     const paymentMatch = {
       userId: userObjId,
+      isDeleted: { $ne: true },
     };
+    if (periodStartDate && periodEndDate) {
+      paymentMatch.date = { $gte: periodStartDate, $lte: periodEndDate };
+    }
 
     if (filters.paymentMode && filters.paymentMode !== 'ALL') {
       paymentMatch.paymentMode = filters.paymentMode;
@@ -134,6 +164,83 @@ export const reportsService = {
     if (filters.customer && filters.customer !== 'ALL' && mongoose.Types.ObjectId.isValid(filters.customer)) {
       paymentMatch.customer = new mongoose.Types.ObjectId(filters.customer);
     }
+
+    // Credit notes (sales returns) reduce sales, GST and profit of the period they are issued in.
+    const returnMatch = { userId: userObjId };
+    if (periodStartDate && periodEndDate) returnMatch.date = { $gte: periodStartDate, $lte: periodEndDate };
+    if (salesMatch.customerId) returnMatch.customerId = salesMatch.customerId;
+    else if (salesMatch.customerName) returnMatch.customerName = salesMatch.customerName;
+    if (salesMatch['items.productId']) returnMatch['items.productId'] = salesMatch['items.productId'];
+    // Supplier returns of the period that gave GST back: they reduce the purchase GST (input tax)
+    const purchaseReturnMatch = { userId: userObjId, taxAmount: { $gt: 0 } };
+    if (periodStartDate && periodEndDate) purchaseReturnMatch.returnDate = { $gte: periodStartDate, $lte: periodEndDate };
+    if (purchaseMatch.supplierId) purchaseReturnMatch.supplierId = purchaseMatch.supplierId;
+    if (purchaseMatch._id) purchaseReturnMatch.purchaseId = purchaseMatch._id;
+    const returnBase = [{ $match: returnMatch }];
+    if (salesMatch.paymentMode) {
+      returnBase.push(
+        { $lookup: { from: 'salesinvoices', localField: 'invoiceId', foreignField: '_id', as: 'bill' } },
+        keepSameTenant('bill', userObjId),
+        { $match: { 'bill.0.paymentMode': salesMatch.paymentMode } }
+      );
+    }
+    const returnPipeline = [...returnBase];
+    returnPipeline.push({
+      $facet: {
+        totals: [
+          {
+            $group: {
+              _id: null,
+              count: { $sum: 1 },
+              total: { $sum: '$totalAmount' },
+              taxable: { $sum: '$taxableAmount' },
+              tax: { $sum: '$taxAmount' },
+            },
+          },
+        ],
+        // What the returned goods cost, so profit gives back only the margin
+        cost: [
+          { $unwind: '$items' },
+          { $unwind: '$items.batchAllocations' },
+          { $lookup: { from: 'productbatches', localField: 'items.batchAllocations.batchId', foreignField: '_id', as: 'batch' } },
+          keepSameTenant('batch', userObjId),
+          {
+            $group: {
+              _id: null,
+              cost: { $sum: { $multiply: ['$items.batchAllocations.quantity', { $ifNull: [{ $first: '$batch.purchaseRate' }, 0] }] } },
+            },
+          },
+        ],
+      },
+    });
+
+    // Old bill lines may have no batch cost. Their cost falls back to the product's
+    // first batch (opening stock first, then oldest), then to the product's default
+    // purchase rate. These two small tables are built once, only for the products
+    // that need them. A lookup per bill line took 97% of the report time.
+    const fallbackProductIds = (await SalesInvoice.aggregate([
+      { $match: salesMatch },
+      { $unwind: '$items' },
+      { $match: { 'items.batchAllocations': { $not: { $elemMatch: { purchaseRate: { $gt: 0 } } } } } },
+      { $group: { _id: '$items.productId' } },
+    ])).map((x) => x._id).filter(Boolean);
+    const [fallbackProducts, fallbackBatches] = fallbackProductIds.length
+      ? await Promise.all([
+        ProductModel.find({ userId: userObjId, _id: { $in: fallbackProductIds } }).select('defaultPurchaseRate').lean().exec(),
+        ProductBatch.aggregate([
+          { $match: { userId: userObjId, productId: { $in: fallbackProductIds }, purchaseRate: { $gt: 0 } } },
+          { $sort: { isOpeningStock: -1, createdAt: 1 } },
+          { $group: { _id: '$productId', purchaseRate: { $first: '$purchaseRate' } } },
+        ]),
+      ])
+      : [[], []];
+    // Value for this line's product from a table, or nothing when the product is not in it.
+    const pickForLineProduct = (ids, values) => ({
+      $let: {
+        vars: { i: { $indexOfArray: [{ $literal: ids }, '$items.productId'] } },
+        in: { $cond: [{ $gte: ['$$i', 0] }, { $arrayElemAt: [{ $literal: values }, '$$i'] }, '$$REMOVE'] },
+      },
+    });
 
     const [
       salesHeaderFacetResult,
@@ -145,6 +252,10 @@ export const reportsService = {
       validPaymentResult,
       openingStockBatchResult,
       openingStockLedgerResult,
+      shopSettingsResult,
+      salesReturnResult,
+      purchaseReturnResult,
+      gstHeads,
     ] = await Promise.all([
       // 1a. SalesInvoice Header-Level MongoDB Facet Aggregation Pipeline
       SalesInvoice.aggregate([
@@ -152,34 +263,54 @@ export const reportsService = {
         {
           $facet: {
             todaySales: [
-              { $match: { createdAt: { $gte: startOfToday, $lte: endOfToday } } },
+              { $match: { date: { $gte: startOfToday, $lte: endOfToday } } },
               { $group: { _id: null, total: { $sum: '$totalAmount' } } },
             ],
             weeklySales: [
-              { $match: { createdAt: { $gte: startOfWeek } } },
+              { $match: { date: { $gte: startOfWeek } } },
               { $group: { _id: null, total: { $sum: '$totalAmount' } } },
             ],
             monthlySales: [
-              { $match: { createdAt: { $gte: startOfMonth } } },
+              { $match: { date: { $gte: startOfMonth } } },
               { $group: { _id: null, total: { $sum: '$totalAmount' } } },
             ],
             prevMonthlySales: [
-              { $match: { createdAt: { $gte: startOfPrevMonth, $lte: endOfPrevMonth } } },
+              { $match: { date: { $gte: startOfPrevMonth, $lte: endOfPrevMonth } } },
               { $group: { _id: null, total: { $sum: '$totalAmount' } } },
             ],
             yearlySales: [
-              { $match: { createdAt: { $gte: startOfYear } } },
+              { $match: { date: { $gte: startOfYear } } },
               { $group: { _id: null, total: { $sum: '$totalAmount' } } },
             ],
             totalSales: [
               {
                 $group: {
                   _id: null,
-                  taxableSalesVal: { $sum: { $ifNull: ['$subtotal', { $subtract: ['$totalAmount', '$taxAmount'] }] } },
+                  taxableSalesVal: { $sum: { $ifNull: ['$taxableAmount', { $ifNull: ['$subtotal', { $subtract: ['$totalAmount', '$taxAmount'] }] }] } },
+                  taxableWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        { $ifNull: ['$taxableAmount', { $ifNull: ['$subtotal', { $subtract: ['$totalAmount', '$taxAmount'] }] }] },
+                        0,
+                      ],
+                    },
+                  },
                   totalGstCollected: { $sum: { $ifNull: ['$taxAmount', 0] } },
+                  grossSalesWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        { $ifNull: ['$totalAmount', '$subtotal'] },
+                        0,
+                      ],
+                    },
+                  },
                   grandTotalVal: { $sum: '$totalAmount' },
                   totalSalesVal: { $sum: { $ifNull: ['$totalAmount', '$subtotal'] } },
                   totalPaid: { $sum: '$paidAmount' },
+                  // Walk-in bills have no payment record; their money exists only on the bill
+                  walkInPaid: { $sum: { $cond: [{ $ifNull: ['$customerId', false] }, 0, { $ifNull: ['$paidAmount', 0] }] } },
                   totalDue: { $sum: '$dueAmount' },
                   totalInvoices: { $sum: 1 },
                 },
@@ -200,13 +331,13 @@ export const reportsService = {
               { $limit: 10 },
             ],
             recentSales: [
-              { $sort: { createdAt: -1 } },
+              { $sort: { date: -1, createdAt: -1 } },
               { $limit: 10 },
               {
                 $project: {
                   id: '$_id',
                   docNo: { $ifNull: ['$invoiceNumber', 'INV-000'] },
-                  date: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                  date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: REPORT_TIMEZONE } },
                   party: { $ifNull: ['$customerName', 'Walk-in Customer'] },
                   amount: { $ifNull: ['$totalAmount', '$subtotal'] },
                   status: { $ifNull: ['$status', 'Paid'] },
@@ -214,10 +345,12 @@ export const reportsService = {
               },
             ],
             dailySalesTrend: [
-              { $match: { createdAt: { $gte: startOfMonth, $lte: endOfToday } } },
+              ...(periodStartDate && periodEndDate
+                ? [{ $match: { date: { $gte: periodStartDate, $lte: periodEndDate } } }]
+                : [{ $match: { date: { $gte: startOfMonth, $lte: endOfToday } } }]),
               {
                 $group: {
-                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: REPORT_TIMEZONE } },
                   sales: { $sum: '$totalAmount' },
                   count: { $sum: 1 },
                 },
@@ -233,45 +366,9 @@ export const reportsService = {
         { $match: salesMatch },
         { $unwind: { path: '$items', preserveNullAndEmptyArrays: false } },
         {
-          $lookup: {
-            from: 'products',
-            let: { pId: '$items.productId' },
-            pipeline: [
-              {
-                $match: {
-                  $expr: {
-                    $eq: [{ $toString: '$_id' }, { $toString: '$$pId' }],
-                  },
-                },
-              },
-            ],
-            as: 'productDoc',
-          },
-        },
-        {
-          $lookup: {
-            from: 'productbatches',
-            let: { pId: '$items.productId', bNum: '$items.batchNumber' },
-            pipeline: [
-              {
-                $match: {
-                  $expr: {
-                    $and: [
-                      {
-                        $or: [
-                          { $and: [{ $ne: ['$$bNum', ''] }, { $ne: ['$$bNum', null] }, { $eq: ['$batchNumber', '$$bNum'] }] },
-                          { $eq: [{ $toString: '$productId' }, { $toString: '$$pId' }] },
-                        ],
-                      },
-                      { $gt: ['$purchaseRate', 0] },
-                    ],
-                  },
-                },
-              },
-              { $sort: { isOpeningStock: -1, createdAt: 1 } },
-              { $limit: 1 },
-            ],
-            as: 'matchedBatchDoc',
+          $addFields: {
+            productDoc: [{ defaultPurchaseRate: pickForLineProduct(fallbackProducts.map((p) => p._id), fallbackProducts.map((p) => p.defaultPurchaseRate ?? 0)) }],
+            matchedBatchDoc: [{ purchaseRate: pickForLineProduct(fallbackBatches.map((b) => b._id), fallbackBatches.map((b) => b.purchaseRate)) }],
           },
         },
         {
@@ -387,13 +484,14 @@ export const reportsService = {
                   },
                 },
               },
-              { $sort: { salesValue: -1 } },
+              { $sort: { salesValue: -1, _id: 1 } },
               { $limit: 10 },
             ],
             monthlySalesTrend: [
+              { $match: { date: { $gte: startOfYear, $lte: endOfToday } } },
               {
                 $group: {
-                  _id: { $month: '$createdAt' },
+                  _id: { $month: { date: '$date', timezone: REPORT_TIMEZONE } },
                   sales: {
                     $sum: '$resolvedItemRevenue',
                   },
@@ -407,7 +505,7 @@ export const reportsService = {
             yearlySalesTrend: [
               {
                 $group: {
-                  _id: { $year: '$createdAt' },
+                  _id: { $year: { date: '$date', timezone: REPORT_TIMEZONE } },
                   sales: {
                     $sum: '$resolvedItemRevenue',
                   },
@@ -438,6 +536,7 @@ export const reportsService = {
             as: 'supplierDoc',
           },
         },
+        keepSameTenant('supplierDoc', userObjId),
         {
           $addFields: {
             resolvedSupplierName: {
@@ -478,6 +577,26 @@ export const reportsService = {
                   totalPaid: { $sum: '$paidAmount' },
                   totalDue: { $sum: '$dueAmount' },
                   totalBills: { $sum: 1 },
+                  taxablePurchaseVal: { $sum: { $subtract: ['$totalInvoiceAmount', { $ifNull: ['$taxAmount', 0] }] } },
+                  taxableWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        { $subtract: ['$totalInvoiceAmount', { $ifNull: ['$taxAmount', 0] }] },
+                        0,
+                      ],
+                    },
+                  },
+                  totalGstPaid: { $sum: { $ifNull: ['$taxAmount', 0] } },
+                  grossPurchaseWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        '$totalInvoiceAmount',
+                        0,
+                      ],
+                    },
+                  },
                 },
               },
             ],
@@ -492,6 +611,26 @@ export const reportsService = {
                   totalPaid: { $sum: '$paidAmount' },
                   totalDue: { $sum: '$dueAmount' },
                   totalBills: { $sum: 1 },
+                  taxablePurchaseVal: { $sum: { $subtract: ['$totalInvoiceAmount', { $ifNull: ['$taxAmount', 0] }] } },
+                  taxableWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        { $subtract: ['$totalInvoiceAmount', { $ifNull: ['$taxAmount', 0] }] },
+                        0,
+                      ],
+                    },
+                  },
+                  totalGstPaid: { $sum: { $ifNull: ['$taxAmount', 0] } },
+                  grossPurchaseWithGstVal: {
+                    $sum: {
+                      $cond: [
+                        { $gt: [{ $ifNull: ['$taxAmount', 0] }, 0] },
+                        '$totalInvoiceAmount',
+                        0,
+                      ],
+                    },
+                  },
                 },
               },
             ],
@@ -518,7 +657,7 @@ export const reportsService = {
                 $project: {
                   id: '$_id',
                   docNo: { $ifNull: ['$purchaseNumber', { $ifNull: ['$supplierInvoiceNumber', 'PUR-000'] }] },
-                  date: { $dateToString: { format: '%Y-%m-%d', date: '$resolvedDate' } },
+                  date: { $dateToString: { format: '%Y-%m-%d', date: '$resolvedDate', timezone: REPORT_TIMEZONE } },
                   party: '$resolvedSupplierName',
                   amount: { $ifNull: ['$totalInvoiceAmount', 0] },
                   status: { $cond: [{ $gt: ['$dueAmount', 0] }, 'Due', 'Paid'] },
@@ -529,7 +668,7 @@ export const reportsService = {
               { $match: { resolvedDate: { $gte: startOfYear, $lte: endOfToday } } },
               {
                 $group: {
-                  _id: { $month: '$resolvedDate' },
+                  _id: { $month: { date: '$resolvedDate', timezone: REPORT_TIMEZONE } },
                   purchase: { $sum: '$totalInvoiceAmount' },
                   paid: { $sum: '$paidAmount' },
                 },
@@ -542,7 +681,7 @@ export const reportsService = {
                 : [{ $match: { resolvedDate: { $gte: startOfMonth, $lte: endOfToday } } }]),
               {
                 $group: {
-                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$resolvedDate' } },
+                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$resolvedDate', timezone: REPORT_TIMEZONE } },
                   purchase: { $sum: '$totalInvoiceAmount' },
                   count: { $sum: 1 },
                 },
@@ -553,8 +692,8 @@ export const reportsService = {
         },
       ]),
 
-      // 3. Product Inventory from Authoritative Product Service
-      productService.getAllProducts({ includeInactive: 'true' }, userId),
+      // 3. Lean Product Inventory Snapshot (skips unnecessary populate/count/GST formatting overhead)
+      productService.getProductsInventorySnapshot(userId),
 
       // 4. Customer MongoDB Aggregation Pipeline
       Customer.aggregate([
@@ -590,6 +729,7 @@ export const reportsService = {
             as: 'linkedInvoice',
           },
         },
+        keepSameTenant('linkedInvoice', userObjId),
         {
           $match: {
             $or: [
@@ -665,11 +805,44 @@ export const reportsService = {
           },
         },
       ]),
+
+      // 9. Shop Settings for Tax Model & State Resolution
+      ShopSettings.findOne({ userId: userObjId }).select('gstType isGstEnabled gstNumber state').lean().exec(),
+
+      // 10. Credit notes of the period
+      SalesReturn.aggregate(returnPipeline),
+
+      // 11. Supplier returns of the period that carried GST
+      PurchaseReturn.aggregate([
+        { $match: purchaseReturnMatch },
+        { $group: { _id: null, value: { $sum: '$returnValue' }, tax: { $sum: '$taxAmount' } } },
+      ]),
+
+      // 12. GST heads as stored on each document (never re-split with today's shop setting)
+      aggregateGst({
+        userObjId,
+        salesMatch,
+        creditNoteStages: returnBase,
+        purchaseMatch,
+        purchaseRange: periodStartDate && periodEndDate ? { from: periodStartDate, to: periodEndDate } : null,
+        supplierReturnMatch: purchaseReturnMatch,
+      }),
     ]);
+
+    const returnTotals = salesReturnResult?.[0]?.totals?.[0] || {};
+    const toMoney = (v) => Math.round(Number(v || 0) * 100) / 100;
+    const salesReturns = {
+      count: returnTotals.count || 0,
+      totalAmount: toMoney(returnTotals.total),
+      taxableAmount: toMoney(returnTotals.taxable),
+      taxAmount: toMoney(returnTotals.tax),
+      costOfGoods: toMoney(salesReturnResult?.[0]?.cost?.[0]?.cost),
+    };
 
     const salesDataObj = { ...(salesHeaderFacetResult[0] || {}), ...(salesItemFacetResult[0] || {}) };
     const purchaseDataObj = purchaseFacetResult[0] || {};
     const allProductsList = productServiceResult?.products || [];
+    const gstType = shopSettingsResult?.gstType || 'CGST_SGST';
 
     const totalInvoicesCount = salesDataObj.totalSales?.[0]?.totalInvoices || 0;
 
@@ -678,8 +851,8 @@ export const reportsService = {
     const monthlySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.monthlySales?.[0]?.total || 0) : 0);
     const prevMonthlySales = Math.round(salesDataObj.prevMonthlySales?.[0]?.total || 0);
     const yearlySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.yearlySales?.[0]?.total || 0) : 0);
-    const totalSalesVal = Math.round(totalInvoicesCount > 0 ? (salesDataObj.totalSales?.[0]?.totalSalesVal || 0) : 0);
-    const totalSalesPaid = Math.round(totalInvoicesCount > 0 ? (salesDataObj.totalSales?.[0]?.totalPaid || 0) : 0);
+    const grossSalesBeforeReturns = Math.round(totalInvoicesCount > 0 ? (salesDataObj.totalSales?.[0]?.totalSalesVal || 0) : 0);
+    const totalSalesVal = Math.round(grossSalesBeforeReturns - salesReturns.totalAmount);
 
     const todayPurchase = Math.round(purchaseDataObj.todayPurchase?.[0]?.total || 0);
     const weeklyPurchase = Math.round(purchaseDataObj.weeklyPurchase?.[0]?.total || 0);
@@ -730,8 +903,9 @@ export const reportsService = {
         userId: userObjId,
         status: { $ne: 'Cancelled' },
         isDeleted: { $ne: true },
+        dueAmount: { $gt: 0 },
       })
-        .select('_id invoiceNumber customerId customerName customerMobile totalAmount paidAmount dueAmount status')
+        .select('_id invoiceNumber customerId customerName customerMobile dueAmount')
         .lean()
         .exec(),
     ]);
@@ -803,12 +977,17 @@ export const reportsService = {
 
     // Total Collections is calculated dynamically from valid CustomerPayment records or valid bill payments
     const validPaymentsCollection = Math.round(validPaymentResult[0]?.totalCollection || 0);
-    const totalCollection = Math.round(totalInvoicesCount > 0 ? Math.max(totalSalesPaid, validPaymentsCollection) : validPaymentsCollection);
+    // Money received = payment records (customer accounts, including money paid at
+    // billing) + money paid on walk-in bills. Taking the larger of the two, as before,
+    // dropped one of them.
+    const walkInPaid = totalInvoicesCount > 0 ? Number(salesDataObj.totalSales?.[0]?.walkInPaid || 0) : 0;
+    const totalCollection = Math.round(validPaymentsCollection + walkInPaid);
 
     // Accurate COGS and Gross Profit calculation using FIFO layers
-    const totalCOGS = totalInvoicesCount > 0 ? Math.round(salesDataObj.totalProfit?.[0]?.totalCOGS || 0) : 0;
+    const billCOGS = Number(salesDataObj.totalProfit?.[0]?.totalCOGS || 0);
+    const billGrossProfit = Number(salesDataObj.totalProfit?.[0]?.totalGrossProfit ?? (grossSalesBeforeReturns - billCOGS));
     const totalGrossProfit = totalInvoicesCount > 0
-      ? Math.round(salesDataObj.totalProfit?.[0]?.totalGrossProfit ?? (totalSalesVal - totalCOGS))
+      ? Math.round(billGrossProfit - (salesReturns.taxableAmount - salesReturns.costOfGoods))
       : 0;
 
     // Total Business Opening Stock Value derived from authoritative product batches or batch aggregates
@@ -982,17 +1161,134 @@ export const reportsService = {
       },
     ];
 
+    const billSalesTax = Number(salesDataObj.totalSales?.[0]?.totalGstCollected || 0);
+    const totalSalesTax = Math.round((billSalesTax - salesReturns.taxAmount) * 100) / 100;
+    const billTaxableVal = billSalesTax > 0
+      ? Number(salesDataObj.totalSales?.[0]?.taxableWithGstVal || salesDataObj.totalSales?.[0]?.taxableSalesVal || 0)
+      : Number(salesDataObj.totalSales?.[0]?.taxableSalesVal || 0);
+    const salesTaxableVal = Math.round((billTaxableVal - salesReturns.taxableAmount) * 100) / 100;
+    const salesGrossVal = billSalesTax > 0
+      ? Math.round((Number(salesDataObj.totalSales?.[0]?.grossSalesWithGstVal || (billTaxableVal + billSalesTax)) - salesReturns.totalAmount) * 100) / 100
+      : totalSalesVal;
+
+    // GST given back on supplier returns is deducted, as credit notes are for sales
+    const purchaseReturnTax = toMoney(purchaseReturnResult?.[0]?.tax);
+    const purchaseReturnNet = toMoney(Number(purchaseReturnResult?.[0]?.value || 0) - Number(purchaseReturnResult?.[0]?.tax || 0));
+    const billPurchaseTax = isPeriodFiltered
+      ? Math.round(Number(purchaseDataObj.periodPurchase?.[0]?.totalGstPaid || 0) * 100) / 100
+      : Math.round(Number(purchaseDataObj.allTimePurchase?.[0]?.totalGstPaid || 0) * 100) / 100;
+    const totalPurchaseTax = Math.max(0, Math.round((billPurchaseTax - purchaseReturnTax) * 100) / 100);
+    const billPurchaseTaxableVal = isPeriodFiltered
+      ? (billPurchaseTax > 0
+          ? Math.round(Number(purchaseDataObj.periodPurchase?.[0]?.taxableWithGstVal || purchaseDataObj.periodPurchase?.[0]?.taxablePurchaseVal || 0) * 100) / 100
+          : Math.round(Number(purchaseDataObj.periodPurchase?.[0]?.taxablePurchaseVal || 0) * 100) / 100)
+      : (billPurchaseTax > 0
+          ? Math.round(Number(purchaseDataObj.allTimePurchase?.[0]?.taxableWithGstVal || purchaseDataObj.allTimePurchase?.[0]?.taxablePurchaseVal || 0) * 100) / 100
+          : Math.round(Number(purchaseDataObj.allTimePurchase?.[0]?.taxablePurchaseVal || 0) * 100) / 100);
+    // Returns that gave GST back also reduce the taxable and gross purchases that carried GST
+    const purchaseTaxableVal = billPurchaseTax > 0
+      ? Math.max(0, Math.round((billPurchaseTaxableVal - purchaseReturnNet) * 100) / 100)
+      : billPurchaseTaxableVal;
+    const billPurchaseGrossWithGst = Number((isPeriodFiltered ? purchaseDataObj.periodPurchase : purchaseDataObj.allTimePurchase)?.[0]?.grossPurchaseWithGstVal || 0);
+    const purchaseGrossVal = billPurchaseTax > 0
+      ? Math.max(0, Math.round(((billPurchaseGrossWithGst || (billPurchaseTaxableVal + billPurchaseTax)) - purchaseReturnNet - purchaseReturnTax) * 100) / 100)
+      : (isPeriodFiltered ? totalPurchaseVal : allTimePurchaseVal);
+
+    // Tax heads exactly as stored on each invoice, credit note, purchase and supplier return.
+    // The shop's current GST type is NOT used to split them (a shop may have changed it, and
+    // purchases from another state are IGST even when the shop sells locally).
+    const headsNet = (docs, returns) => ({
+      cgst: fromPaise(docs.cgst - returns.cgst),
+      sgst: fromPaise(docs.sgst - returns.sgst),
+      igst: fromPaise(docs.igst - returns.igst),
+    });
+    const salesHeads = headsNet(gstHeads.sales.totals, gstHeads.creditNotes.totals);
+    const purchaseHeadsRaw = headsNet(gstHeads.purchases.totals, gstHeads.supplierReturns.totals);
+    const salesCgst = salesHeads.cgst;
+    const salesSgst = salesHeads.sgst;
+    const salesIgst = salesHeads.igst;
+    const purchaseCgst = Math.max(0, purchaseHeadsRaw.cgst);
+    const purchaseSgst = Math.max(0, purchaseHeadsRaw.sgst);
+    const purchaseIgst = Math.max(0, purchaseHeadsRaw.igst);
+
+    const hasSalesTax = totalSalesTax > 0;
+    const hasPurchaseTax = totalPurchaseTax > 0;
+    const hasTaxData = hasSalesTax || hasPurchaseTax;
+
+    // Which head columns the printed/exported report needs
+    const hasIgstHead = salesIgst > 0 || purchaseIgst > 0;
+    const hasLocalHeads = salesCgst + salesSgst + purchaseCgst + purchaseSgst > 0;
+    const isIgst = hasTaxData ? hasIgstHead && !hasLocalHeads : gstType === 'IGST';
+    const hasMixedHeads = hasIgstHead && hasLocalHeads;
+
+    const netTaxLiability = hasSalesTax && !hasPurchaseTax
+      ? totalSalesTax
+      : (hasSalesTax && hasPurchaseTax ? Math.max(0, Math.round((totalSalesTax - totalPurchaseTax) * 100) / 100) : 0);
+    const itcSurplus = hasPurchaseTax && !hasSalesTax
+      ? totalPurchaseTax
+      : (hasSalesTax && hasPurchaseTax ? Math.max(0, Math.round((totalPurchaseTax - totalSalesTax) * 100) / 100) : 0);
+
+    // Rate-wise sales GST, net of the credit notes of the same period and rate
+    const salesRatesBreakdown = netRateRows(gstHeads.sales.rates, gstHeads.creditNotes.rates)
+      .filter((r) => r.net.totalTax !== 0 || r.returns.totalTax !== 0 || Number(r.rate || 0) > 0)
+      .map((r) => ({
+        rate: r.rate === null ? null : Number(r.rate),
+        taxableAmount: r.net.taxableAmount,
+        cgst: r.net.cgst,
+        sgst: r.net.sgst,
+        igst: r.net.igst,
+        totalTax: r.net.totalTax,
+        grossAmount: r.net.grossAmount,
+        creditNoteTax: r.returns.totalTax,
+        itemsCount: r.lines,
+      }));
+
+    const gstSummary = {
+      hasTaxData,
+      hasSalesTax,
+      hasPurchaseTax,
+      gstType,
+      isIgst,
+      hasMixedHeads,
+      sales: {
+        taxableAmount: salesTaxableVal,
+        cgst: salesCgst,
+        sgst: salesSgst,
+        igst: salesIgst,
+        totalTax: totalSalesTax,
+        grossAmount: salesGrossVal,
+        ratesBreakdown: salesRatesBreakdown,
+        creditNotes: salesReturns,
+      },
+      purchases: {
+        taxableAmount: purchaseTaxableVal,
+        cgst: purchaseCgst,
+        sgst: purchaseSgst,
+        igst: purchaseIgst,
+        totalTax: totalPurchaseTax,
+        grossAmount: purchaseGrossVal,
+        // Supplier returns that gave GST back (already deducted above)
+        supplierReturns: { taxableAmount: purchaseReturnNet, taxAmount: purchaseReturnTax },
+      },
+      netTaxLiability,
+      itcSurplus,
+    };
+
     return {
+      gstSummary,
       sales: {
         todaySales,
         weeklySales,
         monthlySales,
         yearlySales,
         totalSales: totalSalesVal,
+        grossSalesBeforeReturns,
+        salesReturns,
         totalCollection,
         outstandingCollection: totalCustomerDues,
         salesGrowth: salesGrowthPct,
         avgBillValue,
+        gstSummary,
         charts: {
           dailySalesTrend,
           monthlySalesTrend,
@@ -1020,6 +1316,7 @@ export const reportsService = {
         amountPaid: totalPurchasePaid,
         outstandingPayables: finalSupplierOutstanding,
         purchaseGrowth: purchaseGrowthPct,
+        gstSummary,
         charts: {
           purchaseTrend: (purchaseDataObj.dailyPurchaseTrend || []).map((d) => ({
             date: d._id,
@@ -1053,6 +1350,7 @@ export const reportsService = {
         supplierOutstanding: finalSupplierOutstanding,
         supplierDues: finalSupplierOutstanding,
         advanceCollections: totalAdvanceCollections,
+        gstSummary,
         businessHealth: {
           status: businessHealthStatus,
           score: businessHealthScore,

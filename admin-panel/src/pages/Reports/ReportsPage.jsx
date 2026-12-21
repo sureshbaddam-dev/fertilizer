@@ -28,19 +28,27 @@ export default function ReportsPage() {
     fetchReports();
   }, [reportType]);
 
+  const sanitizeCsvCell = (val) => {
+    const raw = String(val ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(raw.trimStart()) ? `'${raw}` : raw;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
   const handleExportCSV = () => {
     if (!data || data.length === 0) return alert('No data available to export');
     const keys = Object.keys(data[0] || {}).filter((k) => typeof data[0][k] !== 'object');
-    const headerRow = keys.join(',');
-    const rows = data.map((row) => keys.map((k) => `"${String(row[k] || '').replace(/"/g, '""')}"`).join(','));
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headerRow, ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const headerRow = keys.map((k) => sanitizeCsvCell(k)).join(',');
+    const rows = data.map((row) => keys.map((k) => sanitizeCsvCell(row[k])).join(','));
+    const csvContent = [headerRow, ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `REPORT_${reportType}_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     link.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (

@@ -100,12 +100,16 @@ export const uploadProductImage = asyncHandler(async (req, res) => {
       sha256,
       originalFileName: req.file.originalname || '',
       userId: req.user._id,
+      // A background-removed cutout keeps its link to the untouched original
+      extraContext: req.file.libraryContext,
     });
   } catch (err) {
     logger.warn({ err }, 'Could not enrich Cloudinary asset context metadata');
   }
 
-  return sendSuccess(res, 'Product image uploaded successfully', { imageUrl, cloudinaryPublicId, sha256 }, HTTP_STATUS.OK);
+  const data = { imageUrl, cloudinaryPublicId, sha256 };
+  if (req.file.originalImageUrl) data.originalImageUrl = req.file.originalImageUrl;
+  return sendSuccess(res, 'Product image uploaded successfully', data, HTTP_STATUS.OK);
 });
 
 export const searchCloudinaryProductImages = asyncHandler(async (req, res) => {

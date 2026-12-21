@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { X, CheckCircle2, DollarSign, Trash2, AlertTriangle } from 'lucide-react';

@@ -1,38 +1,36 @@
-import React from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useT } from '../../i18n';
 import {
   Settings,
   Store,
   Tag,
   Receipt,
   Database,
-  Users,
   Bell,
-  HardDrive,
   Lock,
   Sliders,
   ChevronRight,
   ArrowLeft,
-  Archive,
   ShieldCheck,
   User,
 } from 'lucide-react';
 
 const SETTINGS_TABS = [
-  { name: 'User Profile', path: '/settings/user-profile', icon: User },
-  { name: 'Shop Profile', path: '/settings/shop', icon: Store },
-  { name: 'Shop Discount', path: '/settings/shop-discount', icon: Tag },
-  { name: 'Taxes & GST', path: '/settings/taxes', icon: Receipt },
-  { name: 'Security', path: '/settings/security', icon: Lock },
-  { name: 'Preferences', path: '/settings/preferences', icon: Sliders },
-  { name: 'Master Data', path: '/settings/master-data', icon: Database },
-  { name: 'Notifications', path: '/settings/notifications', icon: Bell },
-  { name: 'Legal & Policies', path: '/settings/legal', icon: ShieldCheck },
+  { name: 'User Profile', labelKey: 'settings.userProfile', path: '/settings/user-profile', icon: User },
+  { name: 'Shop Profile', labelKey: 'settings.shopProfile', path: '/settings/shop', icon: Store },
+  { name: 'Shop Discount', labelKey: 'settings.shopDiscount', path: '/settings/shop-discount', icon: Tag },
+  { name: 'Taxes & GST', labelKey: 'settings.taxes', path: '/settings/taxes', icon: Receipt },
+  { name: 'Security', labelKey: 'settings.security', path: '/settings/security', icon: Lock },
+  { name: 'Preferences', labelKey: 'settings.preferences', path: '/settings/preferences', icon: Sliders },
+  { name: 'Master Data', labelKey: 'settings.masterData', path: '/settings/master-data', icon: Database },
+  { name: 'Notifications', labelKey: 'settings.notifications', path: '/settings/notifications', icon: Bell },
+  { name: 'Legal & Policies', labelKey: 'settings.legal', path: '/settings/legal', icon: ShieldCheck },
 ];
 
 export default function SettingsHubLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const t = useT();
 
   const isLandingPage =
     location.pathname === '/settings' || location.pathname === '/settings/';
@@ -52,7 +50,7 @@ export default function SettingsHubLayout() {
             <Settings className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="section-title">ERP Settings &amp; System Configuration</h1>
+            <h1 className="section-title">{t('settings.title')}</h1>
           </div>
         </div>
 
@@ -73,7 +71,7 @@ export default function SettingsHubLayout() {
                 }
               >
                 <IconComponent className="h-4 w-4" />
-                <span>{tab.name}</span>
+                <span>{t(tab.labelKey)}</span>
               </NavLink>
             );
           })}
@@ -110,7 +108,7 @@ export default function SettingsHubLayout() {
                 Settings Category
               </span>
               <span className="block truncate text-sm font-extrabold text-slate-900">
-                {activeTab?.name || 'Settings'}
+                {activeTab ? t(activeTab.labelKey) : t('nav.settings')}
               </span>
             </div>
           </div>
@@ -138,7 +136,7 @@ export default function SettingsHubLayout() {
                       <IconComponent className="h-5.5 w-5.5" />
                     </div>
                     <span className="truncate text-sm font-extrabold text-slate-900 group-hover:text-emerald-800">
-                      {category.name}
+                      {t(category.labelKey)}
                     </span>
                   </div>
                   <ChevronRight className="h-5 w-5 shrink-0 text-slate-400 group-hover:text-emerald-700 transition-colors" />

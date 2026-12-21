@@ -1,6 +1,6 @@
-import React from 'react';
 import { Edit, MoreVertical, ChevronLeft, ChevronRight, Info, Eye } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
+import { formatAmount } from '../../utils/money';
 
 export default function ProductsTable({
   products = [],
@@ -168,7 +168,7 @@ export default function ProductsTable({
                     <div>
                       <span className="text-[9.5px] text-slate-400 font-semibold block uppercase">Selling Price</span>
                       <span className="font-mono font-bold text-[#047857] block mt-0.5">
-                        ₹{sellingPrice.toLocaleString('en-IN', { minimumFractionDigits: 0 })}
+                        ₹{formatAmount(sellingPrice)}
                       </span>
                     </div>
                     <div className="text-right">
@@ -277,7 +277,7 @@ export default function ProductsTable({
                       ₹ {Math.round(purchasePrice).toLocaleString('en-IN')}
                     </td>
                     <td className="py-2.5 px-2.5 text-center font-mono font-bold text-[#047857] text-xs align-middle whitespace-nowrap">
-                      ₹ {Math.round(sellingPrice).toLocaleString('en-IN')}
+                      ₹ {formatAmount(sellingPrice)}
                     </td>
                     <td className="py-2.5 px-2.5 text-center font-mono font-bold text-gray-900 text-xs align-middle whitespace-nowrap">
                       {currentStock} {unitName}

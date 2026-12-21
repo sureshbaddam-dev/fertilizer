@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowUpDown, ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
 import Button from './Button';
 

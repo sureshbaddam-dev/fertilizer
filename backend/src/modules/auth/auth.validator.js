@@ -72,14 +72,46 @@ export const signupRules = [
   validateRequest,
 ];
 
+const cleanMobileSanitizer = (val) => {
+  if (!val) return '';
+  let cleaned = val.toString().trim().replace(/[\s\-()]/g, '');
+  if (cleaned.startsWith('+91')) cleaned = cleaned.substring(3);
+  if (cleaned.startsWith('91') && cleaned.length === 12) cleaned = cleaned.substring(2);
+  if (cleaned.startsWith('0') && cleaned.length === 11) cleaned = cleaned.substring(1);
+  return cleaned;
+};
+
 export const verifyOtpRules = [
-  body('otp').isLength({ min: 6, max: 6 }).withMessage('6-digit OTP is required'),
+  body('mobile')
+    .optional({ checkFalsy: true })
+    .trim()
+    .customSanitizer(cleanMobileSanitizer)
+    .matches(/^[6-9]\d{9}$/)
+    .withMessage('Valid 10-digit mobile number is required'),
+  body('otp')
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('6-digit OTP is required'),
+  validateRequest,
+];
+
+export const verifyForgotOtpRules = [
+  body('mobile')
+    .trim()
+    .customSanitizer(cleanMobileSanitizer)
+    .matches(/^[6-9]\d{9}$/)
+    .withMessage('Valid 10-digit mobile number is required'),
+  body('otp')
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('6-digit OTP is required'),
   validateRequest,
 ];
 
 export const loginRules = [
   body('mobile')
     .trim()
+    .customSanitizer(cleanMobileSanitizer)
     .matches(/^[6-9]\d{9}$/)
     .withMessage('Valid 10-digit mobile number is required'),
   body('password').notEmpty().withMessage('Password is required'),
@@ -89,22 +121,26 @@ export const loginRules = [
 export const forgotPasswordRules = [
   body('mobile')
     .trim()
+    .customSanitizer(cleanMobileSanitizer)
     .matches(/^[6-9]\d{9}$/)
     .withMessage('Valid 10-digit mobile number is required'),
   validateRequest,
 ];
 
 export const resetPasswordRules = [
-  body('mobile')
+  body('resetToken')
+    .notEmpty()
+    .withMessage('Password reset token is required')
+    .isString()
     .trim()
-    .matches(/^[6-9]\d{9}$/)
-    .withMessage('Valid 10-digit mobile number is required'),
-  body('otp').isLength({ min: 6, max: 6 }).withMessage('6-digit OTP is required'),
+    .isLength({ min: 16 })
+    .withMessage('Invalid reset token format'),
   body('newPassword')
     .custom((val) => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(val))
     .withMessage('Password must contain at least 8 characters, including uppercase, lowercase, number, and special character.'),
   body('confirmPassword')
-    .custom((value, { req }) => value === req.body.newPassword)
+    .optional({ checkFalsy: true })
+    .custom((value, { req }) => !value || value === req.body.newPassword)
     .withMessage('Passwords do not match'),
   validateRequest,
 ];

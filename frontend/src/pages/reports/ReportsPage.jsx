@@ -1,37 +1,24 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import OpeningStockListModal from '../../components/inventory/OpeningStockListModal';
 import {
   BarChart3,
-  TrendingUp,
-  TrendingDown,
-  DollarSign,
   ShoppingCart,
   ShoppingBag,
-  Package,
   Users,
   AlertTriangle,
   ShieldCheck,
   Layers,
-  Calendar,
   Filter,
   FileText,
   FileSpreadsheet,
   Printer,
   Search,
-  Wallet,
-  Scale,
   Award,
-  Zap,
-  CreditCard,
-  Building2,
-  AlertCircle,
-  CheckCircle2,
-  Clock,
-  PackageX,
   X,
   ArrowRight,
+  Receipt,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -39,9 +26,6 @@ import {
   Area,
   BarChart,
   Bar,
-  PieChart,
-  Pie,
-  Cell,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -52,20 +36,27 @@ import {
 } from 'recharts';
 
 import { reportsService } from '../../services/reportsService';
+import { getSafeErrorMessage } from '../../utils/apiError';
 import { customerService } from '../../services/customerService';
 import { supplierService } from '../../services/supplierService';
 import { masterService } from '../../services/masterService';
+import { useSettings } from '../../contexts/SettingsContext';
+import { useAuth } from '../../contexts/AuthContext';
+import CorporateReportPrintDocument from '../../components/reports/CorporateReportPrintDocument';
+import GstReportsPanel from '../../components/reports/GstReportsPanel';
 import PageLayout from '../../components/ui/PageHeaderContainer';
 import { exportReportToPDF, exportReportToExcel, printExecutiveReport } from '../../utils/reportExporter';
+import { useT } from '../../i18n';
 
 const BRAND_GREEN = '#047857';
-const BRAND_EMERALD = '#10B981';
-const CHART_COLORS = ['#047857', '#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EF4444', '#06B6D4', '#EC4899'];
 
 export default function ReportsPage() {
   const navigate = useNavigate();
+  const { settings: shopSettings } = useSettings();
+  const { user } = useAuth();
+  const t = useT();
 
-  // Main Tab State: 'SALES' | 'PURCHASES' | 'OVERALL_BUSINESS'
+  // Main Tab State: 'SALES' | 'PURCHASES' | 'OVERALL_BUSINESS' | 'GST'
   const [activeTab, setActiveTab] = useState('SALES');
   const [showFilters, setShowFilters] = useState(false);
 
@@ -117,11 +108,14 @@ export default function ReportsPage() {
   }, [categoriesData]);
 
   // Fetch Live Analytics Payload from Backend
-  const { data: biApi, isLoading } = useQuery({
+  const { data: biApi, isError: isReportError, error: reportError, refetch: refetchReport } = useQuery({
     queryKey: ['reports-bi', filters],
     queryFn: () => reportsService.getBIAnalytics(filters),
     staleTime: 2 * 60 * 1000,
+    // The GST tab loads its own report and period filter
+    enabled: activeTab !== 'GST',
   });
+  const isGstTab = activeTab === 'GST';
 
   const biData = useMemo(() => biApi?.data || biApi || {}, [biApi]);
 
@@ -177,18 +171,18 @@ export default function ReportsPage() {
 
   return (
     <PageLayout
-      title="Business Reports & Analytics"
+      title={t('reports.title')}
       breadcrumb="Vedixa ERP > Reports"
       icon={BarChart3}
-      action={
+      action={isGstTab ? null : (
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => exportReportToPDF(biData, filters.dateRange, activeTab)}
+            onClick={() => exportReportToPDF(biData, filters.dateRange, activeTab, shopSettings)}
             className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs"
           >
             <FileText className="w-3.5 h-3.5 text-rose-600" />
-            <span>Export PDF</span>
+            <span>{t('reports.exportPdf')}</span>
           </button>
           <button
             type="button"
@@ -196,7 +190,7 @@ export default function ReportsPage() {
             className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-2xs"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Export Excel</span>
+            <span>{t('reports.exportExcel')}</span>
           </button>
           <button
             type="button"
@@ -204,19 +198,28 @@ export default function ReportsPage() {
             className="px-3 py-1.5 bg-[#047857] hover:bg-emerald-800 text-white rounded-xl font-bold text-xs cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Report</span>
+            <span>{t('reports.print')}</span>
           </button>
         </div>
-      }
+      )}
     >
-      <div className="space-y-6 text-slate-800 font-sans">
+      <div className="reports-screen-ui space-y-6 text-slate-800 font-sans">
+        {/* A failed report must not look like a shop with zero sales */}
+        {isReportError && !isGstTab && (
+          <div role="alert" className="flex items-center justify-between gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-semibold">
+            <span>The report could not be loaded: {getSafeErrorMessage(reportError, 'please try again.')} The figures below are not up to date.</span>
+            <button type="button" onClick={() => refetchReport()} className="px-3 py-1 rounded-lg bg-white border border-red-200 font-bold cursor-pointer">
+              Retry
+            </button>
+          </div>
+        )}
         {/* ========================================================================= */}
         {/* TOP SECTION: 3 MAIN NAVIGATION TABS */}
         {/* ========================================================================= */}
         <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
             {/* 3 Main Navigation Tabs */}
-            <div className="flex items-center gap-2 p-1.5 bg-slate-100/80 rounded-2xl border border-slate-200/80">
+            <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-100/80 rounded-2xl border border-slate-200/80">
               <button
                 type="button"
                 onClick={() => handleTabChange('SALES')}
@@ -227,7 +230,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <ShoppingCart className="w-4 h-4" />
-                <span>1. SALES</span>
+                <span>{t('reports.tabSales')}</span>
               </button>
 
               <button
@@ -240,7 +243,7 @@ export default function ReportsPage() {
                 }`}
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>2. PURCHASES</span>
+                <span>{t('reports.tabPurchases')}</span>
               </button>
 
               <button
@@ -253,11 +256,25 @@ export default function ReportsPage() {
                 }`}
               >
                 <Award className="w-4 h-4" />
-                <span>3. OVERALL BUSINESS</span>
+                <span>{t('reports.tabOverall')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleTabChange('GST')}
+                className={`px-5 py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all flex items-center gap-2 ${
+                  activeTab === 'GST'
+                    ? 'bg-amber-600 text-white shadow-md'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                }`}
+              >
+                <Receipt className="w-4 h-4" />
+                <span>{t('reports.tabGst')}</span>
               </button>
             </div>
 
-            {/* Filter Trigger Toggle */}
+            {/* Filter Trigger Toggle (the GST tab has its own period filter) */}
+            {!isGstTab && (
             <button
               type="button"
               onClick={() => setShowFilters(!showFilters)}
@@ -270,10 +287,11 @@ export default function ReportsPage() {
               <Filter className="w-4 h-4 text-[#047857]" />
               <span>Filters Bar</span>
             </button>
+            )}
           </div>
 
           {/* Contextual Filter Bar */}
-          {showFilters && (
+          {showFilters && !isGstTab && (
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 animate-in fade-in duration-150">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -297,7 +315,9 @@ export default function ReportsPage() {
                     <option value="TODAY">Today</option>
                     <option value="THIS_WEEK">This Week</option>
                     <option value="THIS_MONTH">This Month</option>
-                    <option value="THIS_YEAR">This Year</option>
+                    <option value="LAST_MONTH">Last Month</option>
+                    <option value="THIS_FINANCIAL_YEAR">This Financial Year (Apr–Mar)</option>
+                    <option value="THIS_YEAR">This Calendar Year (Jan–Dec)</option>
                     <option value="CUSTOM">Custom Date Range</option>
                   </select>
                 </div>
@@ -420,6 +440,10 @@ export default function ReportsPage() {
             </div>
           )}
         </div>
+
+        {/* ========================================================================= */}
+        {/* TAB 4 CONTENT : GST REPORTS */}
+        {isGstTab && <GstReportsPanel />}
 
         {/* ========================================================================= */}
         {/* TAB 1 CONTENT : SALES */}
@@ -1388,6 +1412,17 @@ export default function ReportsPage() {
           expectedTotalValue={overallData.openingStockValue}
         />
       </div>
+
+      {/* Premium Corporate Business Report for A4 Print */}
+      {!isGstTab && (
+      <CorporateReportPrintDocument
+        activeTab={activeTab}
+        biData={biData}
+        filters={filters}
+        shopSettings={shopSettings}
+        user={user}
+      />
+      )}
     </PageLayout>
   );
 }

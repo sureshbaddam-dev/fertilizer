@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { X, Edit, Trash2, Tag, Clock, History, CheckCircle2, Save } from 'lucide-react';
+import { X, Edit, Trash2, Tag, Clock, CheckCircle2 } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { productService } from '../../services/productService';
 import { authService } from '../../services/authService';
 import { toast } from '../../contexts/ToastContext';
 import { resolveEffectiveGstRate, resolveEffectiveDiscount, isConfigured } from '../../utils/pricing';
+import { formatAmount } from '../../utils/money';
 
 export default function ProductDetailsDrawer({
   isOpen,
@@ -21,8 +22,8 @@ export default function ProductDetailsDrawer({
   const [editModal, setEditModal] = useState({ isOpen: false, mode: 'selling', batch: null });
   const [editPriceInput, setEditPriceInput] = useState('');
 
-  const longPressTimerRef = React.useRef(null);
-  const touchStartCoordsRef = React.useRef({ x: 0, y: 0 });
+  const longPressTimerRef = useRef(null);
+  const touchStartCoordsRef = useRef({ x: 0, y: 0 });
 
   const queryClient = useQueryClient();
   const currentUser = authService.getCurrentUser();
@@ -112,7 +113,6 @@ export default function ProductDetailsDrawer({
 
   const effectiveGstRateText = `${effectiveGstRate}%`;
   const effectiveDiscountText = `${effectiveDiscObj.discount}${effectiveDiscObj.discountType === 'Amount' ? ' ₹' : '%'}`;
-  const gstRate = effectiveGstRateText;
   const descriptionText = detailProduct.description || product.description || null;
   const createdDateStr = detailProduct.createdAt ? new Date(detailProduct.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null;
 
@@ -293,7 +293,7 @@ export default function ProductDetailsDrawer({
               <div className="p-3 bg-gray-50/80 border border-gray-200/80 rounded-xl space-y-0.5">
                 <span className="text-[10px] font-semibold text-gray-500 block uppercase tracking-wider">Selling Price</span>
                 <span className="text-sm font-extrabold text-gray-900 block font-mono">
-                  ₹ {Math.round(currentSellingPrice).toLocaleString('en-IN')}
+                  ₹ {formatAmount(currentSellingPrice)}
                 </span>
               </div>
 
@@ -371,7 +371,7 @@ export default function ProductDetailsDrawer({
               <div>
                 <span className="text-[10px] uppercase font-bold text-emerald-200 tracking-wider block">Effective Selling Price (Oldest FIFO Batch)</span>
                 <div className="text-xl font-extrabold font-mono mt-0.5">
-                  ₹ {Math.round(currentSellingPrice).toLocaleString('en-IN')}
+                  ₹ {formatAmount(currentSellingPrice)}
                 </div>
               </div>
               <div className="text-right text-[11px] text-emerald-100">
@@ -401,7 +401,7 @@ export default function ProductDetailsDrawer({
                     </div>
                     <div className="flex justify-between border-b border-emerald-200/50 pb-1">
                       <span className="text-gray-600">Selling Price:</span>
-                      <strong className="font-mono text-[#047857]">₹ {Math.round(Number(currentActiveBatch.sellingPrice || 0)).toLocaleString('en-IN')}</strong>
+                      <strong className="font-mono text-[#047857]">₹ {formatAmount(currentActiveBatch.sellingPrice || 0)}</strong>
                     </div>
                     <div className="flex justify-between border-b border-emerald-200/50 pb-1">
                       <span className="text-gray-600">Batch GST / Disc:</span>

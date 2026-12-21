@@ -1,12 +1,12 @@
-import defaultTheme from 'tailwindcss/defaultTheme';
-
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ['class'],
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  // Globs resolve from this file's folder, so builds started from any working directory see every class
+  content: { relative: true, files: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'] },
   theme: {
     fontFamily: {
-      sans: ['Aptos', 'Segoe UI', 'system-ui', 'sans-serif'],
+      // Same stack as --font-sans in globals.css: Inter for English, Noto Sans Telugu for Telugu (bundled)
+      sans: ['Inter Variable', 'Noto Sans Telugu Variable', 'Segoe UI', 'system-ui', 'sans-serif'],
       mono: ['Cascadia Code', 'IBM Plex Mono', 'Consolas', 'monospace'],
     },
     fontSize: {
@@ -19,40 +19,48 @@ export default {
       '3xl': ['2.25rem', { lineHeight: '2.75rem' }],
     },
     extend: {
+      // Calmer weights everywhere: bold and extra-bold text renders semibold, black renders bold
+      fontWeight: {
+        bold: '600',
+        extrabold: '600',
+        black: '700',
+      },
       colors: {
+        // Brand palettes read CSS variables so the chosen theme can change them; the defaults in
+        // styles/globals.css are the original colours.
         agri: {
-          50: '#ECFDF5',
-          100: '#D1FAE5',
-          200: '#A7F3D0',
-          500: '#0A8A45',
-          600: '#00783C',
-          700: '#006E36',
-          800: '#0B7A3D',
-          900: '#047857',
+          50: 'rgb(var(--brand-50) / <alpha-value>)',
+          100: 'rgb(var(--brand-100) / <alpha-value>)',
+          200: 'rgb(var(--brand-200) / <alpha-value>)',
+          500: 'rgb(var(--brand-500) / <alpha-value>)',
+          600: 'rgb(var(--brand-600) / <alpha-value>)',
+          700: 'rgb(var(--brand-agri-700) / <alpha-value>)',
+          800: 'rgb(var(--brand-agri-800) / <alpha-value>)',
+          900: 'rgb(var(--brand-900) / <alpha-value>)',
         },
         emerald: {
-          50: '#ECFDF5',
-          100: '#D1FAE5',
-          200: '#A7F3D0',
-          300: '#6EE7B7',
-          400: '#34D399',
-          500: '#0A8A45',
-          600: '#00783C',
-          700: '#00783C',
-          800: '#006E36',
-          900: '#047857',
+          50: 'rgb(var(--brand-50) / <alpha-value>)',
+          100: 'rgb(var(--brand-100) / <alpha-value>)',
+          200: 'rgb(var(--brand-200) / <alpha-value>)',
+          300: 'rgb(var(--brand-300) / <alpha-value>)',
+          400: 'rgb(var(--brand-400) / <alpha-value>)',
+          500: 'rgb(var(--brand-500) / <alpha-value>)',
+          600: 'rgb(var(--brand-600) / <alpha-value>)',
+          700: 'rgb(var(--brand-700) / <alpha-value>)',
+          800: 'rgb(var(--brand-800) / <alpha-value>)',
+          900: 'rgb(var(--brand-900) / <alpha-value>)',
         },
         green: {
-          50: '#ECFDF5',
-          100: '#D1FAE5',
-          200: '#A7F3D0',
-          300: '#6EE7B7',
-          400: '#34D399',
-          500: '#0A8A45',
-          600: '#00783C',
-          700: '#00783C',
-          800: '#006E36',
-          900: '#047857',
+          50: 'rgb(var(--brand-50) / <alpha-value>)',
+          100: 'rgb(var(--brand-100) / <alpha-value>)',
+          200: 'rgb(var(--brand-200) / <alpha-value>)',
+          300: 'rgb(var(--brand-300) / <alpha-value>)',
+          400: 'rgb(var(--brand-400) / <alpha-value>)',
+          500: 'rgb(var(--brand-500) / <alpha-value>)',
+          600: 'rgb(var(--brand-600) / <alpha-value>)',
+          700: 'rgb(var(--brand-700) / <alpha-value>)',
+          800: 'rgb(var(--brand-800) / <alpha-value>)',
+          900: 'rgb(var(--brand-900) / <alpha-value>)',
         },
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',

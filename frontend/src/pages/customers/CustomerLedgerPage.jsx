@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,7 +14,6 @@ import {
   ChevronRight,
   CreditCard,
   X,
-  AlertCircle,
   Check,
   CheckCircle2,
   FileText,
@@ -24,14 +23,21 @@ import {
   Edit3,
   Calendar,
   Upload,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { customerService } from '../../services/customerService';
 import { useSettings } from '../../contexts/SettingsContext';
 import { generateLedgerPdf, generatePaymentReceiptPdf, generateMonthlyStatementPdf } from '../../utils/pdfGenerator';
 import { calculateCustomerStatement, buildWhatsAppStatementMessage, formatCustomerLedgerAddress } from '../../utils/statementCalculator';
 import EditCustomerModal from '../../components/customers/EditCustomerModal';
-import vedixaLogoImg from '../../assets/vedixa_logo.png';
+import RecordPaymentModal from '../../components/customers/RecordPaymentModal';
+import RecordAdvanceModal from '../../components/customers/RecordAdvanceModal';
+import vedixaLogoImg from '../../assets/vedixa_logo.webp';
 import { toast } from '../../contexts/ToastContext';
+import { getSafeErrorMessage } from '../../utils/apiError';
+import { formatAmount } from '../../utils/money';
+import { customLedgerMessage } from '../../utils/whatsappTemplates';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -39,399 +45,6 @@ const MONTH_NAMES = [
 ];
 
 const YEAR_OPTIONS = ['2026', '2025', '2024', '2023', '2022'];
-
-// Record Payment Modal Dialog Component
-function RecordPaymentModal({ isOpen, onClose, customer, initialPaymentType = 'OPENING_BALANCE_PAYMENT', rawInvoices = [] }) {
-  const queryClient = useQueryClient();
-  const [amount, setAmount] = useState('');
-  const [paymentType, setPaymentType] = useState(initialPaymentType);
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
-  const [paymentMode, setPaymentMode] = useState('Cash');
-  const [refNo, setRefNo] = useState('');
-  const [notes, setNotes] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  const unpaidInvoices = useMemo(() => {
-    return (rawInvoices || []).filter((inv) => {
-      const tot = Number(inv.totalAmount || 0);
-      const paid = Number(inv.currentPaid !== undefined ? inv.currentPaid : inv.paidAmount || 0);
-      const due = Number(inv.currentDue !== undefined ? inv.currentDue : Math.max(0, tot - paid));
-      return due > 0;
-    });
-  }, [rawInvoices]);
-
-  useEffect(() => {
-    if (isOpen) {
-      setPaymentType(initialPaymentType);
-      setAmount('');
-      setNotes('');
-      setRefNo('');
-      setErrorMsg('');
-      if (initialPaymentType === 'INVOICE_PAYMENT' && unpaidInvoices.length > 0) {
-        setSelectedInvoiceId(unpaidInvoices[0]._id || unpaidInvoices[0].id || '');
-      } else {
-        setSelectedInvoiceId('');
-      }
-    }
-  }, [isOpen, initialPaymentType, unpaidInvoices]);
-
-  const selectedInvoice = useMemo(() => {
-    if (!selectedInvoiceId) return null;
-    return (rawInvoices || []).find((inv) => (inv._id || inv.id)?.toString() === selectedInvoiceId.toString());
-  }, [selectedInvoiceId, rawInvoices]);
-
-  const paymentMutation = useMutation({
-    mutationFn: (data) => customerService.recordPayment(customer?._id || customer?.id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-ledger-details'] });
-      queryClient.invalidateQueries({ queryKey: ['customers-list-page'] });
-      queryClient.invalidateQueries({ queryKey: ['general-customers-list'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
-      queryClient.invalidateQueries({ queryKey: ['invoices'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-      setAmount('');
-      setNotes('');
-      setRefNo('');
-      setErrorMsg('');
-      toast.success('Payment recorded successfully');
-      onClose();
-    },
-    onError: (err) => {
-      const msg = err?.response?.data?.message || err?.message || 'Failed to persist payment';
-      toast.error(msg);
-      setErrorMsg(msg);
-    },
-  });
-
-  if (!isOpen) return null;
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const numAmount = parseFloat(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      setErrorMsg('Please enter a valid payment amount (> 0)');
-      return;
-    }
-
-    if (paymentType === 'INVOICE_PAYMENT') {
-      if (!selectedInvoice) {
-        setErrorMsg('Please select the invoice for this payment');
-        return;
-      }
-      const invDue = Number(selectedInvoice.currentDue !== undefined ? selectedInvoice.currentDue : (selectedInvoice.totalAmount - (selectedInvoice.paidAmount || 0)));
-      if (numAmount > invDue) {
-        setErrorMsg(`Payment amount (₹${numAmount.toLocaleString('en-IN')}) cannot exceed the invoice remaining due of ₹${invDue.toLocaleString('en-IN')}. Please record extra payments in Opening Balance or Customer Ledger.`);
-        return;
-      }
-    }
-
-    setErrorMsg('');
-    paymentMutation.mutate({
-      amount: numAmount,
-      paymentType,
-      invoiceId: paymentType === 'INVOICE_PAYMENT' ? (selectedInvoice?._id || selectedInvoice?.id) : null,
-      invoiceNumber: paymentType === 'INVOICE_PAYMENT' ? (selectedInvoice?.invoiceNumber || '') : '',
-      paymentMode,
-      refNo: refNo.trim(),
-      notes: notes.trim(),
-    });
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-      onClick={onClose}
-    >
-      <div
-        className="relative bg-white rounded-2xl max-w-sm w-full shadow-2xl border border-gray-100 p-4 space-y-3 z-50 text-xs font-sans"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-gray-100 pb-2">
-          <div className="flex items-center gap-1.5 font-bold text-gray-900">
-            <Plus className="w-4 h-4 text-[#047857]" />
-            <span>Record Payment</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div className="p-2 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-center gap-1.5 text-[11px]">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="bg-emerald-50/60 p-2.5 rounded-xl border border-emerald-100 text-xs space-y-0.5">
-            <span className="font-bold text-gray-900 block">{customer?.name}</span>
-            <span className="text-[11px] text-gray-500 font-mono">{customer?.mobile}</span>
-          </div>
-
-          {/* Payment Type Selection */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Payment Purpose / Type *</label>
-            <select
-              value={paymentType}
-              onChange={(e) => {
-                setPaymentType(e.target.value);
-                setErrorMsg('');
-                if (e.target.value === 'INVOICE_PAYMENT' && unpaidInvoices.length > 0 && !selectedInvoiceId) {
-                  setSelectedInvoiceId(unpaidInvoices[0]._id || unpaidInvoices[0].id || '');
-                }
-              }}
-              className="w-full h-8 px-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-bold text-gray-900 focus:outline-none focus:border-[#047857]"
-            >
-              <option value="GENERAL_PAYMENT">General Customer Payment</option>
-              <option value="INVOICE_PAYMENT">Bill / Invoice Payment</option>
-              <option value="ADVANCE">Advance / Credit Deposit</option>
-            </select>
-          </div>
-
-          {/* Invoice Selection Dropdown */}
-          {paymentType === 'INVOICE_PAYMENT' && (
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-gray-700 block">Select Invoice *</label>
-              {unpaidInvoices.length > 0 ? (
-                <select
-                  value={selectedInvoiceId}
-                  onChange={(e) => setSelectedInvoiceId(e.target.value)}
-                  className="w-full h-8 px-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-900 focus:outline-none focus:border-[#047857]"
-                >
-                  {unpaidInvoices.map((inv) => {
-                    const invId = inv._id || inv.id;
-                    const due = Number(inv.currentDue !== undefined ? inv.currentDue : (inv.totalAmount - (inv.paidAmount || 0)));
-                    return (
-                      <option key={invId} value={invId}>
-                        {inv.invoiceNumber} — Due: ₹{due.toLocaleString('en-IN')} (Total: ₹{Number(inv.totalAmount || 0).toLocaleString('en-IN')})
-                      </option>
-                    );
-                  })}
-                </select>
-              ) : (
-                <div className="p-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-[11px]">
-                  All invoices are fully paid! You can record payments against Opening Balance or Advance.
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Payment Amount (₹) *</label>
-            <input
-              type="number"
-              required
-              onFocus={(e) => e.target.select()}
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="e.g. 2500"
-              className="w-full h-9 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-bold text-gray-900 focus:outline-none focus:border-[#047857]"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Payment Mode</label>
-            <select
-              value={paymentMode}
-              onChange={(e) => setPaymentMode(e.target.value)}
-              className="w-full h-8 px-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-900 focus:outline-none focus:border-[#047857]"
-            >
-              <option value="Cash">Cash</option>
-              <option value="UPI">UPI / PhonePe / GPay</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Cheque">Cheque</option>
-            </select>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Reference No / Txn ID</label>
-            <input
-              type="text"
-              value={refNo}
-              onChange={(e) => setRefNo(e.target.value)}
-              placeholder="e.g. PS2691"
-              className="w-full h-8 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono text-gray-900 focus:outline-none focus:border-[#047857]"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Remarks / Notes</label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Due clearance payment"
-              className="w-full h-8 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 focus:outline-none focus:border-[#047857]"
-            />
-          </div>
-
-          <div className="pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 rounded-xl text-xs font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={paymentMutation.isPending}
-              className="px-4 py-1.5 bg-[#047857] hover:bg-[#036448] text-white rounded-xl text-xs font-bold shadow-2xs cursor-pointer flex items-center gap-1 disabled:opacity-50"
-            >
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-              <span>{paymentMutation.isPending ? 'Saving...' : 'Save Payment'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-// Record Advance Modal Dialog Component
-function RecordAdvanceModal({ isOpen, onClose, customer }) {
-  const queryClient = useQueryClient();
-  const [amount, setAmount] = useState('');
-  const [paymentMode, setPaymentMode] = useState('Cash');
-  const [notes, setNotes] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  const advanceMutation = useMutation({
-    mutationFn: (data) => customerService.recordPayment(customer?._id || customer?.id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-ledger-details'] });
-      queryClient.invalidateQueries({ queryKey: ['customers-list-page'] });
-      queryClient.invalidateQueries({ queryKey: ['general-customers-list'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
-      queryClient.invalidateQueries({ queryKey: ['invoices'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-      setAmount('');
-      setNotes('');
-      setErrorMsg('');
-      toast.success('Advance payment recorded successfully');
-      onClose();
-    },
-    onError: (err) => {
-      const msg = err?.response?.data?.message || err?.message || 'Failed to record advance';
-      toast.error(msg);
-      setErrorMsg(msg);
-    },
-  });
-
-  if (!isOpen) return null;
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const numAmount = parseFloat(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      setErrorMsg('Please enter a valid advance amount (> 0)');
-      return;
-    }
-
-    setErrorMsg('');
-    advanceMutation.mutate({
-      amount: numAmount,
-      paymentMode,
-      refNo: `ADV-${Date.now().toString().slice(-6)}`,
-      notes: notes.trim() ? `Advance: ${notes.trim()}` : 'Advance Deposit',
-    });
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-      onClick={onClose}
-    >
-      <div
-        className="relative bg-white rounded-2xl max-w-sm w-full shadow-2xl border border-gray-100 p-4 space-y-3 z-50 text-xs font-sans"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-gray-100 pb-2">
-          <div className="flex items-center gap-1.5 font-bold text-gray-900">
-            <CreditCard className="w-4 h-4 text-[#047857]" />
-            <span>Record Advance / Credit Deposit</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div className="p-2 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-center gap-1.5 text-[11px]">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="bg-emerald-50/60 p-2.5 rounded-xl border border-emerald-100 text-xs space-y-0.5">
-            <span className="font-bold text-gray-900 block">{customer?.name}</span>
-            <span className="text-[11px] text-gray-500 font-mono">{customer?.mobile}</span>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Advance Deposit Amount (₹) *</label>
-            <input
-              type="number"
-              required
-              onFocus={(e) => e.target.select()}
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="e.g. 1500"
-              className="w-full h-9 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-bold text-gray-900 focus:outline-none focus:border-[#047857]"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-gray-700 block">Payment Mode</label>
-            <select
-              value={paymentMode}
-              onChange={(e) => setPaymentMode(e.target.value)}
-              className="w-full h-8 px-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-900 focus:outline-none focus:border-[#047857]"
-            >
-              <option value="Cash">Cash</option>
-              <option value="UPI">UPI</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-            </select>
-          </div>
-
-          <div className="pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 rounded-xl text-xs font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={advanceMutation.isPending}
-              className="px-4 py-1.5 bg-[#047857] hover:bg-[#036448] text-white rounded-xl text-xs font-bold shadow-2xs cursor-pointer flex items-center gap-1 disabled:opacity-50"
-            >
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-              <span>{advanceMutation.isPending ? 'Saving...' : 'Save Advance'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
 
 export default function CustomerLedgerPage() {
   const { customerId } = useParams();
@@ -447,15 +60,13 @@ export default function CustomerLedgerPage() {
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize] = useState(10);
 
   // Modals Visibility
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentModalType, setPaymentModalType] = useState('OPENING_BALANCE_PAYMENT');
   const [isAdvanceModalOpen, setIsAdvanceModalOpen] = useState(false);
   const [isEditCustomerOpen, setIsEditCustomerOpen] = useState(false);
-  const [isWhatsappLedgerPreviewOpen, setIsWhatsappLedgerPreviewOpen] = useState(false);
-  const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
 
   const handleOpenRecordPayment = (type = 'OPENING_BALANCE_PAYMENT') => {
     setPaymentModalType(type);
@@ -488,12 +99,6 @@ export default function CustomerLedgerPage() {
     setToDate(tempToDate);
     setCurrentPage(1);
   };
-
-  const [selectedPeriod, setSelectedPeriod] = useState('Monthly Statement');
-  const [editableLedgerMsg, setEditableLedgerMsg] = useState('');
-  const [attachLedgerPdf, setAttachLedgerPdf] = useState(true);
-  const [includeLedgerQr, setIncludeLedgerQr] = useState(true);
-  const [includeLedgerPayLink, setIncludeLedgerPayLink] = useState(true);
 
   // Payment Receipt / Edit / Delete States
   const [selectedReceiptPayment, setSelectedReceiptPayment] = useState(null);
@@ -528,7 +133,7 @@ export default function CustomerLedgerPage() {
   }, []);
 
   // Fetch Customer profile & ledger dynamically from Backend MongoDB
-  const { data: customerApiData, isLoading } = useQuery({
+  const { data: customerApiData, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['customer-ledger-profile', customerId],
     queryFn: () => (customerId ? customerService.getCustomerById(customerId) : null),
     enabled: Boolean(customerId),
@@ -536,7 +141,10 @@ export default function CustomerLedgerPage() {
     refetchOnWindowFocus: false,
   });
 
-  const apiResponse = customerApiData?.data?.data || customerApiData?.data || customerApiData || {};
+  const apiResponse = useMemo(
+    () => customerApiData?.data?.data || customerApiData?.data || customerApiData || {},
+    [customerApiData]
+  );
 
   const customer = useMemo(() => {
     let rawCust = apiResponse.customer || apiResponse;
@@ -637,29 +245,6 @@ export default function CustomerLedgerPage() {
     return list;
   }, [monthlyCalculation, appliedTxType, appliedRefType]);
 
-  // Single Source of Truth: Dynamic Financial Summary Metrics for Top Cards (4 Cards)
-  const dynamicTopMetrics = useMemo(() => {
-    const isFull = statementType === 'FULL';
-    const isMonthly = statementType === 'MONTHLY';
-
-    const purchases = Number(monthlyCalculation.newPurchases || (isFull ? customer.totalPurchases : 0) || 0);
-    const paid = Number(monthlyCalculation.payments || (isFull ? customer.totalPaid : 0) || 0);
-    const netBal = Number(monthlyCalculation.closingDue != null ? monthlyCalculation.closingDue : (isFull ? (customer.outstandingBalance || 0) : 0));
-    const outstanding = netBal > 0 ? netBal : 0;
-    const advance = netBal < 0 ? Math.abs(netBal) : (isFull ? Number(customer.advanceBalance || 0) : 0);
-
-    return {
-      totalPurchases: purchases,
-      totalPaid: paid,
-      outstanding,
-      advanceBalance: advance,
-      purchasesLabel: isFull ? 'Purchases' : (isMonthly ? 'Monthly Purchases' : 'Period Purchases'),
-      paidLabel: isFull ? 'Total Paid' : (isMonthly ? 'Monthly Paid' : 'Period Paid'),
-      outstandingLabel: isFull ? 'Total Outstanding' : (isMonthly ? 'Closing Due' : 'Period Due'),
-      advanceLabel: isFull ? 'Advance Balance' : 'Period Advance',
-    };
-  }, [statementType, monthlyCalculation, customer]);
-
   const totalEntries = displayTransactions.length;
   const totalPages = Math.max(1, Math.ceil(totalEntries / pageSize));
 
@@ -674,21 +259,18 @@ export default function CustomerLedgerPage() {
 
   const shopName = shopSettings.shopName || shopSettings.name || 'VEDIXA AGRI SOLUTIONS';
   const shopMobile = shopSettings.mobile || shopSettings.phone || '9999999999';
-  const shopUPI = shopSettings.upiId || '9999999999@ybl';
-
-  const ledgerUpiPayLink = `upi://pay?pa=${shopUPI}&pn=${encodeURIComponent(shopName)}&am=${customer.outstandingBalance}&tr=LEDGER-${customerId}&tn=${encodeURIComponent('Due Clearance for ' + customer.name)}&cu=INR`;
 
   // Note & Document Mutations
   const addNoteMutation = useMutation({
     mutationFn: (text) => customerService.addNote(customerId, { text }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['customer-ledger-profile', customerId]);
+      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile', customerId] });
       setNewNoteText('');
       setNoteError('');
       toast.success('Note added successfully');
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || 'Failed to save note';
+      const msg = getSafeErrorMessage(err, 'Failed to save note');
       toast.error(msg);
       setNoteError(msg);
     },
@@ -697,25 +279,25 @@ export default function CustomerLedgerPage() {
   const deleteNoteMutation = useMutation({
     mutationFn: (noteId) => customerService.deleteNote(customerId, noteId),
     onSuccess: () => {
-      queryClient.invalidateQueries(['customer-ledger-profile', customerId]);
+      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile', customerId] });
       toast.success('Note removed');
     },
     onError: (err) => {
-      toast.error(err?.response?.data?.message || 'Failed to remove note');
+      toast.error(getSafeErrorMessage(err, 'Failed to remove note'));
     },
   });
 
   const addDocMutation = useMutation({
     mutationFn: (data) => customerService.addDocument(customerId, data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['customer-ledger-profile', customerId]);
+      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile', customerId] });
       setNewDocTitle('');
       setNewDocUrl('');
       setDocError('');
       toast.success('Document uploaded successfully');
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || 'Failed to upload document';
+      const msg = getSafeErrorMessage(err, 'Failed to upload document');
       toast.error(msg);
       setDocError(msg);
     },
@@ -724,11 +306,11 @@ export default function CustomerLedgerPage() {
   const deleteDocMutation = useMutation({
     mutationFn: (docId) => customerService.deleteDocument(customerId, docId),
     onSuccess: () => {
-      queryClient.invalidateQueries(['customer-ledger-profile', customerId]);
+      queryClient.invalidateQueries({ queryKey: ['customer-ledger-profile', customerId] });
       toast.success('Document deleted');
     },
     onError: (err) => {
-      toast.error(err?.response?.data?.message || 'Failed to delete document');
+      toast.error(getSafeErrorMessage(err, 'Failed to delete document'));
     },
   });
 
@@ -749,7 +331,7 @@ export default function CustomerLedgerPage() {
       toast.success('Payment updated successfully');
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || 'Failed to update payment';
+      const msg = getSafeErrorMessage(err, 'Failed to update payment');
       toast.error(msg);
       setEditPaymentError(msg);
     },
@@ -771,7 +353,7 @@ export default function CustomerLedgerPage() {
       toast.success('Payment record deleted');
     },
     onError: (err) => {
-      const msg = err?.response?.data?.message || 'Failed to delete payment';
+      const msg = getSafeErrorMessage(err, 'Failed to delete payment');
       toast.error(msg);
       setDeletePaymentError(msg);
     },
@@ -816,6 +398,7 @@ export default function CustomerLedgerPage() {
       }
     } catch (err) {
       console.error('Failed to download ledger PDF:', err);
+      toast.error(getSafeErrorMessage(err, 'Failed to download ledger PDF. Please try again.'));
     }
   };
 
@@ -829,7 +412,15 @@ export default function CustomerLedgerPage() {
     const cleanPhone = custMobile.replace(/\D/g, '');
     const formattedPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
 
-    const waMsg = buildWhatsAppStatementMessage({
+    // The shop's own ledger template (Settings > Notifications) once edited; otherwise the standard statement
+    const waMsg = customLedgerMessage({
+      shopSettings,
+      customerName: customer?.name || '',
+      period: monthlyCalculation?.monthLabel || 'Statement',
+      totalPurchases: monthlyCalculation.newPurchases,
+      totalPaid: monthlyCalculation.payments,
+      due: monthlyCalculation.closingDue,
+    }) ?? buildWhatsAppStatementMessage({
       monthLabel: monthlyCalculation?.monthLabel || 'Statement',
       totalPurchases: monthlyCalculation.newPurchases,
       payments: monthlyCalculation.payments,
@@ -894,6 +485,7 @@ export default function CustomerLedgerPage() {
       await generatePaymentReceiptPdf(p, customer, shopSettings);
     } catch (err) {
       console.error('Failed to download payment receipt PDF:', err);
+      toast.error(getSafeErrorMessage(err, 'Failed to download payment receipt PDF. Please try again.'));
     }
   };
 
@@ -940,37 +532,8 @@ export default function CustomerLedgerPage() {
     return timeVal || '12:00 PM';
   };
 
-  const formatLedgerParticulars = (tx) => {
-    if (tx.type === 'Invoice') {
-      return tx.particulars?.startsWith('Purchase') ? tx.particulars : `Purchase – ${tx.items ? tx.items.length : 1} Items`;
-    }
-    if (tx.type === 'Advance') {
-      return `Received Advance (${tx.paymentMode || 'Cash'})`;
-    }
-    // Payment
-    return `Received Payment (${tx.paymentMode || 'Cash'})`;
-  };
-
-  const renderBalanceCell = (tx) => {
-    const bal = Number(tx.runningBalance !== undefined ? tx.runningBalance : (tx.balance || 0));
-    if (bal > 0) {
-      return (
-        <span className="text-red-600 font-black">
-          ₹{Math.round(Math.abs(bal)).toLocaleString('en-IN')} Dr
-        </span>
-      );
-    }
-    if (bal < 0) {
-      return (
-        <span className="text-emerald-700 font-black">
-          ₹{Math.round(Math.abs(bal)).toLocaleString('en-IN')} Cr
-        </span>
-      );
-    }
-    return <span className="text-gray-700 font-bold">₹0</span>;
-  };
-
   const handleRowClick = (tx) => {
+    if (tx.type === 'Credit Note' || tx.type === 'Refund') return;
     if (tx.type === 'Invoice') {
       navigate(`/invoices/${tx.refNo || tx.id}`);
     } else if (tx.type === 'Opening Balance' || tx.type === 'OPENING_BALANCE') {
@@ -979,6 +542,37 @@ export default function CustomerLedgerPage() {
       setSelectedReceiptPayment(tx);
     }
   };
+
+  if (!isLoading && isError) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 font-sans max-w-lg mx-auto my-8 shadow-2xs">
+        <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <AlertCircle className="w-6 h-6" />
+        </div>
+        <h2 className="text-base font-extrabold text-gray-900">Failed to Load Customer Ledger</h2>
+        <p className="text-xs text-gray-600">
+          {getSafeErrorMessage(error, 'Unable to load customer ledger details. Please try again.')}
+        </p>
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => navigate('/customers')}
+            className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold rounded-xl text-xs transition-colors cursor-pointer"
+          >
+            Back to Customers
+          </button>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="px-4 py-2 bg-[#047857] hover:bg-[#036448] text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full pb-10 space-y-4 sm:space-y-5 font-sans text-xs">
@@ -1329,18 +923,25 @@ export default function CustomerLedgerPage() {
                           const isInvoice = tx.type === 'Invoice';
                           const isOpening = tx.type === 'Opening Balance' || tx.type === 'OPENING_BALANCE';
                           const isPayment = tx.type === 'Payment' || tx.type === 'Advance';
+                          // Goods returned reduce what is owed; a refund is money paid back to the customer
+                          const isCreditNote = tx.type === 'Credit Note';
+                          const isRefund = tx.type === 'Refund';
 
                           const txAmount = isInvoice
                             ? Number(tx.amount !== undefined ? tx.amount : (tx.totalAmount !== undefined ? tx.totalAmount : (tx.debit || 0)))
                             : isOpening
                               ? Number(tx.amount !== undefined ? tx.amount : (tx.debit || 0))
-                              : null;
+                              : isRefund
+                                ? Number(tx.debit || 0)
+                                : null;
 
                           const txPaid = isInvoice
                             ? Number(tx.paid !== undefined ? tx.paid : (tx.paidAmount !== undefined ? tx.paidAmount : (tx.credit || 0)))
                             : isPayment
                               ? Number(tx.paid !== undefined ? tx.paid : (tx.amount || tx.credit || 0))
-                              : 0;
+                              : isCreditNote
+                                ? Number(tx.credit || 0)
+                                : 0;
 
                           const txRunningBal = tx.runningBalance !== undefined ? tx.runningBalance : (tx.balance !== undefined ? tx.balance : 0);
 
@@ -1379,21 +980,21 @@ export default function CustomerLedgerPage() {
                               </td>
 
                               <td className="py-2.5 px-4 text-right font-mono font-bold text-gray-900 whitespace-nowrap">
-                                {txAmount !== null ? `₹${Math.round(txAmount).toLocaleString('en-IN')}` : '—'}
+                                {txAmount !== null ? `₹${formatAmount(txAmount)}` : '—'}
                               </td>
 
                               <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                                {`₹${Math.round(txPaid || 0).toLocaleString('en-IN')}`}
+                                {`₹${formatAmount(txPaid || 0)}`}
                               </td>
 
                               <td className="py-2.5 px-4 text-right font-mono whitespace-nowrap">
                                 {txRunningBal > 0 ? (
                                   <span className="text-red-600 font-black">
-                                    ₹{Math.round(txRunningBal).toLocaleString('en-IN')}
+                                    ₹{formatAmount(txRunningBal)}
                                   </span>
                                 ) : txRunningBal < 0 ? (
                                   <span className="text-emerald-700 font-black">
-                                    ₹{Math.round(Math.abs(txRunningBal)).toLocaleString('en-IN')} Cr
+                                    ₹{formatAmount(Math.abs(txRunningBal))} Cr
                                   </span>
                                 ) : (
                                   <span className="text-gray-900 font-bold">
@@ -1614,19 +1215,19 @@ export default function CustomerLedgerPage() {
                             <div>
                               <span className="text-[9px] text-gray-400 font-semibold block uppercase">Amount</span>
                               <span className="text-xs font-black text-gray-900 block">
-                                {txAmount !== null ? `₹${Math.round(txAmount).toLocaleString('en-IN')}` : '—'}
+                                {txAmount !== null ? `₹${formatAmount(txAmount)}` : '—'}
                               </span>
                             </div>
                             <div>
                               <span className="text-[9px] text-emerald-600 font-semibold block uppercase">Paid</span>
                               <span className="text-xs font-black text-[#047857] block">
-                                {`₹${Math.round(txPaid || 0).toLocaleString('en-IN')}`}
+                                {`₹${formatAmount(txPaid || 0)}`}
                               </span>
                             </div>
                             <div>
                               <span className="text-[9px] text-purple-600 font-semibold block uppercase">Balance</span>
                               <span className={`text-xs font-black block ${txRunningBal > 0 ? 'text-red-600' : txRunningBal < 0 ? 'text-emerald-700' : 'text-gray-900'}`}>
-                                {txRunningBal > 0 ? `₹${Math.round(txRunningBal).toLocaleString('en-IN')}` : txRunningBal < 0 ? `₹${Math.round(Math.abs(txRunningBal)).toLocaleString('en-IN')} Cr` : '₹0'}
+                                {txRunningBal > 0 ? `₹${formatAmount(txRunningBal)}` : txRunningBal < 0 ? `₹${formatAmount(Math.abs(txRunningBal))} Cr` : '₹0'}
                               </span>
                             </div>
                           </div>
@@ -1726,9 +1327,9 @@ export default function CustomerLedgerPage() {
                           <td className="py-2.5 px-3 font-mono text-gray-600">
                             {new Date(inv.date || inv.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold">₹ {Math.round(Number(inv.totalAmount || 0)).toLocaleString('en-IN')}</td>
-                          <td className="py-2.5 px-3 text-right font-mono text-emerald-700">₹ {Math.round(Number(inv.paidAmount || 0)).toLocaleString('en-IN')}</td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-red-600">₹ {Math.round(Number(inv.dueAmount || 0)).toLocaleString('en-IN')}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold">₹ {formatAmount(Number(inv.totalAmount || 0))}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-emerald-700">₹ {formatAmount(Number(inv.paidAmount || 0))}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-red-600">₹ {formatAmount(Number(inv.dueAmount || 0))}</td>
                           <td className="py-2.5 px-3 text-center">
                             <span className={`px-2 py-0.5 font-bold text-[10px] rounded uppercase ${(inv.status || '').toLowerCase() === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                               }`}>
@@ -1791,7 +1392,7 @@ export default function CustomerLedgerPage() {
                           <td className="py-2.5 px-3 font-mono text-gray-600">
                             {new Date(p.date || p.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">₹ {Math.round(Number(p.amount || 0)).toLocaleString('en-IN')}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">₹ {formatAmount(Number(p.amount || 0))}</td>
                           <td className="py-2.5 px-3 text-center">
                             <span className="px-2 py-0.5 bg-gray-100 text-gray-800 border border-gray-200 rounded font-bold text-[10px]">
                               {p.paymentMode || 'Cash'}
@@ -2211,7 +1812,7 @@ export default function CustomerLedgerPage() {
                 <div>
                   <span className="text-gray-500 font-medium">Amount Received:</span>
                   <div className="text-base font-black text-[#047857]">
-                    ₹ {Math.round(Number(selectedReceiptPayment.credit || selectedReceiptPayment.amount || 0)).toLocaleString('en-IN')}
+                    ₹ {formatAmount(Number(selectedReceiptPayment.credit || selectedReceiptPayment.amount || 0))}
                   </div>
                 </div>
               </div>
@@ -2330,6 +1931,7 @@ export default function CustomerLedgerPage() {
                   <option value="Cash">Cash</option>
                   <option value="UPI">UPI / PhonePe / GPay</option>
                   <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Card">Card</option>
                   <option value="Cheque">Cheque</option>
                 </select>
               </div>
@@ -2523,30 +2125,30 @@ export default function CustomerLedgerPage() {
               <div className="space-y-0.5">
                 <div className="flex justify-between font-medium">
                   <span>PURCHASES:</span>
-                  <span className="font-mono font-bold">₹ {Math.round(Number(monthlyCalculation.newPurchases || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.newPurchases || 0))}</span>
                 </div>
                 <div className="flex justify-between font-medium text-[#047857]">
                   <span>PAYMENTS:</span>
-                  <span className="font-mono font-bold">₹ {Math.round(Number(monthlyCalculation.payments || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.payments || 0))}</span>
                 </div>
                 <div className="flex justify-between font-bold text-[#dc2626] border-t border-slate-300 pt-1 mt-1 text-[11.5px]">
                   <span>DUE / CLOSING BALANCE:</span>
-                  <span className="font-mono font-extrabold">₹ {Math.round(Number(monthlyCalculation.closingDue || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-extrabold">₹ {formatAmount(Number(monthlyCalculation.closingDue || 0))}</span>
                 </div>
               </div>
             ) : (
               <div className="space-y-0.5">
                 <div className="flex justify-between font-medium">
                   <span>Total Purchases:</span>
-                  <span className="font-mono font-bold">₹ {Math.round(Number(totals.totalPurchases || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(totals.totalPurchases || 0))}</span>
                 </div>
                 <div className="flex justify-between font-medium text-[#047857]">
                   <span>Total Payments:</span>
-                  <span className="font-mono font-bold">₹ {Math.round(Number(totals.totalPaid || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(totals.totalPaid || 0))}</span>
                 </div>
                 <div className={`flex justify-between font-bold border-t border-slate-300 pt-1 mt-1 text-[11.5px] ${Number(totals.outstanding || 0) > 0 ? 'text-[#dc2626]' : 'text-[#047857]'}`}>
                   <span>Outstanding Balance:</span>
-                  <span className="font-mono font-extrabold">₹ {Math.round(Number(totals.outstanding || 0)).toLocaleString('en-IN')}</span>
+                  <span className="font-mono font-extrabold">₹ {formatAmount(Number(totals.outstanding || 0))}</span>
                 </div>
               </div>
             )}
@@ -2614,13 +2216,13 @@ export default function CustomerLedgerPage() {
                       )}
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-semibold">
-                      {tx.debit > 0 ? Math.round(Number(tx.debit)).toLocaleString('en-IN') : '—'}
+                      {tx.debit > 0 ? formatAmount(Number(tx.debit)) : '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-semibold text-[#047857]">
-                      {tx.credit > 0 ? Math.round(Number(tx.credit)).toLocaleString('en-IN') : '—'}
+                      {tx.credit > 0 ? formatAmount(Number(tx.credit)) : '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-bold">
-                      {Math.round(Number(tx.balance ?? (tx.runningBalance || 0))).toLocaleString('en-IN')}
+                      {formatAmount(Number(tx.balance ?? (tx.runningBalance || 0)))}
                     </td>
                   </tr>
                 );

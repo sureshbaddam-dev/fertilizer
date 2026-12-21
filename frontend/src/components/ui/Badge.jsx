@@ -1,4 +1,3 @@
-import React from 'react';
 
 const VARIANTS = {
   active: 'bg-emerald-50 text-[#047857] border-emerald-200',

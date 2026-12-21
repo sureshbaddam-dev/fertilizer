@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, Eye, EyeOff, LogIn, RefreshCw, AlertCircle, ShieldCheck } from 'lucide-react';
-import { adminApiService } from '../../services/adminApiService';
+import { Lock, User, Eye, EyeOff, LogIn, RefreshCw, AlertCircle, ShieldCheck } from 'lucide-react';
+import { adminApiService, clearAdminSession } from '../../services/adminApiService';
 import vedixaLogo from '../../assets/vedixa_logo.png';
 
 export default function AdminLoginPage() {
   const navigate = useNavigate();
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -13,24 +14,23 @@ export default function AdminLoginPage() {
 
   // Clear any previous stale/expired tokens when reaching login screen so no premature errors appear
   useEffect(() => {
-    localStorage.removeItem('adminAccessToken');
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('adminUser');
+    clearAdminSession();
   }, []);
 
   const handleLogin = async (e) => {
     e?.preventDefault();
     setError('');
 
-    if (!password) {
-      setError('Please enter your password.');
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername || !password) {
+      setError('Please enter your username and password.');
       return;
     }
 
     setLoading(true);
     try {
       const data = await adminApiService.adminLogin({
-        username: 'admin.vedixa',
+        username: trimmedUsername,
         password,
       });
 
@@ -38,9 +38,7 @@ export default function AdminLoginPage() {
         localStorage.setItem('adminUser', JSON.stringify(data.user));
       }
 
-      setTimeout(() => {
-        navigate('/admin/dashboard', { replace: true });
-      }, 200);
+      navigate('/admin/dashboard', { replace: true });
     } catch (err) {
       const serverMsg = err.response?.data?.message || err.response?.data?.error;
       if (err.response?.status === 401 || err.response?.status === 403) {
@@ -85,9 +83,32 @@ export default function AdminLoginPage() {
 
         {/* LOGIN FORM */}
         <form onSubmit={handleLogin} className="space-y-5">
+          {/* Username / Email / Mobile Field */}
+          <div>
+            <label htmlFor="admin-username-input" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+              Username, Email, or Mobile
+            </label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                <User className="w-4 h-4" />
+              </div>
+              <input
+                type="text"
+                id="admin-username-input"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter username, email, or mobile"
+                required
+                autoFocus
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-3 text-slate-900 text-sm font-medium focus:outline-none focus:border-emerald-600 focus:bg-white focus:ring-1 focus:ring-emerald-600 transition"
+              />
+            </div>
+          </div>
+
           {/* Password Field */}
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+            <label htmlFor="admin-password-input" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
               Password
             </label>
             <div className="relative">
@@ -102,7 +123,6 @@ export default function AdminLoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
                 required
-                autoFocus
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-11 py-3 text-slate-900 text-sm font-medium focus:outline-none focus:border-emerald-600 focus:bg-white focus:ring-1 focus:ring-emerald-600 transition"
               />
               <button
@@ -124,7 +144,7 @@ export default function AdminLoginPage() {
           <button
             type="submit"
             id="admin-login-submit"
-            disabled={loading || !password}
+            disabled={loading || !username.trim() || !password}
             className="w-full bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-semibold py-3.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed mt-2"
           >
             {loading ? (

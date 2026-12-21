@@ -22,9 +22,16 @@ const userSubscriptionSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    subscriptionType: {
+      type: String,
+      enum: ['SYSTEM_TRIAL', 'ADMIN_GRANTED', 'DEMO', 'PAID'],
+      required: false,
+      default: null,
+      index: true,
+    },
     status: {
       type: String,
-      enum: ['ACTIVE', 'EXPIRED', 'CANCELLED', 'INACTIVE'],
+      enum: ['ACTIVE', 'EXPIRED', 'CANCELLED', 'INACTIVE', 'PAUSED', 'REVOKED'],
       default: 'ACTIVE',
       index: true,
     },
@@ -86,6 +93,11 @@ const userSubscriptionSchema = new mongoose.Schema(
     razorpaySignature: {
       type: String,
       default: null,
+    },
+    // Every Razorpay order already applied to this subscription (each may extend it only once)
+    appliedOrderIds: {
+      type: [String],
+      default: [],
     },
     activatedByAdmin: {
       type: Boolean,

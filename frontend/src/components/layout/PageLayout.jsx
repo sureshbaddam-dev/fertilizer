@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import { useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import TopNavbar from './TopNavbar';
@@ -14,6 +14,9 @@ export default function PageLayout({
   onCloseNewBill,
   onQuickAddProduct,
   quickAddedProduct,
+  billingPreset,
+  billingPresetKey,
+  onOpenCustomerSelection,
   children,
 }) {
   const location = useLocation();
@@ -31,6 +34,7 @@ export default function PageLayout({
         onToggleSidebar={onToggleSidebar}
         onOpenNewBill={onOpenNewBill}
         onQuickAddProduct={onQuickAddProduct}
+        onOpenCustomerSelection={onOpenCustomerSelection}
         isBillingOpen={isBillingOpen}
       />
 
@@ -66,8 +70,11 @@ export default function PageLayout({
       <Suspense fallback={null}>
         <BillingDrawer
           isOpen={showDrawer}
+          onOpen={onOpenNewBill}
           onClose={onCloseNewBill}
           quickAddedProduct={quickAddedProduct}
+          presetCustomer={billingPreset}
+          presetKey={billingPresetKey}
         />
       </Suspense>
     </div>

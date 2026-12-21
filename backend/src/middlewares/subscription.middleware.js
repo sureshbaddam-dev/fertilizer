@@ -14,7 +14,8 @@ export const requireActiveSubscription = asyncHandler(async (req, _res, next) =>
   }
 
   const userId = req.user._id;
-  const subResult = await subscriptionService.getUserSubscription(userId);
+  // Pass req.user to eliminate redundant database lookup
+  const subResult = await subscriptionService.getUserSubscription(userId, req.user);
 
   if (!subResult || !subResult.hasActiveSubscription) {
     const isTrial = subResult?.isTrial;

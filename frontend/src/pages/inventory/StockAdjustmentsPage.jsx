@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -11,7 +11,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Info,
-  DollarSign,
 } from 'lucide-react';
 import PageLayout from '../../components/ui/PageHeaderContainer';
 import StatCard from '../../components/ui/StatCard';
@@ -51,8 +50,9 @@ export default function StockAdjustmentsPage() {
 
   // Fetch products for modal dropdowns
   const { data: productsApi } = useQuery({
-    queryKey: ['products-inventory', currentUserId],
-    queryFn: () => productService.getProducts({ limit: 200 }),
+    // Every active product can be picked for an adjustment (a 200-row cap hid the rest)
+    queryKey: ['products-inventory', currentUserId, { includeInactive: false }],
+    queryFn: () => productService.getProducts(),
     staleTime: 30 * 1000,
     enabled: !!currentUserId,
   });
@@ -178,11 +178,10 @@ export default function StockAdjustmentsPage() {
             setActiveTab('DAMAGE');
             setCurrentPage(1);
           }}
-          className={`cursor-pointer transition-all ${
-            activeTab === 'DAMAGE'
-              ? 'ring-2 ring-amber-500 border-amber-300 bg-amber-50/30'
-              : 'hover:border-amber-300'
-          }`}
+          className={`cursor-pointer transition-all ${activeTab === 'DAMAGE'
+            ? 'ring-2 ring-amber-500 border-amber-300 bg-amber-50/30'
+            : 'hover:border-amber-300'
+            }`}
         />
 
         {/* Supplier Returns Card */}
@@ -196,11 +195,10 @@ export default function StockAdjustmentsPage() {
             setActiveTab('SUPPLIER_RETURN');
             setCurrentPage(1);
           }}
-          className={`cursor-pointer transition-all ${
-            activeTab === 'SUPPLIER_RETURN'
-              ? 'ring-2 ring-purple-500 border-purple-300 bg-purple-50/30'
-              : 'hover:border-purple-300'
-          }`}
+          className={`cursor-pointer transition-all ${activeTab === 'SUPPLIER_RETURN'
+            ? 'ring-2 ring-purple-500 border-purple-300 bg-purple-50/30'
+            : 'hover:border-purple-300'
+            }`}
         />
 
         {/* Combined Total Card */}
@@ -223,11 +221,10 @@ export default function StockAdjustmentsPage() {
               setActiveTab('DAMAGE');
               setCurrentPage(1);
             }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
-              activeTab === 'DAMAGE'
-                ? 'bg-white text-amber-800 shadow-2xs border border-amber-200'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all flex items-center gap-1.5 ${activeTab === 'DAMAGE'
+              ? 'bg-white text-amber-800 shadow-2xs border border-amber-200'
+              : 'text-gray-600 hover:text-gray-900'
+              }`}
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
             <span>Damaged Stock</span>
@@ -242,11 +239,10 @@ export default function StockAdjustmentsPage() {
               setActiveTab('SUPPLIER_RETURN');
               setCurrentPage(1);
             }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
-              activeTab === 'SUPPLIER_RETURN'
-                ? 'bg-white text-purple-800 shadow-2xs border border-purple-200'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all flex items-center gap-1.5 ${activeTab === 'SUPPLIER_RETURN'
+              ? 'bg-white text-purple-800 shadow-2xs border border-purple-200'
+              : 'text-gray-600 hover:text-gray-900'
+              }`}
           >
             <RotateCcw className="w-3.5 h-3.5 text-purple-600" />
             <span>Supplier Returns</span>

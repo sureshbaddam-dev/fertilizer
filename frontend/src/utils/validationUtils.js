@@ -15,3 +15,25 @@ export function validateGstNumber(gst) {
   if (!gst || !gst.trim()) return true;
   return GSTIN_REGEX.test(gst.trim());
 }
+
+/**
+ * Evaluates password strength criteria for signup and reset forms.
+ */
+export function getPasswordValidationState(password = '') {
+  const str = String(password || '');
+  return {
+    minLength: str.length >= 8,
+    hasUppercase: /[A-Z]/.test(str),
+    hasLowercase: /[a-z]/.test(str),
+    hasNumber: /\d/.test(str),
+    hasSpecial: /[^A-Za-z0-9]/.test(str),
+  };
+}
+
+/**
+ * Returns true if the password satisfies all minimum strength requirements.
+ */
+export function isPasswordStrong(password = '') {
+  const state = getPasswordValidationState(password);
+  return state.minLength && state.hasUppercase && state.hasLowercase && state.hasNumber && state.hasSpecial;
+}

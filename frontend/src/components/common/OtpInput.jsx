@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect } from 'react';
 
 export default function OtpInput({ length = 6, onChange }) {
   const [otp, setOtp] = useState(Array(length).fill(''));

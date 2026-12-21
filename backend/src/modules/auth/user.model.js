@@ -40,6 +40,16 @@ const userSchema = new mongoose.Schema(
       type: String,
       select: false,
     },
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
+    // "Log out of all devices": access tokens without a session id (pre-multi-device) issued up to this
+    // moment are refused. Tokens with a session id stop through their ended session.
+    sessionsRevokedAt: {
+      type: Date,
+      default: null,
+    },
     isMobileVerified: {
       type: Boolean,
       default: false,
@@ -60,12 +70,39 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['admin', 'owner', 'staff', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'],
+      enum: ['admin', 'owner', 'staff', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN', 'finance_admin', 'support_admin'],
       default: 'owner',
     },
     isActive: {
       type: Boolean,
       default: true,
+    },
+    // Admin sessions: raising the version ends all of them; only the latest refresh token (hashed) is valid
+    adminSessionVersion: {
+      type: Number,
+      default: 0,
+    },
+    adminRefreshJtiHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    // Admin Panel password of the configured admin (ADMIN_USERNAME), once changed in the panel. Until then
+    // ADMIN_PASSWORD_HASH is the password. The fingerprint is a SHA-256 of the ADMIN_PASSWORD_HASH in force
+    // at the change: when the operator sets a different ADMIN_PASSWORD_HASH, that one works again (recovery).
+    adminPasswordHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    adminEnvHashFingerprint: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    adminPasswordChangedAt: {
+      type: Date,
+      default: null,
     },
     currentRefreshToken: {
       type: String,

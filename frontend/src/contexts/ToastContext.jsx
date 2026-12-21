@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 import { playToastSound } from '../utils/soundEffects';
@@ -75,7 +75,14 @@ export function ToastProvider({ children }) {
   }, [removeToast]);
 
   // Connect singleton emitter
-  toastEmitter = showToast;
+  useEffect(() => {
+    toastEmitter = showToast;
+    return () => {
+      if (toastEmitter === showToast) {
+        toastEmitter = null;
+      }
+    };
+  }, [showToast]);
 
   return (
     <ToastContext.Provider value={{ showToast, removeToast, toast }}>

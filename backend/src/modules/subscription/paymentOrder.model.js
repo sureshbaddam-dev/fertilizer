@@ -12,7 +12,6 @@ const paymentOrderSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     planCode: {
       type: String,
@@ -38,6 +37,10 @@ const paymentOrderSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    couponReserved: {
+      type: Boolean,
+      default: false,
+    },
     status: {
       type: String,
       enum: ['CREATED', 'PAID', 'FAILED', 'CANCELLED'],
@@ -58,6 +61,16 @@ const paymentOrderSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // PENDING: paid, activation not finished yet. DONE: already applied to the subscription.
+    // Not set on orders created before this field existed.
+    fulfillmentState: {
+      type: String,
+      enum: ['PENDING', 'DONE'],
+    },
+    fulfilledAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -65,5 +78,14 @@ const paymentOrderSchema = new mongoose.Schema(
 );
 
 paymentOrderSchema.index({ userId: 1, createdAt: -1 });
+// One Razorpay payment can pay for one order only
+paymentOrderSchema.index(
+  { razorpayPaymentId: 1 },
+  {
+    name: 'uniq_razorpayPaymentId',
+    unique: true,
+    partialFilterExpression: { razorpayPaymentId: { $type: 'string' } },
+  }
+);
 
 export const PaymentOrder = mongoose.model('PaymentOrder', paymentOrderSchema);

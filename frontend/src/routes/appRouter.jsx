@@ -1,4 +1,3 @@
-import React, { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import { ProtectedRoute, PublicOnlyRoute } from './ProtectedRoute';
 import SubscriptionGuard from '../components/common/SubscriptionGuard';
@@ -6,66 +5,48 @@ import AuthLayout from '../layouts/AuthLayout';
 import MainLayout from '../layouts/MainLayout';
 import RouteErrorPage from '../pages/error/RouteErrorPage';
 import NotFoundPage from '../pages/error/NotFoundPage';
-
-// Eagerly loaded initial entry route
 import LoginPage from '../pages/auth/LoginPage';
+import {
+  SignUpPage,
+  HomePage,
+  OtpVerificationPage,
+  VerifyEmailPage,
+  ForgotPasswordPage,
+  ResetPasswordPage,
+  ShopSetupPage,
+  SettingsHubLayout,
+  ShopDiscountPage,
+  ShopProfilePage,
+  UserProfilePage,
+  MasterDataHubPage,
+  TaxesGstPage,
+  NotificationsPage,
+  SecurityPage,
+  PreferencesPage,
+  LegalPoliciesPage,
+  TermsAndConditionsPage,
+  PrivacyPolicyPage,
+  RefundCancellationPolicyPage,
+  SuppliersPage,
+  NewPurchasePage,
+  ProductsPage,
+  SupplierLedgerPage,
+  BillsHistoryPage,
+  InvoiceDetailsPage,
+  EditInvoicePage,
+  CustomerListPage,
+  CustomerLedgerPage,
+  GeneralCustomersPage,
+  CustomerSelectionPage,
+  InventoryPage,
+  StockAdjustmentsPage,
+  ReportsPage,
+  SupportPage,
+  FullScreenSubscriptionPage,
+  LazyRouteElement,
+} from './routePages';
 
-// Lazy-loaded routes for code-splitting
-const SignUpPage = lazy(() => import('../pages/auth/SignUpPage'));
-const HomePage = lazy(() => import('../pages/dashboard/HomePage'));
-
-// Lazy-loaded routes for code-splitting
-const OtpVerificationPage = lazy(() => import('../pages/auth/OtpVerificationPage'));
-const VerifyEmailPage = lazy(() => import('../pages/auth/VerifyEmailPage'));
-const ForgotPasswordPage = lazy(() => import('../pages/auth/ForgotPasswordPage'));
-const ResetPasswordPage = lazy(() => import('../pages/auth/ResetPasswordPage'));
-const ShopSetupPage = lazy(() => import('../pages/auth/ShopSetupPage'));
-
-const SettingsHubLayout = lazy(() => import('../pages/settings/SettingsHubLayout'));
-const ShopDiscountPage = lazy(() => import('../pages/settings/ShopDiscountPage'));
-const ShopProfilePage = lazy(() => import('../pages/settings/ShopProfilePage'));
-const UserProfilePage = lazy(() => import('../pages/settings/UserProfilePage'));
-const MasterDataHubPage = lazy(() => import('../pages/settings/MasterDataHubPage'));
-const TaxesGstPage = lazy(() => import('../pages/settings/TaxesGstPage'));
-const NotificationsPage = lazy(() => import('../pages/settings/NotificationsPage'));
-const SecurityPage = lazy(() => import('../pages/settings/SecurityPage'));
-const PreferencesPage = lazy(() => import('../pages/settings/PreferencesPage'));
-const LegalPoliciesPage = lazy(() => import('../pages/settings/LegalPoliciesPage'));
-
-const TermsAndConditionsPage = lazy(() => import('../pages/legal/TermsAndConditionsPage'));
-const PrivacyPolicyPage = lazy(() => import('../pages/legal/PrivacyPolicyPage'));
-const RefundCancellationPolicyPage = lazy(() => import('../pages/legal/RefundCancellationPolicyPage'));
-
-const SuppliersPage = lazy(() => import('../pages/masters/SuppliersPage'));
-const NewPurchasePage = lazy(() => import('../pages/purchases/NewPurchasePage'));
-const ProductsPage = lazy(() => import('../pages/products/ProductsPage'));
-const SupplierLedgerPage = lazy(() => import('../pages/purchases/SupplierLedgerPage'));
-const BillsHistoryPage = lazy(() => import('../pages/sales/BillsHistoryPage'));
-const InvoiceDetailsPage = lazy(() => import('../pages/sales/InvoiceDetailsPage'));
-const EditInvoicePage = lazy(() => import('../pages/sales/EditInvoicePage'));
-const CustomerListPage = lazy(() => import('../pages/customers/CustomerListPage'));
-const CustomerLedgerPage = lazy(() => import('../pages/customers/CustomerLedgerPage'));
-const GeneralCustomersPage = lazy(() => import('../pages/customers/GeneralCustomersPage'));
-const InventoryPage = lazy(() => import('../pages/inventory/InventoryPage'));
-const StockAdjustmentsPage = lazy(() => import('../pages/inventory/StockAdjustmentsPage'));
-const ReportsPage = lazy(() => import('../pages/reports/ReportsPage'));
-const SupportPage = lazy(() => import('../pages/support/SupportPage'));
-const FullScreenSubscriptionPage = lazy(() => import('../pages/subscription/FullScreenSubscriptionPage'));
-
-import VedixaWorkspaceLoader from '../components/common/VedixaWorkspaceLoader';
-import ErrorBoundary from '../components/common/ErrorBoundary';
-
-const PageLoader = () => (
-  <VedixaWorkspaceLoader compact={true} message="Loading module..." subtext="" />
-);
-
-const withSuspense = (Component) => (
-  <ErrorBoundary>
-    <Suspense fallback={<PageLoader />}>
-      <Component />
-    </Suspense>
-  </ErrorBoundary>
-);
+const withSuspense = (Component) => <LazyRouteElement component={Component} />;
 
 export const appRouter = createBrowserRouter([
   {
@@ -112,6 +93,16 @@ export const appRouter = createBrowserRouter([
     element: (
       <ProtectedRoute>
         {withSuspense(FullScreenSubscriptionPage)}
+      </ProtectedRoute>
+    ),
+    errorElement: <RouteErrorPage />,
+  },
+  {
+    // Full-screen Customer Selection (its own design, outside the main layout)
+    path: '/select-customer',
+    element: (
+      <ProtectedRoute>
+        {withSuspense(CustomerSelectionPage)}
       </ProtectedRoute>
     ),
     errorElement: <RouteErrorPage />,

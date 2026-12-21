@@ -1,10 +1,11 @@
-import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import ProductAvatar from '../ui/ProductAvatar';
 import { dashboardService } from '../../services/dashboardService';
+import { useT } from '../../i18n';
 
 export default function LowStockProducts({ productsData }) {
+  const t = useT();
   const navigate = useNavigate();
 
   const { data: apiResponse, isLoading } = useQuery({
@@ -20,7 +21,7 @@ export default function LowStockProducts({ productsData }) {
     <div className="bg-white p-3.5 sm:p-4 rounded-[18px] border border-gray-100/90 shadow-md shadow-slate-200/40 hover:shadow-lg transition-all duration-200 hover:-translate-y-0.5 space-y-2.5 flex flex-col min-w-0 h-auto">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 min-w-0">
-        <h3 className="card-title text-base font-bold text-slate-900 shrink-0">Low Stock Products</h3>
+        <h3 className="card-title text-base font-bold text-slate-900 shrink-0">{t('dashboard.lowStock')}</h3>
         <button
           type="button"
           onClick={() => navigate('/products')}

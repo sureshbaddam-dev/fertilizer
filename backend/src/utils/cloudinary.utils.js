@@ -1,8 +1,14 @@
 import { cloudinary } from '../config/cloudinary.config.js';
 import { envConfig } from '../config/env.config.js';
 import { logger } from '../config/logger.config.js';
+import { AppError } from './appError.js';
+import { HTTP_STATUS } from '../common/httpStatuses.js';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 /**
  * Extracts Cloudinary public_id from a full Cloudinary URL.
@@ -70,8 +76,15 @@ export const uploadToCloudinaryStream = (fileBuffer, folder = 'general', filenam
   return new Promise((resolve, reject) => {
     // Fallback to local disk if Cloudinary environment variables are missing
     if (!envConfig.cloudinary.cloudName || !envConfig.cloudinary.apiKey || !envConfig.cloudinary.apiSecret) {
+      if (envConfig.env === 'production') {
+        logger.error('File upload failed: Cloudinary storage is not configured in production environment.');
+        return reject(
+          new AppError('Cloud storage service is unavailable. Please contact system administrator.', HTTP_STATUS.INTERNAL_SERVER_ERROR)
+        );
+      }
+
       try {
-        const targetDir = path.join(process.cwd(), 'uploads', folder);
+        const targetDir = path.resolve(__dirname, '../../uploads', folder);
         if (!fs.existsSync(targetDir)) {
           fs.mkdirSync(targetDir, { recursive: true });
         }

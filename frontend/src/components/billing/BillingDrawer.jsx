@@ -21,11 +21,32 @@ import { settingService } from '../../services/settingService';
 import { authService } from '../../services/authService';
 import { useSettings } from '../../contexts/SettingsContext';
 import { generateMonthlyStatementPdf } from '../../utils/pdfGenerator';
-import { calculateCustomerStatement, buildWhatsAppStatementMessage } from '../../utils/statementCalculator';
+import { calculateCustomerStatement, buildWhatsAppStatementMessage, formatInvoiceCustomerAddress } from '../../utils/statementCalculator';
 import AddCustomerModal from '../customers/AddCustomerModal';
 import { printInvoiceHtml } from '../../utils/invoicePrintHelper';
-import { calculateInvoiceTotals, resolveEffectiveDiscount, resolveEffectiveGstRate, isConfigured } from '../../utils/pricing';
+import { calculateInvoiceTotals, resolveEffectiveDiscount, resolveEffectiveGstRate, isConfigured, isShopDiscountActive } from '../../utils/pricing';
+import { createBillKeyTracker } from '../../utils/billSubmission';
+import { sellableBatches } from '../../utils/batchSelection';
+import { formatAmount, roundPaise } from '../../utils/money';
+import { GENERAL_CUSTOMER_NAME, isGeneralMobileRequired } from '../../utils/customerSelection';
+import { setUnsavedBill } from '../../utils/unsavedBill';
+import { useT } from '../../i18n';
 import { toast } from '../../contexts/ToastContext';
+import { billSaveErrorToast, isRejectedByServer } from '../../utils/apiError';
+import { getSalePrice } from '../../utils/productPrice';
+import { billDraft, buildDraftContent, restoreCartItems } from '../../utils/billDraft';
+import BillDraftPrompt from './BillDraftPrompt';
+
+// The saved invoice of an earlier attempt to save this bill, or null. Throws when the server cannot be
+// asked: then the bill must not be sent under a new key either.
+async function findSavedAttempt(keys) {
+  for (const key of keys) {
+    const res = await invoiceService.getSaveAttempt(key);
+    const result = res?.data || res;
+    if (result?.saved) return result.invoice;
+  }
+  return null;
+}
 
 // Memoized Cart Item Row Component to isolate re-renders on quantity / price input
 const CartItemRow = React.memo(function CartItemRow({
@@ -104,7 +125,7 @@ const CartItemRow = React.memo(function CartItemRow({
 
       {/* 4. Line Amount = Qty x Effective Selling Price */}
       <div className="w-20 text-right font-mono font-extrabold text-gray-900 text-xs shrink-0">
-        ₹ {Math.round(lineTotalVal).toLocaleString('en-IN')}
+        ₹ {formatAmount(lineTotalVal)}
       </div>
 
       {/* 5. Delete Button */}
@@ -120,8 +141,9 @@ const CartItemRow = React.memo(function CartItemRow({
   );
 });
 
-export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
+export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProduct, presetCustomer, presetKey }) {
   const queryClient = useQueryClient();
+  const t = useT();
   const currentUser = authService.getCurrentUser();
   const currentUserId = currentUser?.id || currentUser?._id;
 
@@ -134,6 +156,9 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   // General Customer Details (Default to empty with placeholder)
   const [generalName, setGeneralName] = useState('');
   const [generalMobile, setGeneralMobile] = useState('');
+  // Set when Billing was opened from the General Customer button: the bill is saved under the
+  // "General Customer" identity and the mobile number becomes optional.
+  const [generalIdentityPreset, setGeneralIdentityPreset] = useState(false);
 
   // Customer Autocomplete Field State
   const [customerInput, setCustomerInput] = useState('');
@@ -176,20 +201,13 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     return () => clearTimeout(handler);
   }, [drawerProdSearch]);
 
-  // Reset product suggestions dropdown state on drawer open (suggestions remain HIDDEN initially)
-  useEffect(() => {
-    if (isOpen) {
-      setIsDrawerProdDropdownOpen(false);
-      setDrawerProdSearch('');
-      setDebouncedDrawerProdSearch('');
-      setSelectedProdIndex(-1);
-    }
-  }, [isOpen]);
-
-  // Reset selected keyboard index when search input changes
-  useEffect(() => {
+  // Close handler resets search UI cleanly on exit (avoiding setState inside effect)
+  const resetDrawerSearchState = useCallback(() => {
+    setIsDrawerProdDropdownOpen(false);
+    setDrawerProdSearch('');
+    setDebouncedDrawerProdSearch('');
     setSelectedProdIndex(-1);
-  }, [drawerProdSearch]);
+  }, []);
 
   // Click outside listener for product search & customer dropdowns
   useEffect(() => {
@@ -216,7 +234,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
   const drawerCustomerOptions = useMemo(
     () => (Array.isArray(drawerCustomersApi?.data?.customers) ? drawerCustomersApi.data.customers : []),
-    [drawerCustomersApi?.data?.customers]
+    [drawerCustomersApi]
   );
 
   // Fetch Top Selling Products for In-Drawer Product Search (with stable cache)
@@ -243,7 +261,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   });
 
   const shopDiscountData = shopDiscountApi?.data?.data || shopDiscountApi?.data;
-  const isShopDiscountEnabled = Boolean(shopDiscountData?.isEnabled && Number(shopDiscountData?.discountValue) > 0);
+  const isShopDiscountEnabled = isShopDiscountActive(shopDiscountData);
 
   // Consume Live Shop Settings from Shared Context (Single Source of Truth)
   const { settings: shopSettingsData } = useSettings();
@@ -251,15 +269,16 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   const isGstEnabled = shopSettingsData?.isGstEnabled !== false;
   const defaultGstRate = Number(shopSettingsData?.defaultGst ?? 0);
   const gstType = shopSettingsData?.gstType || 'CGST_SGST';
+  const pricesIncludeGst = shopSettingsData?.pricesIncludeGst === true;
 
-  const [lastSavedInvoice, setLastSavedInvoice] = useState(null);
-  const [invoiceForPrint, setInvoiceForPrint] = useState(null);
+  const [billKeyTracker] = useState(createBillKeyTracker);
 
   const isSelectingProdRef = useRef(false);
 
+  // Expired batches cannot be sold, so they do not count as available
   const getProductTotalAvailableStock = useCallback((product) => {
-    if (Array.isArray(product?.batches) && product.batches.length > 0) {
-      return product.batches.reduce((sum, b) => sum + Math.max(0, Number(b.quantityRemaining ?? b.currentStock ?? b.stock ?? 0)), 0);
+    if (Array.isArray(product?.batches) && product.batches.some((b) => Number(b.quantityRemaining ?? b.currentStock ?? 0) > 0)) {
+      return sellableBatches(product.batches).reduce((sum, b) => sum + Number(b.quantityRemaining ?? b.currentStock ?? 0), 0);
     }
     return Math.max(0, Number(product?.totalStock ?? product?.currentStock ?? product?.stock ?? 0));
   }, []);
@@ -269,15 +288,15 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     if (!product) return;
     isSelectingProdRef.current = true;
 
-    const activeBatch = Array.isArray(product.batches)
-      ? product.batches.find((b) => Number(b.quantityRemaining ?? b.currentStock ?? 0) > 0) || product.batches[0]
-      : (product.currentActiveBatch || null);
+    // The batch the sale takes first, so the first price shown is already the one the bill charges
+    const { price: pPrice, batch: saleBatch } = getSalePrice(product);
 
     const pId = (product._id || product.id)?.toString();
     const pName = product.name || 'Product';
-    const pPrice = Number(activeBatch?.sellingPrice || product.defaultSellingPrice || product.sellingPrice || product.currentSellingPrice || 0);
     const pUnit = (product.defaultUnitId?.shortName) || product.defaultUnitId?.name || product.unit || 'Bag';
     const pBrand = (product.brandId?.name) || product.brand || 'Vedixa';
+    const pCategoryId = (product.categoryId?._id || product.categoryId || '')?.toString();
+    const pCategoryName = product.categoryId?.name || product.categoryName || '';
     const pStock = getProductTotalAvailableStock(product);
 
     // Calculate current quantity of this product already in cart
@@ -297,11 +316,11 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       return;
     }
 
-    const effDiscObj = resolveEffectiveDiscount(activeBatch, product);
+    const effDiscObj = resolveEffectiveDiscount(saleBatch, product);
     const discVal = effDiscObj.discount;
     const discType = effDiscObj.discountType;
-    const itemGstRate = resolveEffectiveGstRate(activeBatch, product);
-    const itemHsn = product.hsnCode || activeBatch?.hsnCode || '';
+    const itemGstRate = resolveEffectiveGstRate(saleBatch, product);
+    const itemHsn = product.hsnCode || saleBatch?.hsnCode || '';
 
     setItems((prev) => {
       const existingIdx = prev.findIndex((i) => i.id?.toString() === pId);
@@ -326,6 +345,8 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           brand: pBrand,
           qty: 1,
           price: pPrice,
+          categoryId: pCategoryId,
+          categoryName: pCategoryName,
           discVal: discVal,
           discType: discType,
           unit: pUnit,
@@ -387,6 +408,18 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     }
   }, [quickAddedProduct, addProductToCart]);
 
+  const handleExplicitClose = useCallback(() => {
+    if (items.length > 0) {
+      if (window.confirm('Cart contains items. Are you sure you want to close the billing drawer?')) {
+        resetDrawerSearchState();
+        onClose();
+      }
+    } else {
+      resetDrawerSearchState();
+      onClose();
+    }
+  }, [items.length, onClose, resetDrawerSearchState]);
+
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' || e.key === 'Esc' || e.key === 'F2') {
@@ -398,17 +431,156 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       window.addEventListener('keydown', handleKeyDown);
     }
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, items.length]);
+  }, [isOpen, handleExplicitClose]);
 
-  const handleExplicitClose = () => {
-    if (items.length > 0) {
-      if (window.confirm('Cart contains items. Are you sure you want to close the billing drawer?')) {
-        onClose();
-      }
+  // Customer chosen on the Customer Selection screen: applied once per visit (presetKey changes each
+  // time), while rendering, as React recommends for state that follows a prop
+  const [appliedPresetKey, setAppliedPresetKey] = useState(null);
+  if (isOpen && presetCustomer && presetKey && appliedPresetKey !== presetKey) {
+    setAppliedPresetKey(presetKey);
+    if (presetCustomer.type === 'ADDED' && presetCustomer.customer?._id) {
+      setCustomerMode('add');
+      setSelectedCustomer(presetCustomer.customer);
+      setCustomerInput(presetCustomer.customer.name || '');
+      setIsCustomerDropdownOpen(false);
+      setGeneralIdentityPreset(false);
     } else {
-      onClose();
+      setCustomerMode('general');
+      setSelectedCustomer(null);
+      setCustomerInput('');
+      setGeneralName(GENERAL_CUSTOMER_NAME);
+      setGeneralMobile('');
+      setGeneralIdentityPreset(true);
+    }
+  }
+
+  // Tell the inactivity timeout and the Select Customer button about an unsaved bill. The cart is
+  // kept while the drawer is closed or hidden on another page, so any items count as unsaved work.
+  useEffect(() => {
+    setUnsavedBill(items.length > 0);
+  }, [items.length]);
+  useEffect(() => () => setUnsavedBill(false), []);
+
+  // Keep the unsaved bill in this browser while it is edited (see utils/billDraft.js)
+  const draftWarningShownRef = useRef(false);
+  useEffect(() => {
+    const content = buildDraftContent({
+      items, customerMode, selectedCustomer, generalName, generalMobile, generalIdentityPreset,
+      manualDiscountType, manualDiscountValue, paidAmountInput, isPaidAmountCustom, paymentMode: selectedPaymentMode, notes,
+    });
+    if (!content) {
+      billDraft.discard();
+    } else if (!billDraft.save(currentUserId, content) && !draftWarningShownRef.current) {
+      draftWarningShownRef.current = true;
+      toast.warning(t('draft.notStored'), { description: t('draft.notStoredHint'), duration: 8000 });
+    }
+  }, [items, customerMode, selectedCustomer, generalName, generalMobile, generalIdentityPreset, manualDiscountType,
+    manualDiscountValue, paidAmountInput, isPaidAmountCustom, selectedPaymentMode, notes, currentUserId, t]);
+  useEffect(() => () => billDraft.letGo(), []);
+
+  // Unsaved bills left behind by a refresh, a reloaded tab or a closed browser: offered once per visit
+  const [abandonedDrafts, setAbandonedDrafts] = useState([]);
+  const [isRestoringDraft, setIsRestoringDraft] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let retry = null;
+    const look = async () => {
+      const found = await billDraft.findAbandoned(currentUserId);
+      if (active && found.length > 0) setAbandonedDrafts(found);
+      return found.length;
+    };
+    // Second look: the page that was just closed may still hold its bill for a moment
+    look().then((count) => {
+      if (active && count === 0) retry = setTimeout(look, 1500);
+    });
+    return () => {
+      active = false;
+      clearTimeout(retry);
+    };
+  }, [currentUserId]);
+  const offeredDraft = items.length === 0 ? abandonedDrafts[0] || null : null;
+
+  const handleDiscardDraft = () => {
+    if (!window.confirm(t('draft.discardConfirm'))) return;
+    billDraft.removeAbandoned(offeredDraft);
+    setAbandonedDrafts((prev) => prev.filter((d) => d.id !== offeredDraft.id));
+  };
+
+  // Puts the bill back on the screen. It is never saved from here: the user checks it and presses Save.
+  const handleRestoreDraft = async () => {
+    const draft = offeredDraft;
+    const { content } = draft;
+    setIsRestoringDraft(true);
+    try {
+      const saved = await findSavedAttempt(draft.attempts || []);
+      if (saved) {
+        billDraft.removeAbandoned(draft);
+        setAbandonedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+        toast.success(t('draft.alreadySaved', { number: saved.invoiceNumber }), { description: t('draft.alreadySavedHint'), duration: 10000 });
+        return;
+      }
+      const previewRes = await invoiceService.previewInvoice({
+        items: content.items.map((i) => ({
+          productId: i.id, name: i.name, qty: Number(i.qty) || 1, price: i.price, ...(i.priceEdited ? { priceEdited: true } : {}),
+        })),
+      });
+      const { items: lines, priceChanges } = restoreCartItems(content.items, (previewRes?.data || previewRes)?.items);
+
+      let customer = null;
+      if (content.customer.type === 'ADDED' && content.customer.id) {
+        try {
+          const res = await customerService.getCustomerById(content.customer.id);
+          customer = res?.data?.customer || null;
+        } catch (err) {
+          if (err?.statusCode !== 404) throw err; // deleted meanwhile: the user picks another customer
+        }
+      }
+      if (!(await billDraft.adopt(draft))) {
+        setAbandonedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+        toast.warning(t('draft.openElsewhere'));
+        return;
+      }
+
+      const isAdded = content.customer.type === 'ADDED';
+      setAppliedPresetKey(presetKey || null); // the bill's own customer, not the one this page was opened with
+      setCustomerMode(isAdded ? 'add' : 'general');
+      setSelectedCustomer(customer);
+      setCustomerInput(customer?.name || '');
+      setIsCustomerDropdownOpen(false);
+      setGeneralName(isAdded ? '' : content.customer.name);
+      setGeneralMobile(isAdded ? '' : content.customer.mobile);
+      setGeneralIdentityPreset(!isAdded && Boolean(content.customer.preset));
+      setManualDiscountType(content.discount.type);
+      setManualDiscountValue(content.discount.value);
+      setSelectedPaymentMode(content.payment.mode || 'Cash');
+      setIsPaidAmountCustom(content.payment.paid !== null);
+      setPaidAmountInput(content.payment.paid ?? '');
+      setNotes(content.notes || '');
+      setItems(lines);
+      setAbandonedDrafts([]); // any other one is offered on the next visit
+      onOpen?.();
+
+      toast.success(t('draft.restored'), { description: t('draft.restoredHint') });
+      if (isAdded && !customer) toast.warning(t('draft.customerGone', { name: content.customer.name || '–' }), { duration: 10000 });
+      if (priceChanges.length > 0) {
+        toast.warning(t('draft.pricesChanged'), {
+          description: priceChanges.map((c) => `${c.name}: ₹${formatAmount(c.from)} → ₹${formatAmount(c.to)}`).join(', '),
+          duration: 12000,
+        });
+      }
+      const short = lines.filter((l) => l.currentStock !== undefined && l.qty > l.currentStock);
+      if (short.length > 0) {
+        toast.warning(t('draft.stockShort'), { description: short.map((l) => `${l.name}: ${l.currentStock} / ${l.qty}`).join(', '), duration: 12000 });
+      }
+    } catch (err) {
+      console.error('Draft restore failed:', err);
+      toast.error(t('draft.restoreFailed'), { description: t('draft.restoreFailedHint') });
+    } finally {
+      setIsRestoringDraft(false);
     }
   };
+
+  const generalMobileRequired = isGeneralMobileRequired({ presetIdentity: generalIdentityPreset, name: generalName });
 
   // Stabilized Item Update Handlers via useCallback with strict stock checking
   const handleUpdateQty = useCallback((id, delta) => {
@@ -474,7 +646,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   const handleUpdatePrice = useCallback((id, newPrice) => {
     const priceVal = parseFloat(newPrice);
     setItems((prev) =>
-      prev.map((i) => (i.id === id || i.originalProductId === id ? { ...i, price: isNaN(priceVal) || priceVal < 0 ? 0 : priceVal } : i))
+      prev.map((i) => (i.id === id || i.originalProductId === id ? { ...i, price: isNaN(priceVal) || priceVal < 0 ? 0 : priceVal, priceEdited: true } : i))
     );
   }, []);
 
@@ -483,19 +655,21 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   }, []);
 
   const handleClearCart = useCallback(() => {
+    if (!window.confirm(t('billing.clearAllConfirm'))) return;
     setItems([]);
     setManualDiscountValue('');
     setPaidAmountInput('');
     setIsPaidAmountCustom(false);
-    setLastSavedInvoice(null);
-  }, []);
+    billKeyTracker.clear();
+  }, [billKeyTracker, t]);
 
   const [fifoPreview, setFifoPreview] = useState(null);
+  // A preview counts only for the exact cart it was made for; an older one would drop newly added items
+  const activeFifoPreview = fifoPreview?.forItems === items ? fifoPreview.data : null;
 
   // Debounced FIFO preview to eliminate network stutter during typing
   useEffect(() => {
     if (items.length === 0) {
-      setFifoPreview(null);
       return;
     }
 
@@ -506,13 +680,14 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           items: items.map((i) => ({
             productId: i.id || i._id || i.originalProductId,
             qty: Number(i.qty) || 1,
-            price: Number(i.price) || 0,
+            // Only a price typed by the cashier is sent; otherwise the batch price applies
+            ...(i.priceEdited ? { price: Number(i.price) || 0, priceEdited: true } : {}),
           })),
         };
         const res = await invoiceService.previewInvoice(payload);
         const data = res?.data || res;
         if (isMounted && data?.items) {
-          setFifoPreview(data);
+          setFifoPreview({ forItems: items, data });
         }
       } catch (err) {
         console.error('FIFO preview fetch error:', err);
@@ -527,14 +702,14 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
   const displayItems = useMemo(() => {
     let baseList = [];
-    if (fifoPreview && Array.isArray(fifoPreview.items) && fifoPreview.items.length > 0) {
+    if (activeFifoPreview && Array.isArray(activeFifoPreview.items) && activeFifoPreview.items.length > 0) {
       const itemMap = new Map();
       items.forEach((i) => {
         const idStr = (i.id || i._id || i.productId || i.originalProductId)?.toString();
         if (idStr) itemMap.set(idStr, i);
       });
 
-      baseList = fifoPreview.items.map((pi) => {
+      baseList = activeFifoPreview.items.map((pi) => {
         const pIdStr = (pi.productId || pi.originalProductId)?.toString();
         const parentItem = itemMap.get(pIdStr) || {};
         const pGst = isConfigured(pi.gstRate)
@@ -554,10 +729,13 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           originalProductId: pi.productId || pi.originalProductId,
           name: pi.productName || pi.name || parentItem.name,
           brand: pi.brandName || pi.brand || parentItem.brand || 'Vedixa',
+          categoryId: pi.categoryId || parentItem.categoryId || '',
+          categoryName: pi.categoryName || parentItem.categoryName || '',
           unit: pi.unitName || pi.unit || parentItem.unit || 'Bag',
           image: pi.image || parentItem.image || '',
           qty: pi.quantity || pi.qty,
-          price: pi.unitPrice || pi.price,
+          price: parentItem.priceEdited ? Number(parentItem.price) || 0 : pi.unitPrice || pi.price,
+          priceEdited: Boolean(parentItem.priceEdited),
           discVal: pDiscVal,
           discType: pDiscType,
           discountVal: pDiscVal,
@@ -570,16 +748,14 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       const expanded = [];
       items.forEach((item) => {
         const itemQty = Number(item.qty) || 0;
-        const batches = Array.isArray(item.batches)
-          ? item.batches.filter((b) => Number(b.currentStock || b.quantityRemaining || 0) > 0)
-          : [];
+        const batches = Array.isArray(item.batches) ? sellableBatches(item.batches) : [];
 
-        if (batches.length <= 1 || itemQty <= 0) {
+        if (batches.length <= 1 || itemQty <= 0 || item.priceEdited) {
           expanded.push(item);
           return;
         }
 
-        const sortedBatches = [...batches].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+        const sortedBatches = batches;
         let remainingToAlloc = itemQty;
         const batchGroups = [];
 
@@ -680,7 +856,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         lineTotal: q * effectivePrice,
       };
     });
-  }, [items, fifoPreview]);
+  }, [items, activeFifoPreview]);
 
   // Unified Invoice Calculations via Authoritative Pricing Engine
   const invoiceCalculation = useMemo(() => {
@@ -692,30 +868,20 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       isGstEnabled,
       gstType,
       defaultGstRate,
+      pricesIncludeGst,
     });
-  }, [displayItems, manualDiscountValue, manualDiscountType, shopDiscountData, isGstEnabled, gstType, defaultGstRate]);
+  }, [displayItems, manualDiscountValue, manualDiscountType, shopDiscountData, isGstEnabled, gstType, defaultGstRate, pricesIncludeGst]);
 
   const subtotal = invoiceCalculation.grossSubtotal;
   const productDiscountTotal = invoiceCalculation.productDiscountTotal;
+  const netAfterProductDiscount = invoiceCalculation.netAfterProductDiscount;
   const activeDiscount = invoiceCalculation.activeBillDiscount;
   const billDiscountAmount = invoiceCalculation.billDiscountAmount;
+  const shopDiscountInfo = invoiceCalculation.shopDiscountInfo;
   const totalDiscount = invoiceCalculation.totalDiscount;
   const subtotalAfterDiscount = invoiceCalculation.taxableSubtotal;
   const gstCalculation = invoiceCalculation.gstCalculation;
   const grandTotal = invoiceCalculation.grandTotal;
-
-  // Sync default Paid Amount with Grand Total unless user manually edited
-  useEffect(() => {
-    if (!isPaidAmountCustom) {
-      setPaidAmountInput(String(Math.round(grandTotal)));
-    }
-  }, [grandTotal, isPaidAmountCustom]);
-
-  const effectivePaidAmount = useMemo(() => {
-    if (paidAmountInput === '' || paidAmountInput === null || paidAmountInput === undefined) return 0;
-    const parsed = parseFloat(paidAmountInput);
-    return isNaN(parsed) || parsed < 0 ? 0 : parsed;
-  }, [paidAmountInput]);
 
   // Outstanding & Available Advance for Selected Customer
   const isGeneral = customerMode === 'general';
@@ -723,8 +889,19 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
   const customerOldDue = isGeneral
     ? 0
     : Number(selectedCustomer?.outstandingBalance || 0);
-  const advanceUsed = Math.min(availableAdvance, grandTotal);
-  const netBillToPay = grandTotal - advanceUsed;
+  const advanceUsed = roundPaise(Math.min(availableAdvance, grandTotal));
+  const netBillToPay = roundPaise(Math.max(0, grandTotal - advanceUsed));
+
+  // Derive displayed Paid Amount when user hasn't customized it
+  const displayedPaidAmountInput = isPaidAmountCustom
+    ? paidAmountInput
+    : selectedPaymentMode === 'Credit' ? '0' : String(netBillToPay);
+
+  const effectivePaidAmount = useMemo(() => {
+    if (displayedPaidAmountInput === '' || displayedPaidAmountInput === null || displayedPaidAmountInput === undefined) return 0;
+    const parsed = parseFloat(displayedPaidAmountInput);
+    return isNaN(parsed) || parsed < 0 ? 0 : parsed;
+  }, [displayedPaidAmountInput]);
 
   const isSubmittingRef = useRef(false);
   const [isSavingBill, setIsSavingBill] = useState(false);
@@ -752,7 +929,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     let isAddedCust = false;
 
     if (customerMode === 'general') {
-      if (!generalName.trim() || !generalMobile.trim()) {
+      if (!generalName.trim() || (generalMobileRequired && !generalMobile.trim())) {
         toast.warning('Please enter General Customer Name and Mobile Number.');
         return null;
       }
@@ -772,7 +949,13 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       return null;
     }
 
-    const idempotencyKey = `IDEMP-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const idempotencyKey = billKeyTracker.keyFor({
+      customer: isAddedCust ? selectedCustomer?._id : [customerData.name, customerData.mobile],
+      items: items.map((i) => [i.originalProductId || i.id || i._id, i.qty, i.price, i.discVal, i.discType, i.gstRate]),
+      discount: [manualDiscountValue, manualDiscountType, activeDiscount.source, billDiscountAmount],
+      paid: [effectivePaidAmount, selectedPaymentMode],
+      notes: notes.trim(),
+    });
 
     const payload = {
       customer: customerData,
@@ -780,16 +963,19 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       customerType: isAddedCust ? 'ADDED' : 'GENERAL',
       customerName: customerData.name,
       customerMobile: customerData.mobile,
+      customerAddress: formatInvoiceCustomerAddress(customerData, ''),
       isAddedCustomer: isAddedCust,
       customerMode,
       items: invoiceCalculation.items.map((it) => ({
         id: it.originalProductId || it.id || it._id,
         productId: it.originalProductId || it.id || it._id,
+        categoryId: it.categoryId || null,
         name: it.name,
         qty: it.qty,
         quantity: it.qty,
         price: it.price,
         unitPrice: it.price,
+        priceEdited: Boolean(it.priceEdited),
         unit: it.unit,
         unitName: it.unit,
         lineTotal: it.lineTotal,
@@ -807,6 +993,13 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       })),
       subtotal,
       productDiscountAmount: productDiscountTotal,
+      billDiscountSource: activeDiscount.source,
+      billDiscount: activeDiscount.source === 'manual'
+        ? activeDiscount.value
+        : activeDiscount.source === 'shop'
+        ? Number(shopDiscountData?.discountValue || 0)
+        : 0,
+      billDiscountType: activeDiscount.type === 'percentage' ? 'percentage' : 'amount',
       billDiscountAmount,
       discountAmount: totalDiscount,
       taxableAmount: subtotalAfterDiscount,
@@ -825,9 +1018,21 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
   // Centralized Save Invoice to Database & React Query Invalidation
   const executeSaveInvoice = async (payload) => {
-    const savedRes = await invoiceService.createInvoice(payload);
+    const key = payload.idempotencyKey;
+    // An earlier attempt of this bill may have been saved although its reply never arrived. Sending the
+    // same content again is safe (same key); after a change it would become a second bill, so ask first.
+    const alreadySaved = await findSavedAttempt(billDraft.attempts.filter((k) => k !== key));
+    if (alreadySaved) throw { alreadySaved, message: t('draft.alreadySaved', { number: alreadySaved.invoiceNumber }) };
+
+    billDraft.recordAttempt(key);
+    let savedRes;
+    try {
+      savedRes = await invoiceService.createInvoice(payload);
+    } catch (err) {
+      if (isRejectedByServer(err)) billDraft.forgetAttempt(key);
+      throw err;
+    }
     const savedInvoice = savedRes?.data?.invoice || savedRes?.invoice || savedRes?.data || savedRes || {};
-    setLastSavedInvoice(savedInvoice);
 
     queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
     queryClient.invalidateQueries({ queryKey: ['invoices'] });
@@ -847,12 +1052,31 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     return savedInvoice;
   };
 
+  // After a saved bill nothing of it may stay behind: not its key, and not the customer with old balances
   const resetBillForm = () => {
+    billDraft.discard();
+    billKeyTracker.clear();
+    setSelectedCustomer(null);
+    setCustomerInput('');
+    setGeneralName('');
+    setGeneralMobile('');
+    setGeneralIdentityPreset(false);
     setItems([]);
     setManualDiscountValue('');
     setPaidAmountInput('');
     setIsPaidAmountCustom(false);
     setNotes('');
+    resetDrawerSearchState();
+  };
+
+  const reportSaveError = (err) => {
+    if (err?.alreadySaved) {
+      toast.warning(err.message, { description: t('draft.alreadySavedEdited'), duration: 12000 });
+      resetBillForm();
+      onClose();
+      return;
+    }
+    toast.error(...billSaveErrorToast(err));
   };
 
   // 1. Submit & Save Bill
@@ -871,7 +1095,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       resetBillForm();
       onClose();
     } catch (err) {
-      toast.error('Failed to submit bill', { description: err?.response?.data?.message || err?.message });
+      reportSaveError(err);
     } finally {
       setIsSavingBill(false);
       isSubmittingRef.current = false;
@@ -1025,12 +1249,22 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
     <div id="hint" class="hint">Please keep this window open while we prepare your statement...</div>
   </div>
   <script>
-    window.addEventListener('message', function(e) {
-      if (e.data && e.data.type === 'REDIRECT_WHATSAPP' && e.data.url) {
-        window.location.replace(e.data.url);
-      }
-    });
-  <\/script>
+    (function() {
+      var ALLOWED_ORIGIN = ${JSON.stringify(window.location.origin)};
+      window.addEventListener('message', function(e) {
+        if (e.origin !== ALLOWED_ORIGIN) return;
+        if (!e.data || e.data.type !== 'REDIRECT_WHATSAPP' || typeof e.data.url !== 'string') return;
+        try {
+          var parsed = new URL(e.data.url);
+          if (parsed.protocol === 'https:' && (parsed.hostname === 'api.whatsapp.com' || parsed.hostname === 'wa.me')) {
+            window.location.replace(parsed.href);
+          }
+        } catch (_err) {
+          /* ignore malformed postMessage URL */
+        }
+      });
+    })();
+  ${'</' + 'script>'}
 </body>
 </html>`);
         waWindow.document.close();
@@ -1039,19 +1273,17 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       waWindow = null;
     }
 
+    let savedInvoice = null;
     try {
-      let savedInvoice = lastSavedInvoice;
-
-      if (!savedInvoice) {
-        const validated = validateAndBuildInvoicePayload();
-        if (!validated) {
-          if (waWindow) {
-            try { waWindow.close(); } catch (_) {}
-          }
-          return;
+      // 1. Save this bill. Sharing starts only after the server has confirmed it.
+      const validated = validateAndBuildInvoicePayload();
+      if (!validated) {
+        if (waWindow) {
+          try { waWindow.close(); } catch (_closeErr) { /* ignore popup close failure */ }
         }
-        savedInvoice = await executeSaveInvoice(validated.payload);
+        return;
       }
+      savedInvoice = await executeSaveInvoice(validated.payload);
 
       // 2. Re-fetch fresh Customer Ledger directly from database
       const targetCustomerId = isAddedCust ? selectedCustomer?._id : (savedInvoice.customerId || savedInvoice.customer?._id || savedInvoice.customer);
@@ -1069,12 +1301,16 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             freshCustomer = ledgerData.customer;
           }
         } catch (err) {
+          // Without the ledger the message would show a wrong total due for a registered customer
+          if (isAddedCust) throw err;
           console.warn('Could not fetch fresh customer ledger for WhatsApp statement:', err);
         }
       }
 
       // Fallback for general customer without prior DB transactions
       if (freshTransactions.length === 0 && savedInvoice) {
+        const savedDebit = Number(savedInvoice.grandTotal ?? savedInvoice.totalAmount ?? grandTotal);
+        const savedCredit = Number(savedInvoice.paidAmount ?? (effectivePaidAmount > 0 ? effectivePaidAmount : 0));
         freshTransactions = [
           {
             type: 'Invoice',
@@ -1082,8 +1318,8 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             createdAt: new Date().toISOString(),
             invoiceNumber: savedInvoice.invoiceNumber || 'INV',
             items: savedInvoice.items || displayItems,
-            debit: grandTotal,
-            credit: effectivePaidAmount > 0 ? effectivePaidAmount : 0,
+            debit: savedDebit,
+            credit: savedCredit,
           },
         ];
       }
@@ -1105,7 +1341,8 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
       const waMsg = buildWhatsAppStatementMessage({
         monthLabel: monthlyData.monthLabel,
-        newPurchases: grandTotal,
+        invoiceNumber: savedInvoice.invoiceNumber,
+        newPurchases: Number(savedInvoice.grandTotal ?? savedInvoice.totalAmount ?? grandTotal),
         totalPurchases: monthlyData.newPurchases,
         payments: monthlyData.payments,
         due: monthlyData.closingDue,
@@ -1131,12 +1368,12 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             }
             if (hint) hint.innerText = 'If WhatsApp does not open automatically, click the button above.';
           }
-        } catch (_) {}
+        } catch (_domErr) { /* ignore cross-origin window DOM update error */ }
 
         // 2. Post message to trigger in-window script navigation
         try {
-          waWindow.postMessage({ type: 'REDIRECT_WHATSAPP', url: waUrl }, '*');
-        } catch (_) {}
+          waWindow.postMessage({ type: 'REDIRECT_WHATSAPP', url: waUrl }, window.location.origin);
+        } catch (_msgErr) { /* ignore postMessage error */ }
 
         // 3. Direct navigation
         try {
@@ -1144,12 +1381,12 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         } catch (_) {
           try {
             waWindow.location.href = waUrl;
-          } catch (_) {}
+          } catch (_navErr) { /* ignore fallback navigation error */ }
         }
 
         try {
           waWindow.focus?.();
-        } catch (_) {}
+        } catch (_focusErr) { /* ignore focus error */ }
       } else {
         const proceed = window.confirm(
           'Your browser blocked the WhatsApp popup window. Would you like to open WhatsApp now?'
@@ -1164,11 +1401,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         console.warn('Monthly Statement PDF generation warning:', pdfErr);
       });
 
-      setItems([]);
-      setManualDiscountValue('');
-      setPaidAmountInput('');
-      setIsPaidAmountCustom(false);
-      setNotes('');
+      resetBillForm();
       onClose();
     } catch (err) {
       if (waWindow && !waWindow.closed) {
@@ -1183,17 +1416,30 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               heading.innerText = 'Unable to Open WhatsApp';
               heading.style.color = '#dc2626';
             }
-            if (subtext) subtext.innerText = err?.response?.data?.message || err?.message || 'Failed to save bill or generate WhatsApp statement.';
+            if (subtext) {
+              subtext.innerText = savedInvoice
+                ? `Bill ${savedInvoice.invoiceNumber || ''} is saved. Only sharing on WhatsApp failed.`
+                : err?.message || 'Failed to save bill.';
+            }
             if (hint) hint.innerText = 'This window will close automatically.';
           }
-        } catch (_) {}
+        } catch (_errDom) { /* ignore popup error banner failure */ }
         setTimeout(() => {
           try {
             waWindow.close();
-          } catch (_) {}
+          } catch (_closeErr) { /* ignore delayed popup close failure */ }
         }, 3000);
       }
-      toast.error('Failed to generate WhatsApp statement', { description: err?.response?.data?.message || err?.message });
+      if (savedInvoice) {
+        // The bill exists: clear the cart so that it cannot be saved a second time
+        toast.warning(`Bill ${savedInvoice.invoiceNumber || ''} saved, but WhatsApp could not be opened`, {
+          description: 'You can send the statement from the customer ledger.',
+        });
+        resetBillForm();
+        onClose();
+      } else {
+        reportSaveError(err);
+      }
     } finally {
       setIsWhatsAppProcessing(false);
       isSubmittingRef.current = false;
@@ -1226,18 +1472,28 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       resetBillForm();
       onClose();
     } catch (err) {
-      console.error('Save bill failed during Print Bill flow:', err);
-      toast.error('Failed to save bill', { description: err?.response?.data?.message || err?.message });
+      reportSaveError(err);
     } finally {
       setIsPrintingBill(false);
       isSubmittingRef.current = false;
     }
   };
 
-  if (!isOpen) return null;
+  const draftPrompt = (
+    <BillDraftPrompt
+      draft={offeredDraft}
+      isBusy={isRestoringDraft}
+      onRestore={handleRestoreDraft}
+      onLater={() => setAbandonedDrafts([])}
+      onDiscard={handleDiscardDraft}
+    />
+  );
+
+  if (!isOpen) return draftPrompt;
 
   return (
     <>
+      {draftPrompt}
       {/* Backdrop overlay for Mobile & Tablet (xl:hidden) */}
       <div
         onClick={handleExplicitClose}
@@ -1245,14 +1501,16 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
       />
 
       <aside
+        // Typing here is part of the bill, which has its own unsaved-bill check (not the page edit tracker)
+        data-unsaved-tracking="ignore"
         className="fixed inset-0 z-50 flex w-full h-full flex-col justify-between overflow-y-auto bg-white text-sm shadow-2xl animate-in slide-in-from-right duration-200 lg:top-[var(--topbar-height)] lg:bottom-0 lg:right-0 lg:left-auto lg:z-40 w-full sm:max-w-lg md:max-w-xl lg:max-w-[30rem] 2xl:max-w-[33.75rem] lg:h-[calc(100vh-var(--topbar-height))] lg:border-l lg:border-slate-200"
       >
         {/* Drawer Header */}
       <div className="sticky top-0 z-10 bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between shadow-2xs">
         <div className="flex items-center gap-2">
-          <h2 className="text-base font-extrabold text-gray-900">Billing Cart</h2>
+          <h2 className="text-base font-extrabold text-gray-900">{t('billing.cart')}</h2>
           <span className="px-2.5 py-0.5 text-xs font-bold text-[#047857] bg-emerald-50 border border-emerald-200 rounded-full font-mono">
-            New Bill (Auto)
+            {t('billing.newBillAuto')}
           </span>
         </div>
 
@@ -1260,7 +1518,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           type="button"
           onClick={handleExplicitClose}
           className="p-1.5 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
-          title="Close Drawer (Esc or F2)"
+          title={t('billing.closeDrawer')}
         >
           <X className="w-5 h-5" />
         </button>
@@ -1284,7 +1542,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 }}
                 className="w-4 h-4 text-[#00783C] accent-[#00783C]"
               />
-              <span>General Customer</span>
+              <span>{t('billing.generalCustomer')}</span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer">
@@ -1298,7 +1556,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 }}
                 className="w-4 h-4 text-[#00783C] accent-[#00783C]"
               />
-              <span>Add / Search Customer</span>
+              <span>{t('billing.addSearchCustomer')}</span>
             </label>
           </div>
 
@@ -1306,15 +1564,15 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           {customerMode === 'general' && (
             <div className="space-y-2 pt-1 border-t border-gray-200/60">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-gray-800">General Customer Details</span>
+                <span className="font-bold text-gray-800">{t('billing.generalDetails')}</span>
                 <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-semibold">
-                  Saved on Bill Only
+                  {t('billing.savedOnBillOnly')}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-gray-700 block">Customer Name *</label>
+                  <label className="text-[10px] font-bold text-gray-700 block">{t('billing.customerName')} *</label>
                   <input
                     type="text"
                     required
@@ -1326,10 +1584,12 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-gray-700 block">Mobile Number *</label>
+                  <label className="text-[10px] font-bold text-gray-700 block">
+                    {generalMobileRequired ? `${t('billing.mobileNumber')} *` : t('billing.mobileOptional')}
+                  </label>
                   <input
                     type="tel"
-                    required
+                    required={generalMobileRequired}
                     maxLength={10}
                     value={generalMobile}
                     onChange={(e) => setGeneralMobile(e.target.value.replace(/\D/g, ''))}
@@ -1440,6 +1700,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               }}
               onChange={(e) => {
                 setDrawerProdSearch(e.target.value);
+                setSelectedProdIndex(-1);
                 setIsDrawerProdDropdownOpen(true);
               }}
               onKeyDown={handleProdSearchKeyDown}
@@ -1470,7 +1731,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                   const brandName = p.brandId?.name || p.companyId?.name || p.brand || 'Vedixa';
                   const catName = p.categoryId?.name || p.category || '';
                   const unitName = p.defaultUnitId?.shortName || p.defaultUnitId?.name || p.unit || 'Bag';
-                  const pPrice = Number(p.defaultSellingPrice || p.sellingPrice || p.defaultMrp || p.price || 0);
+                  const { price: pPrice, batchNumber } = getSalePrice(p);
                   const stockQty = Number(p.totalStock || p.currentStock || p.stock || 0);
                   const isSelected = selectedProdIndex === idx;
 
@@ -1506,10 +1767,10 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                       {/* Selling Price & Stock */}
                       <div className="text-right shrink-0">
                         <span className="font-mono font-extrabold text-xs text-gray-900 block">
-                          ₹ {pPrice.toLocaleString('en-IN')} <span className="text-[10px] text-gray-400 font-normal">/ {unitName}</span>
+                          ₹ {formatAmount(pPrice)} <span className="text-[10px] text-gray-400 font-normal">/ {unitName}</span>
                         </span>
                         <span className="text-[11px] font-bold text-[#047857] block">
-                          Stock: {stockQty}
+                          Stock: {stockQty}{batchNumber ? ` • Batch: ${batchNumber}` : ''}
                         </span>
                       </div>
                     </div>
@@ -1536,7 +1797,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 className="text-red-600 hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Clear All</span>
+                <span>{t('billing.clearAll')}</span>
               </button>
             )}
           </div>
@@ -1570,19 +1831,27 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
         <div className="bg-gray-50/70 border border-gray-200/80 p-3.5 rounded-2xl space-y-2.5 font-sans">
           
           <div className="flex justify-between text-gray-600 font-medium">
-            <span>Subtotal</span>
+            <span>{t('billing.subtotal')}</span>
             <span className="font-mono font-bold text-gray-900">
-              ₹ {Math.round(subtotal).toLocaleString('en-IN')}
+              ₹ {formatAmount(subtotal)}
             </span>
           </div>
 
           {productDiscountTotal > 0 && (
-            <div className="flex justify-between text-xs font-semibold text-emerald-700">
-              <span>Product Discount</span>
-              <span className="font-mono font-extrabold">
-                - ₹ {Math.round(productDiscountTotal).toLocaleString('en-IN')}
-              </span>
-            </div>
+            <>
+              <div className="flex justify-between text-xs font-semibold text-emerald-700">
+                <span>Product Discount</span>
+                <span className="font-mono font-extrabold">
+                  - ₹ {formatAmount(productDiscountTotal)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[11px] font-semibold text-slate-600">
+                <span>Net After Product Discount</span>
+                <span className="font-mono font-bold text-slate-800">
+                  ₹ {formatAmount(netAfterProductDiscount)}
+                </span>
+              </div>
+            </>
           )}
 
           {/* DISCOUNT PRIORITY CONTROLS (#2, #3, #4) */}
@@ -1639,10 +1908,22 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             </div>
 
             {billDiscountAmount > 0 && (
-              <div className="flex justify-between text-xs font-semibold text-emerald-700 pt-0.5">
-                <span>{activeDiscount.label}</span>
-                <span className="font-mono font-extrabold">- ₹ {Math.round(billDiscountAmount).toLocaleString('en-IN')}</span>
+              <div className="space-y-0.5 pt-0.5">
+                <div className="flex justify-between text-xs font-semibold text-emerald-700">
+                  <span>{activeDiscount.label}</span>
+                  <span className="font-mono font-extrabold">- ₹ {formatAmount(billDiscountAmount)}</span>
+                </div>
+                {activeDiscount.source === 'shop' && shopDiscountInfo?.excludedItemsCount > 0 && (
+                  <p className="text-[10px] text-slate-500">
+                    Applied on eligible net ₹ {formatAmount(shopDiscountInfo.eligibleNetAmount)} ({shopDiscountInfo.excludedItemsCount} excluded)
+                  </p>
+                )}
               </div>
+            )}
+            {isShopDiscountEnabled && !manualDiscountValue && billDiscountAmount === 0 && items.length > 0 && shopDiscountInfo?.eligibleItemsCount === 0 && (
+              <p className="text-[10px] text-amber-700 font-medium pt-0.5">
+                Shop discount active, but current cart items do not match applicability rules.
+              </p>
             )}
 
             {/* GST / Tax Row (Dynamic Rate Badge or Amount) */}
@@ -1651,16 +1932,22 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
                 GST / Tax {gstCalculation.isGstEnabled ? `(${gstCalculation.gstRateLabel || `${gstCalculation.gstRate}%`})` : '(0%)'}
               </span>
               <span className="font-mono font-extrabold text-slate-900">
-                + ₹ {Math.round(gstCalculation.gstAmount).toLocaleString('en-IN')}
+                + ₹ {formatAmount(gstCalculation.gstAmount)}
               </span>
             </div>
+            {invoiceCalculation.roundOff !== 0 && (
+              <div className="flex justify-between text-xs font-semibold text-slate-500 pt-0.5">
+                <span>Round Off</span>
+                <span className="font-mono">{invoiceCalculation.roundOff > 0 ? '+' : '-'} ₹ {formatAmount(Math.abs(invoiceCalculation.roundOff))}</span>
+              </div>
+            )}
           </div>
 
           {/* Advance Used Indicator if customer has advance */}
           {advanceUsed > 0 && (
             <div className="flex justify-between text-emerald-700 font-bold bg-emerald-50/80 p-2 rounded-xl border border-emerald-200 text-[11px]">
               <span>Customer Advance Applied</span>
-              <span className="font-mono">- ₹ {Math.round(advanceUsed).toLocaleString('en-IN')}</span>
+              <span className="font-mono">- ₹ {formatAmount(advanceUsed)}</span>
             </div>
           )}
 
@@ -1668,7 +1955,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
           <div className="flex justify-between items-center text-gray-900 font-extrabold text-sm pt-1">
             <span>Current Invoice</span>
             <span className="font-mono text-[#047857] text-base font-extrabold">
-              ₹ {Math.round(grandTotal).toLocaleString('en-IN')}
+              ₹ {formatAmount(grandTotal)}
             </span>
           </div>
 
@@ -1678,13 +1965,13 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               <div className="flex justify-between items-center text-amber-900 font-medium">
                 <span>Old Due (Previous Balance):</span>
                 <span className="font-mono font-bold text-amber-900">
-                  ₹ {Math.round(customerOldDue).toLocaleString('en-IN')}
+                  ₹ {formatAmount(customerOldDue)}
                 </span>
               </div>
               <div className="flex justify-between items-center text-gray-900 font-black border-t border-amber-200/80 pt-1 text-[13px]">
                 <span>Total Amount Due:</span>
                 <span className="font-mono text-red-600 font-black">
-                  ₹ {Math.round(grandTotal + customerOldDue).toLocaleString('en-IN')}
+                  ₹ {formatAmount(grandTotal + customerOldDue)}
                 </span>
               </div>
             </div>
@@ -1717,7 +2004,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               type="number"
               max={netBillToPay}
               min={0}
-              value={paidAmountInput}
+              value={displayedPaidAmountInput}
               onChange={(e) => {
                 setPaidAmountInput(e.target.value);
                 setIsPaidAmountCustom(true);
@@ -1742,19 +2029,19 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               <div className="flex justify-between text-slate-600 font-medium">
                 <span>Current Invoice Balance:</span>
                 <span className="font-mono font-bold text-slate-800">
-                  ₹ {Math.round(Math.max(0, netBillToPay - effectivePaidAmount)).toLocaleString('en-IN')}
+                  ₹ {formatAmount(Math.max(0, netBillToPay - effectivePaidAmount))}
                 </span>
               </div>
               <div className="flex justify-between text-slate-600 font-medium">
                 <span>Old Due:</span>
                 <span className="font-mono font-bold text-amber-800">
-                  ₹ {Math.round(customerOldDue).toLocaleString('en-IN')}
+                  ₹ {formatAmount(customerOldDue)}
                 </span>
               </div>
               <div className="flex justify-between text-slate-900 font-black border-t border-slate-200 pt-1 text-xs">
                 <span>Remaining Total Balance:</span>
                 <span className="font-mono text-red-600">
-                  ₹ {Math.round(Math.max(0, netBillToPay - effectivePaidAmount) + customerOldDue).toLocaleString('en-IN')}
+                  ₹ {formatAmount(Math.max(0, netBillToPay - effectivePaidAmount) + customerOldDue)}
                 </span>
               </div>
             </div>
@@ -1763,7 +2050,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
 
         {/* PAYMENT MODE & NOTES */}
         <div className="space-y-2">
-          <label className="text-[11px] font-semibold text-gray-700 block">Payment Mode</label>
+          <label className="text-[11px] font-semibold text-gray-700 block">{t('billing.paymentMode')}</label>
           <div className="grid grid-cols-5 gap-1.5">
             {['Cash', 'UPI', 'Card', 'Credit', 'Bank Transfer'].map((mode) => (
               <button
@@ -1780,6 +2067,11 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
               </button>
             ))}
           </div>
+          {selectedPaymentMode === 'Credit' && (
+            <p className="text-[10px] font-semibold text-amber-700">
+              Credit bill: an amount entered as paid is recorded as cash received now.
+            </p>
+          )}
 
           <input
             type="text"
@@ -1806,7 +2098,7 @@ export default function BillingDrawer({ isOpen, onClose, quickAddedProduct }) {
             ) : (
               <>
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print Bill</span>
+                <span>{t('billing.printBill')}</span>
               </>
             )}
           </button>

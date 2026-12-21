@@ -1,4 +1,3 @@
-import React from 'react';
 import TransactionDetailsModal from './TransactionDetailsModal';
 
 export default function PurchaseInvoiceModal({

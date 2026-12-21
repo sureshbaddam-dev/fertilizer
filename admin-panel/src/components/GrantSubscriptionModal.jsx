@@ -28,23 +28,42 @@ export default function GrantSubscriptionModal({ isOpen, onClose, user, currentS
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setIsSubmitting(true);
     setError('');
-    try {
-      if (subType === 'DEMO') {
+
+    const normalizedReason = reason.trim() || 'Customer Trial';
+
+    if (subType === 'DEMO') {
+      const parsedDays = Number(demoDays);
+      if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+        setError('Custom demo days must be a positive whole integer between 1 and 365 days.');
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
         await adminApiService.grantCustomDemoSubscription({
           userId: user._id,
-          demoDays: Number(demoDays),
-          reason,
+          demoDays: parsedDays,
+          reason: normalizedReason,
         });
-      } else {
-        await adminApiService.grantAdminSubscription({
-          userId: user._id,
-          durationMonths: Number(durationMonths),
-          amountPaid: Number(amountPaid),
-          reason,
-        });
+        onSuccess();
+        onClose();
+      } catch (err) {
+        setError(err.response?.data?.message || err.message || 'Failed to update subscription');
+      } finally {
+        setIsSubmitting(false);
       }
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await adminApiService.grantAdminSubscription({
+        userId: user._id,
+        durationMonths: Number(durationMonths),
+        amountPaid: Number(amountPaid),
+        reason: reason.trim() || 'Admin Granted',
+      });
       onSuccess();
       onClose();
     } catch (err) {
@@ -87,18 +106,16 @@ export default function GrantSubscriptionModal({ isOpen, onClose, user, currentS
               <button
                 type="button"
                 onClick={() => setSubType('ADMIN_GRANTED')}
-                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                  subType === 'ADMIN_GRANTED' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${subType === 'ADMIN_GRANTED' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 Paid Plan
               </button>
               <button
                 type="button"
                 onClick={() => setSubType('DEMO')}
-                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                  subType === 'DEMO' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${subType === 'DEMO' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 Custom Demo
               </button>
@@ -115,11 +132,10 @@ export default function GrantSubscriptionModal({ isOpen, onClose, user, currentS
                       key={m}
                       type="button"
                       onClick={() => setDurationMonths(m)}
-                      className={`py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
-                        durationMonths === m
+                      className={`py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${durationMonths === m
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-extrabold shadow-2xs'
                           : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900'
-                      }`}
+                        }`}
                     >
                       {m} Month{m > 1 ? 's' : ''}
                     </button>
@@ -147,11 +163,10 @@ export default function GrantSubscriptionModal({ isOpen, onClose, user, currentS
                     key={d}
                     type="button"
                     onClick={() => setDemoDays(d)}
-                    className={`py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
-                      demoDays === d
+                    className={`py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${demoDays === d
                         ? 'bg-amber-50 text-amber-800 border-amber-300 font-extrabold'
                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     {d} Days
                   </button>
@@ -159,6 +174,9 @@ export default function GrantSubscriptionModal({ isOpen, onClose, user, currentS
               </div>
               <input
                 type="number"
+                min="1"
+                max="365"
+                step="1"
                 value={demoDays}
                 onChange={(e) => setDemoDays(Number(e.target.value))}
                 placeholder="Enter custom days e.g. 14"

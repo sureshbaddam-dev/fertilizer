@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Lock, Eye, EyeOff, CheckCircle2, ArrowRight, AlertCircle } from 'lucide-react';
@@ -27,6 +27,7 @@ const resetSchema = z
 export default function ResetPasswordPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const resetToken = location.state?.resetToken || '';
   const mobileNumber = location.state?.mobileNumber || '';
   const otp = location.state?.otp || '';
 
@@ -35,10 +36,16 @@ export default function ResetPasswordPage() {
   const [serverError, setServerError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
+  React.useEffect(() => {
+    if (!resetToken) {
+      navigate('/forgot-password', { replace: true });
+    }
+  }, [resetToken, navigate]);
+
   const {
     register,
     handleSubmit,
-    watch,
+    control,
     formState: { errors },
   } = useForm({
     resolver: zodResolver(resetSchema),
@@ -49,13 +56,14 @@ export default function ResetPasswordPage() {
     },
   });
 
-  const watchPassword = watch('password');
+  const watchPassword = useWatch({ control, name: 'password', defaultValue: '' });
 
   const onSubmit = async (data) => {
     setServerError('');
     setIsLoading(true);
     try {
       const response = await authService.resetPassword({
+        resetToken,
         mobile: mobileNumber,
         otp,
         newPassword: data.password,

@@ -1,10 +1,14 @@
-import React from 'react';
-import { getItemUnitPrice, formatItemDiscount } from '../../utils/pricing';
-import { buildFullShopAddress } from '../../utils/pdfGenerator';
+import { getItemUnitPrice, formatItemDiscount, formatCurrency } from '../../utils/pricing';
+import { buildFullShopAddress } from '../../utils/invoicePrintHelper';
+import { formatInvoiceCustomerAddress } from '../../utils/statementCalculator';
 import { authService } from '../../services/authService';
+import { isGstInvoice } from '../../utils/gstInvoiceDocument';
+import GstInvoicePreview from './GstInvoicePreview';
 
 export default function PrintableInvoice({ invoice, shopSettings = {}, className = '' }) {
   if (!invoice) return null;
+  // A bill that charged GST is shown exactly as its printed GST tax invoice
+  if (isGstInvoice(invoice)) return <GstInvoicePreview invoice={invoice} shopSettings={shopSettings} className={className} />;
 
   const authUser = authService.getCurrentUser() || {};
 
@@ -37,19 +41,32 @@ export default function PrintableInvoice({ invoice, shopSettings = {}, className
     (sum, it) => sum + Number(it.quantity || it.qty || 1) * getItemUnitPrice(it),
     0
   );
-  const subtotal = Number(invoice.subtotal || rawSubtotal || invoice.totalAmount || 0);
+  const subtotal = Number(invoice.subtotal !== undefined && invoice.subtotal !== null ? invoice.subtotal : (rawSubtotal || invoice.totalAmount || 0));
   const productDiscount = Number(invoice.productDiscountAmount || 0);
   const billDiscount = Number(invoice.billDiscountAmount || 0);
-  const discountAmount = Number(invoice.discountAmount || (productDiscount + billDiscount) || invoice.discount || 0);
+  const discountAmount = Number(
+    invoice.discountAmount !== undefined && invoice.discountAmount !== null
+      ? invoice.discountAmount
+      : ((productDiscount + billDiscount) || invoice.discount || 0)
+  );
   const taxableAmount = Number(
-    invoice.taxableAmount !== undefined
+    invoice.taxableAmount !== undefined && invoice.taxableAmount !== null
       ? invoice.taxableAmount
       : Math.max(0, subtotal - discountAmount)
   );
   const taxAmount = Number(invoice.taxAmount || 0);
-  const grandTotal = Number(invoice.grandTotal || invoice.totalAmount || invoice.total || (taxableAmount + taxAmount));
-  const currentPaid = Number(invoice.paidAmount !== undefined ? invoice.paidAmount : (invoice.paid || 0));
-  const currentDue = Number(invoice.dueAmount !== undefined ? invoice.dueAmount : (invoice.due !== undefined ? invoice.due : Math.max(0, grandTotal - currentPaid)));
+  const grandTotal = Number(
+    invoice.grandTotal !== undefined && invoice.grandTotal !== null
+      ? invoice.grandTotal
+      : (invoice.totalAmount || invoice.total || (taxableAmount + taxAmount))
+  );
+  const currentPaid = Number(invoice.paidAmount !== undefined && invoice.paidAmount !== null ? invoice.paidAmount : (invoice.paid || 0));
+  const advanceUsed = Number(invoice.advanceUsed ?? invoice.advanceAdjusted ?? 0);
+  const currentDue = Number(
+    invoice.dueAmount !== undefined && invoice.dueAmount !== null
+      ? invoice.dueAmount
+      : (invoice.due !== undefined && invoice.due !== null ? invoice.due : Math.max(0, grandTotal - advanceUsed - currentPaid))
+  );
 
   const currentStatus = (
     invoice.status ||
@@ -58,12 +75,10 @@ export default function PrintableInvoice({ invoice, shopSettings = {}, className
 
   const customerName = invoice.customerName || invoice.customer?.name || 'Walk-in Customer';
   const customerPhone = invoice.customerMobile || invoice.customer?.mobile || invoice.customer?.phone || 'N/A';
-  const customerAddr = invoice.customerAddress || invoice.customer?.village || invoice.customer?.address || 'N/A';
+  const customerAddr = formatInvoiceCustomerAddress(invoice, 'N/A');
   const customerGstin = invoice.customer?.gstin || '';
   const invoiceNo = invoice.invoiceNumber || invoice.refNo || 'INV-001';
   const paymentMode = invoice.paymentMode || invoice.paymentMethod || 'Cash';
-
-  const formatCurrency = (val) => `Rs. ${Math.round(Number(val || 0)).toLocaleString('en-IN')}`;
 
   return (
     <div
@@ -196,15 +211,22 @@ export default function PrintableInvoice({ invoice, shopSettings = {}, className
                 'bot';
               const rate = getItemUnitPrice(item);
               const itemGross = qty * rate;
-              const disc = Number(item.discountAmount || item.discount || 0);
-              const effectiveDisc =
-                disc > 0
-                  ? disc
-                  : discountAmount > 0 && rawSubtotal > 0
-                  ? Math.round((itemGross / rawSubtotal) * discountAmount * 100) / 100
-                  : 0;
-              const rowTotal = Math.max(0, itemGross - effectiveDisc);
-              const discountDisplay = formatItemDiscount(item, effectiveDisc);
+
+              // Prefer backend-persisted discountAmount
+              const disc = Number(item.discountAmount !== undefined && item.discountAmount !== null ? item.discountAmount : (item.discount || 0));
+              const discountDisplay = formatItemDiscount(item, disc);
+
+              // Prefer backend-persisted lineTotal or totalAmount
+              let rowTotal;
+              if (item.lineTotal !== undefined && item.lineTotal !== null) {
+                rowTotal = Number(item.lineTotal);
+              } else if (item.totalAmount !== undefined && item.totalAmount !== null) {
+                rowTotal = Number(item.totalAmount);
+              } else if (item.taxableAmount !== undefined && item.taxableAmount !== null) {
+                rowTotal = Number(item.taxableAmount) + Number(item.gstAmount || item.taxAmount || 0);
+              } else {
+                rowTotal = Math.max(0, itemGross - disc);
+              }
 
               return (
                 <tr
@@ -254,7 +276,9 @@ export default function PrintableInvoice({ invoice, shopSettings = {}, className
 
           {billDiscount > 0 && (
             <div className="flex justify-between items-center text-red-600">
-              <span className="font-normal">Bill Discount:</span>
+              <span className="font-normal">
+                {invoice?.billDiscountSource === 'shop' ? 'Shop Discount:' : 'Bill Discount:'}
+              </span>
               <span className="font-bold">- {formatCurrency(billDiscount)}</span>
             </div>
           )}
@@ -270,6 +294,22 @@ export default function PrintableInvoice({ invoice, shopSettings = {}, className
                 GST / Tax{invoice?.gstCalculation?.gstRateLabel ? ` (${invoice.gstCalculation.gstRateLabel})` : invoice?.gstRate ? ` (${invoice.gstRate}%)` : ''}:
               </span>
               <span className="font-bold text-gray-950">+ {formatCurrency(taxAmount)}</span>
+            </div>
+          )}
+
+          {(Number(invoice?.cgstAmount) > 0 || Number(invoice?.sgstAmount) > 0) && (
+            <>
+              <div className="flex justify-between items-center text-gray-600 pl-2"><span>CGST:</span><span>{formatCurrency(invoice.cgstAmount)}</span></div>
+              <div className="flex justify-between items-center text-gray-600 pl-2"><span>SGST:</span><span>{formatCurrency(invoice.sgstAmount)}</span></div>
+            </>
+          )}
+          {Number(invoice?.igstAmount) > 0 && (
+            <div className="flex justify-between items-center text-gray-600 pl-2"><span>IGST:</span><span>{formatCurrency(invoice.igstAmount)}</span></div>
+          )}
+          {Number(invoice?.roundOff) !== 0 && invoice?.roundOff !== undefined && (
+            <div className="flex justify-between items-center text-gray-700">
+              <span className="font-normal">Round Off:</span>
+              <span>{Number(invoice.roundOff) > 0 ? '+' : '-'} {formatCurrency(Math.abs(Number(invoice.roundOff)))}</span>
             </div>
           )}
 

@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { SupportTicket } from './supportTicket.model.js';
 import { SupportNotification } from '../admin/models/supportNotification.model.js';
 import { AdminNotification } from '../admin/models/adminNotification.model.js';
@@ -6,6 +7,8 @@ import { User } from '../auth/user.model.js';
 import { AppError } from '../../utils/appError.js';
 import { HTTP_STATUS } from '../../common/httpStatuses.js';
 import { pushNotificationService } from '../notifications/services/pushNotification.service.js';
+import { createSafeSearchRegex } from '../../utils/regex.utils.js';
+import { requireUserId } from '../../common/tenantScope.js';
 
 function generateRequestId(count) {
   const date = new Date();
@@ -76,15 +79,15 @@ export const supportService = {
     }));
   },
 
-  async getTicketById(userId, ticketId) {
+  async getTicketById(userId, ticketId, { isAdmin = false } = {}) {
     let filter = { _id: ticketId };
     // If ticketId is a custom ticketId string like REQ-240817-001 or TCK-...
     if (typeof ticketId === 'string' && (ticketId.startsWith('REQ-') || ticketId.startsWith('TCK-'))) {
       filter = { ticketId };
     }
 
-    if (userId) {
-      filter.userId = userId;
+    if (!isAdmin) {
+      filter.userId = requireUserId(userId);
     }
 
     const ticket = await SupportTicket.findOne(filter)
@@ -106,9 +109,24 @@ export const supportService = {
   },
 
   async addReply(ticketId, senderId, senderType, { message, attachments, status }) {
-    let filter = { _id: ticketId };
-    if (typeof ticketId === 'string' && (ticketId.startsWith('REQ-') || ticketId.startsWith('TCK-'))) {
+    const isCustomCode =
+      typeof ticketId === 'string' && (ticketId.startsWith('REQ-') || ticketId.startsWith('TCK-'));
+
+    let filter;
+    if (isCustomCode) {
       filter = { ticketId };
+    } else if (mongoose.Types.ObjectId.isValid(ticketId)) {
+      filter = { _id: ticketId };
+    } else {
+      throw new AppError('Help request not found', HTTP_STATUS.NOT_FOUND);
+    }
+
+    // Enforce tenant ownership for USER (and any non-ADMIN) replies
+    if (senderType !== 'ADMIN') {
+      if (!senderId) {
+        throw new AppError('Help request not found', HTTP_STATUS.NOT_FOUND);
+      }
+      filter.userId = senderId;
     }
 
     const ticket = await SupportTicket.findOne(filter);
@@ -267,13 +285,15 @@ export const supportService = {
       filter.category = category;
     }
 
-    if (search && search.trim()) {
-      const s = search.trim();
-      filter.$or = [
-        { ticketId: { $regex: s, $options: 'i' } },
-        { subject: { $regex: s, $options: 'i' } },
-        { description: { $regex: s, $options: 'i' } },
-      ];
+    if (search) {
+      const searchRegex = createSafeSearchRegex(search, 'i', 100, 'Search query');
+      if (searchRegex) {
+        filter.$or = [
+          { ticketId: searchRegex },
+          { subject: searchRegex },
+          { description: searchRegex },
+        ];
+      }
     }
 
     const tickets = await SupportTicket.find(filter)

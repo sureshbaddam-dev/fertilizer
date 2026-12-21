@@ -1,50 +1,43 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
   X,
   Edit2,
   AlertCircle,
   Check,
-  Building,
-  CreditCard,
-  Calendar,
 } from 'lucide-react';
 import { customerService } from '../../services/customerService';
 import { toast } from '../../contexts/ToastContext';
 
 export default function EditCustomerModal({ isOpen, onClose, customer, onSaveSuccess }) {
-  const [formData, setFormData] = useState({
-    name: '',
-    mobile: '',
-    village: '',
-    mandal: '',
-    district: '',
-    state: 'Andhra Pradesh',
-    gstin: '',
-    type: 'Regular',
-    creditLimit: '',
-  });
+  if (!isOpen || !customer) return null;
+
+  return (
+    <EditCustomerModalContent
+      key={customer._id || customer.id || 'edit-customer'}
+      customer={customer}
+      onClose={onClose}
+      onSaveSuccess={onSaveSuccess}
+    />
+  );
+}
+
+function EditCustomerModalContent({ onClose, customer, onSaveSuccess }) {
+  const [formData, setFormData] = useState(() => ({
+    name: customer.name || '',
+    mobile: customer.mobile || '',
+    village: customer.village || customer.address || '',
+    mandal: customer.mandal || '',
+    district: customer.district || '',
+    state: customer.state || 'Andhra Pradesh',
+    gstin: customer.gstin || '',
+    type: customer.type || customer.customerType || 'Regular',
+    creditLimit: customer.creditLimit !== undefined && customer.creditLimit !== null ? String(customer.creditLimit) : '50000',
+    openingBalance: customer.openingBalance ? String(customer.openingBalance) : '',
+    openingBalanceType: customer.openingBalanceType || 'DUE',
+  }));
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  useEffect(() => {
-    if (customer && isOpen) {
-      setFormData({
-        name: customer.name || '',
-        mobile: customer.mobile || '',
-        village: customer.village || customer.address || '',
-        mandal: customer.mandal || '',
-        district: customer.district || '',
-        state: customer.state || 'Andhra Pradesh',
-        gstin: customer.gstin || '',
-        type: customer.type || customer.customerType || 'Regular',
-        creditLimit: customer.creditLimit !== undefined && customer.creditLimit !== null ? String(customer.creditLimit) : '50000',
-      });
-      setErrorMsg('');
-    }
-  }, [customer, isOpen]);
-
-  if (!isOpen || !customer) return null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -53,7 +46,8 @@ export default function EditCustomerModal({ isOpen, onClose, customer, onSaveSuc
     try {
       await customerService.updateCustomer(customer._id || customer.id, {
         ...formData,
-        creditLimit: formData.creditLimit ? parseFloat(formData.creditLimit) : 50000,
+        creditLimit: formData.creditLimit === '' ? 50000 : parseFloat(formData.creditLimit),
+        openingBalance: formData.openingBalance === '' ? 0 : Number(formData.openingBalance),
       });
       toast.success('Customer updated successfully');
       if (onSaveSuccess) {

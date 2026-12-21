@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Paperclip, Send, AlertCircle, Image as ImageIcon } from 'lucide-react';
 import Modal from '../../../components/ui/Modal';
@@ -63,7 +63,7 @@ export default function RaiseRequestModal({ isOpen, onClose, onSuccessRequest })
           setAttachments((prev) => [...prev, url]);
         }
       }
-    } catch (err) {
+    } catch (_err) {
       setErrorMsg('Failed to upload file attachment.');
     } finally {
       setIsUploading(false);

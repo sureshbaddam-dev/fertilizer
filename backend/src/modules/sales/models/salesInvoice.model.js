@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { INVOICE_PAYMENT_MODES } from '../../../common/paymentModes.js';
 
 const batchAllocationSchema = new mongoose.Schema({
   batchId: { type: mongoose.Schema.Types.ObjectId, ref: 'ProductBatch' },
@@ -13,13 +14,15 @@ const salesInvoiceItemSchema = new mongoose.Schema({
   productCode: { type: String, default: '' },
   productName: { type: String, required: true },
   brandName: { type: String, default: '' },
+  categoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', default: null },
   categoryName: { type: String, default: '' },
   unitName: { type: String, default: 'Unit' },
   unit: { type: String, default: 'Unit' },
   hsnCode: { type: String, default: '' },
   batchNumber: { type: String, default: '' },
   batchAllocations: [batchAllocationSchema],
-  quantity: { type: Number, required: true, min: 1 },
+  // Whole units unless the product's unit allows decimals (checked when billing)
+  quantity: { type: Number, required: true, min: [0.001, 'Quantity must be more than zero'] },
   unitPrice: { type: Number, required: true, min: 0 },
   purchaseCostRate: { type: Number, default: 0 },
   discount: { type: Number, default: 0 },
@@ -32,14 +35,21 @@ const salesInvoiceItemSchema = new mongoose.Schema({
   gstAmount: { type: Number, default: 0 },
   taxAmount: { type: Number, default: 0 },
   taxableAmount: { type: Number, default: 0 },
+  billDiscountAmount: { type: Number, default: 0 },
+  shopDiscountEligible: { type: Boolean, default: true },
+  cgstAmount: { type: Number, default: 0 },
+  sgstAmount: { type: Number, default: 0 },
+  igstAmount: { type: Number, default: 0 },
   lineTotal: { type: Number, default: 0 },
+  // Quantity of this line already taken back on credit notes
+  returnedQuantity: { type: Number, default: 0 },
   lineProfit: { type: Number, default: 0 },
   totalAmount: { type: Number, required: true, min: 0 },
 });
 
 const salesInvoiceSchema = new mongoose.Schema(
   {
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     invoiceNumber: { type: String, required: true },
     date: { type: Date, default: Date.now },
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null, index: true },
@@ -53,13 +63,42 @@ const salesInvoiceSchema = new mongoose.Schema(
     billDiscount: { type: Number, default: 0 },
     billDiscountType: { type: String, default: 'amount' },
     billDiscountAmount: { type: Number, default: 0 },
+    billDiscountSource: { type: String, enum: ['none', 'shop', 'manual'], default: 'none' },
+    shopDiscountAmount: { type: Number, default: 0 },
+    shopDiscountSnapshot: {
+      discountType: { type: String, default: '' },
+      discountValue: { type: Number, default: 0 },
+      applicabilityMode: { type: String, default: 'ALL_PRODUCTS' },
+      notes: { type: String, default: '' },
+    },
     discountAmount: { type: Number, default: 0 },
     taxableAmount: { type: Number, default: 0 },
     gstRate: { type: Number, default: 0 },
     taxAmount: { type: Number, default: 0 },
+    // true when the entered prices already contained GST (shop setting at billing time)
+    pricesIncludeGst: { type: Boolean, default: false },
+    gstType: { type: String, enum: ['CGST_SGST', 'IGST'], default: 'CGST_SGST' },
+    // GST identities as they were when the bill was made, for the printed tax invoice. Bills saved
+    // before these existed do not have them; their print falls back to the current shop/customer record.
+    sellerGstin: { type: String },
+    sellerState: { type: String },
+    customerGstin: { type: String },
+    customerState: { type: String },
+    cgstAmount: { type: Number, default: 0 },
+    sgstAmount: { type: Number, default: 0 },
+    igstAmount: { type: Number, default: 0 },
+    // Bill total rounded to the rupee: totalAmount = taxableAmount + taxAmount + roundOff
+    roundOff: { type: Number, default: 0 },
+    // Sum of credit notes against this invoice (the invoice itself is never changed by a return)
+    returnedAmount: { type: Number, default: 0 },
+    returnStatus: { type: String, enum: ['NONE', 'PARTIAL', 'FULL'], default: 'NONE' },
     totalAmount: { type: Number, required: true, min: 0 },
     grandTotal: { type: Number, default: 0 },
     paidAmount: { type: Number, default: 0 },
+    // Part of the total settled from the customer's advance or other money not paid for this bill
+    advanceAdjusted: { type: Number, default: 0 },
+    // true: what was paid is recorded as separate customer payments (bills from before that rely on paidAmount)
+    paymentsTracked: { type: Boolean },
     dueAmount: { type: Number, default: 0 },
     status: {
       type: String,
@@ -74,14 +113,17 @@ const salesInvoiceSchema = new mongoose.Schema(
     },
     paymentMode: {
       type: String,
-      enum: ['Cash', 'UPI', 'Card', 'Credit', 'Bank Transfer'],
+      enum: INVOICE_PAYMENT_MODES,
       default: 'Cash',
       index: true,
     },
     notes: { type: String, default: '' },
     idempotencyKey: { type: String, default: null, index: true },
     isStockDeducted: { type: Boolean, default: true },
-    isDeleted: { type: Boolean, default: false, index: true },
+    isDeleted: { type: Boolean, default: false },
+    cancelledAt: { type: Date, default: null },
+    cancellationReason: { type: String, default: null },
+    cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   {
     timestamps: true,

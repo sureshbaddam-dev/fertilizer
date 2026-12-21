@@ -16,6 +16,24 @@ export function parseToDate(input) {
 }
 
 /**
+ * Formats any Date or ISO timestamp into an HTML <input type="date"> YYYY-MM-DD value in IST (Asia/Kolkata).
+ */
+export function formatISTDateInput(input) {
+  if (input === null || input === undefined || input === '') return '';
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = parseToDate(input);
+  if (!d) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/**
  * Formats full IST date: "05 Sep 2026" (or fallback if empty)
  */
 export function formatISTDate(input, fallback = '—') {
@@ -179,7 +197,6 @@ export function getTrialCountdown(expiryDate) {
   }
 
   const totalHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
   if (totalHours < 24) {
     const hrVal = Math.max(1, totalHours);

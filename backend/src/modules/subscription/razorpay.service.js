@@ -59,7 +59,7 @@ export const razorpayService = {
   },
 
   /**
-   * Verify Razorpay Payment HMAC-SHA256 Signature
+   * Verify Razorpay Payment HMAC-SHA256 Signature (Timing-Safe)
    */
   verifySignature({ razorpayOrderId, razorpayPaymentId, razorpaySignature }) {
     if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
@@ -72,24 +72,37 @@ export const razorpayService = {
       return false;
     }
 
-    const generatedSignature = crypto
-      .createHmac('sha256', keySecret)
-      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-      .digest('hex');
+    try {
+      const generatedSignature = crypto
+        .createHmac('sha256', keySecret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
 
-    const isValid = generatedSignature === razorpaySignature;
+      const expectedBuf = Buffer.from(generatedSignature, 'utf8');
+      const sigBuf = Buffer.from(razorpaySignature, 'utf8');
 
-    if (isValid) {
-      logger.info(`✅ Razorpay Payment Signature verified for Order: ${razorpayOrderId}`);
-    } else {
-      logger.error(`❌ Razorpay Signature Verification Failed for Order: ${razorpayOrderId}`);
+      if (expectedBuf.length !== sigBuf.length) {
+        logger.error(`❌ Razorpay Signature Verification Failed for Order: ${razorpayOrderId}`);
+        return false;
+      }
+
+      const isValid = crypto.timingSafeEqual(expectedBuf, sigBuf);
+
+      if (isValid) {
+        logger.info(`✅ Razorpay Payment Signature verified for Order: ${razorpayOrderId}`);
+      } else {
+        logger.error(`❌ Razorpay Signature Verification Failed for Order: ${razorpayOrderId}`);
+      }
+
+      return isValid;
+    } catch (err) {
+      logger.error(`❌ Razorpay Signature Verification Exception: ${err.message}`);
+      return false;
     }
-
-    return isValid;
   },
 
   /**
-   * Verify Razorpay Webhook HMAC-SHA256 Signature
+   * Verify Razorpay Webhook HMAC-SHA256 Signature (Timing-Safe)
    */
   verifyWebhookSignature({ rawBody, signature, webhookSecret }) {
     if (!rawBody || !signature || !webhookSecret) {
@@ -102,7 +115,14 @@ export const razorpayService = {
         .update(rawBody)
         .digest('hex');
 
-      return expectedSignature === signature;
+      const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+      const sigBuf = Buffer.from(signature, 'utf8');
+
+      if (expectedBuf.length !== sigBuf.length) {
+        return false;
+      }
+
+      return crypto.timingSafeEqual(expectedBuf, sigBuf);
     } catch (err) {
       logger.error(`❌ Webhook Signature Exception: ${err.message}`);
       return false;
@@ -166,6 +186,7 @@ export const razorpayService = {
       const authString = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
       const response = await fetch(`https://api.razorpay.com/v1/orders/${orderId}/payments`, {
         method: 'GET',
+        signal: AbortSignal.timeout(10000),
         headers: {
           Authorization: `Basic ${authString}`,
         },

@@ -10,5 +10,6 @@ router.use(protect);
 router.use(requireActiveSubscription);
 
 router.get('/bi-analytics', reportsController.getBIAnalytics);
+router.get('/gst', reportsController.getGstReport);
 
 export default router;

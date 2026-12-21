@@ -1,32 +1,54 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
 import AdminLoginPage from '../pages/Auth/AdminLoginPage';
-import AdminProtectedRoute from './AdminProtectedRoute';
-import AdminDashboardPage from '../pages/Dashboard/AdminDashboardPage';
-import UsersListPage from '../pages/Users/UsersListPage';
-import UserDetailsPage from '../pages/Users/UserDetailsPage';
-import SubscriptionOverviewPage from '../pages/Subscriptions/SubscriptionOverviewPage';
-import SubscriptionSettingsPage from '../pages/Subscriptions/SubscriptionSettingsPage';
-import SubscriptionHistoryPage from '../pages/Subscriptions/SubscriptionHistoryPage';
-import TransactionsPage from '../pages/Payments/TransactionsPage';
-import RevenueAnalyticsPage from '../pages/Payments/RevenueAnalyticsPage';
-import WebsiteAnalyticsPage from '../pages/Analytics/WebsiteAnalyticsPage';
-import BackupsPage from '../pages/Backups/BackupsPage';
-import AdminReportsPage from '../pages/Reports/ReportsPage';
-import SendNotificationPage from '../pages/Notifications/SendNotificationPage';
-import AdminSupportTicketsPage from '../pages/Support/AdminSupportTicketsPage';
-import AdminsManagementPage from '../pages/Admins/AdminsManagementPage';
-import AuditLogsPage from '../pages/AuditLogs/AuditLogsPage';
-import SystemSettingsPage from '../pages/Settings/SystemSettingsPage';
+import AdminProtectedRoute, { AdminRoleGuard } from './AdminProtectedRoute';
 import AdminRouteErrorPage from '../pages/Error/AdminRouteErrorPage';
 import AdminErrorBoundary from '../components/common/AdminErrorBoundary';
 
-const wrapAdminRoute = (Component) => (
-  <AdminErrorBoundary>
-    <Component />
-  </AdminErrorBoundary>
+const ALL_ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
+const FINANCE_ROLES = ['super_admin', 'admin', 'finance_admin'];
+const CORE_ADMIN_ROLES = ['super_admin', 'admin'];
+
+const AdminDashboardPage = lazy(() => import('../pages/Dashboard/AdminDashboardPage'));
+const UsersListPage = lazy(() => import('../pages/Users/UsersListPage'));
+const UserDetailsPage = lazy(() => import('../pages/Users/UserDetailsPage'));
+const SubscriptionOverviewPage = lazy(() => import('../pages/Subscriptions/SubscriptionOverviewPage'));
+const SubscriptionSettingsPage = lazy(() => import('../pages/Subscriptions/SubscriptionSettingsPage'));
+const SubscriptionHistoryPage = lazy(() => import('../pages/Subscriptions/SubscriptionHistoryPage'));
+const TransactionsPage = lazy(() => import('../pages/Payments/TransactionsPage'));
+const RevenueAnalyticsPage = lazy(() => import('../pages/Payments/RevenueAnalyticsPage'));
+const WebsiteAnalyticsPage = lazy(() => import('../pages/Analytics/WebsiteAnalyticsPage'));
+const BackupsPage = lazy(() => import('../pages/Backups/BackupsPage'));
+const AdminReportsPage = lazy(() => import('../pages/Reports/ReportsPage'));
+const SendNotificationPage = lazy(() => import('../pages/Notifications/SendNotificationPage'));
+const AdminSupportTicketsPage = lazy(() => import('../pages/Support/AdminSupportTicketsPage'));
+const AdminsManagementPage = lazy(() => import('../pages/Admins/AdminsManagementPage'));
+const AuditLogsPage = lazy(() => import('../pages/AuditLogs/AuditLogsPage'));
+const SystemSettingsPage = lazy(() => import('../pages/Settings/SystemSettingsPage'));
+const AccountSecurityPage = lazy(() => import('../pages/Account/AccountSecurityPage'));
+
+const AdminRouteFallback = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div className="w-8 h-8 border-2 border-[#07845B] border-t-transparent rounded-full animate-spin" />
+  </div>
 );
+
+const wrapAdminRoute = (Component, isLazy = false, allowedRoles = null) => {
+  const inner = isLazy ? (
+    <Suspense fallback={<AdminRouteFallback />}>
+      <Component />
+    </Suspense>
+  ) : (
+    <Component />
+  );
+
+  return (
+    <AdminErrorBoundary>
+      {allowedRoles ? <AdminRoleGuard allowedRoles={allowedRoles}>{inner}</AdminRoleGuard> : inner}
+    </AdminErrorBoundary>
+  );
+};
 
 export const adminRouter = createBrowserRouter([
   {
@@ -54,28 +76,28 @@ export const adminRouter = createBrowserRouter([
     errorElement: <AdminRouteErrorPage />,
     children: [
       { index: true, element: <Navigate to="/admin/dashboard" replace /> },
-      { path: 'dashboard', element: wrapAdminRoute(AdminDashboardPage) },
-      { path: 'users', element: wrapAdminRoute(UsersListPage) },
-      { path: 'users/:userId', element: wrapAdminRoute(UserDetailsPage) },
-      { path: 'subscriptions', element: wrapAdminRoute(SubscriptionOverviewPage) },
-      { path: 'subscriptions/settings', element: wrapAdminRoute(SubscriptionSettingsPage) },
-      { path: 'subscriptions/history', element: wrapAdminRoute(SubscriptionHistoryPage) },
-      { path: 'payments', element: wrapAdminRoute(TransactionsPage) },
-      { path: 'revenue', element: wrapAdminRoute(RevenueAnalyticsPage) },
-      { path: 'payments/revenue', element: wrapAdminRoute(RevenueAnalyticsPage) },
-      { path: 'analytics/visitors', element: wrapAdminRoute(WebsiteAnalyticsPage) },
-      { path: 'backups', element: wrapAdminRoute(BackupsPage) },
-      { path: 'reports', element: wrapAdminRoute(AdminReportsPage) },
-      { path: 'notifications', element: wrapAdminRoute(SendNotificationPage) },
-      { path: 'support', element: wrapAdminRoute(AdminSupportTicketsPage) },
-      { path: 'admins', element: wrapAdminRoute(AdminsManagementPage) },
-      { path: 'audit-logs', element: wrapAdminRoute(AuditLogsPage) },
-      { path: 'settings', element: wrapAdminRoute(SystemSettingsPage) },
+      { path: 'dashboard', element: wrapAdminRoute(AdminDashboardPage, true, ALL_ADMIN_ROLES) },
+      { path: 'users', element: wrapAdminRoute(UsersListPage, true, ALL_ADMIN_ROLES) },
+      { path: 'users/:userId', element: wrapAdminRoute(UserDetailsPage, true, ALL_ADMIN_ROLES) },
+      { path: 'subscriptions', element: wrapAdminRoute(SubscriptionOverviewPage, true, FINANCE_ROLES) },
+      { path: 'subscriptions/settings', element: wrapAdminRoute(SubscriptionSettingsPage, true, FINANCE_ROLES) },
+      { path: 'subscriptions/history', element: wrapAdminRoute(SubscriptionHistoryPage, true, FINANCE_ROLES) },
+      { path: 'payments', element: wrapAdminRoute(TransactionsPage, true, FINANCE_ROLES) },
+      { path: 'revenue', element: wrapAdminRoute(RevenueAnalyticsPage, true, FINANCE_ROLES) },
+      { path: 'analytics/visitors', element: wrapAdminRoute(WebsiteAnalyticsPage, true, ALL_ADMIN_ROLES) },
+      { path: 'backups', element: wrapAdminRoute(BackupsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'reports', element: wrapAdminRoute(AdminReportsPage, true, ALL_ADMIN_ROLES) },
+      { path: 'notifications', element: wrapAdminRoute(SendNotificationPage, true, CORE_ADMIN_ROLES) },
+      { path: 'support', element: wrapAdminRoute(AdminSupportTicketsPage, true, ALL_ADMIN_ROLES) },
+      { path: 'admins', element: wrapAdminRoute(AdminsManagementPage, true, CORE_ADMIN_ROLES) },
+      { path: 'audit-logs', element: wrapAdminRoute(AuditLogsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'settings', element: wrapAdminRoute(SystemSettingsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'account/security', element: wrapAdminRoute(AccountSecurityPage, true, ALL_ADMIN_ROLES) },
     ],
   },
   {
     path: '*',
-    element: <AdminRouteErrorPage />,
+    element: <AdminRouteErrorPage notFound />,
     errorElement: <AdminRouteErrorPage />,
   },
 ]);

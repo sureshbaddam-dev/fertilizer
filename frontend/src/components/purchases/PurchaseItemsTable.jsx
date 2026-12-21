@@ -1,6 +1,8 @@
-import React from 'react';
 import { Trash2, Edit, PackageOpen } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
+import { formatAmount } from '../../utils/money';
+import { calculatePurchaseLine, calculatePurchaseTotals } from '../../utils/purchaseTotals';
+import { PURCHASE_GST_RATES } from '../../utils/purchaseCalculation';
 
 export default function PurchaseItemsTable({
   items = [],
@@ -9,19 +11,55 @@ export default function PurchaseItemsTable({
   onItemChange,
   onItemDelete,
   onEditProduct,
+  gstOptions = {},
+  onGstOptionsChange,
+  batchIssues = [],
 }) {
   const totalItemsCount = items.length;
-  const totalAmount = items.reduce((sum, item) => {
-    const qty = Number(item.quantity || 0);
-    const rate = Number(item.purchaseRate || 0);
-    const rawSub = qty * rate;
-    const discVal = Number(item.discount !== undefined && item.discount !== '' && item.discount !== null ? item.discount : 0);
-    const discType = item.discountType || 'Percentage';
-    const discAmt = (discType === 'Percentage' || discType === '%')
-      ? (rawSub * discVal) / 100
-      : discVal;
-    return sum + Math.max(0, rawSub - discAmt);
-  }, 0);
+  const invoiceTotals = calculatePurchaseTotals(items, gstOptions);
+  const totalAmount = invoiceTotals.totalInvoiceAmount;
+  const gstSelect = (item, idx, className) => (
+    <select
+      value={item.purchaseGstRate ?? ''}
+      onChange={(e) => onItemChange(idx, 'purchaseGstRate', e.target.value)}
+      title="GST rate on the supplier's bill. Leave as '-' if the bill shows no GST for this line."
+      className={className}
+    >
+      <option value="">-</option>
+      {PURCHASE_GST_RATES.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
+    </select>
+  );
+
+  // Batch number (supplier / manufacturer, blank = automatic) and expiry date of the new batch this line creates
+  const batchFields = (item, idx, productName, compact) => (
+    <>
+      <input
+        type="text"
+        maxLength={50}
+        aria-label={`Batch number for ${productName}`}
+        value={item.batchNumber || ''}
+        onChange={(e) => onItemChange(idx, 'batchNumber', e.target.value)}
+        placeholder={compact ? 'Batch no. (auto)' : 'Auto'}
+        title="Batch number printed on the supplier's bags. Leave blank to get the next number automatically."
+        className={compact
+          ? 'w-full h-8 px-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono text-gray-900 focus:outline-none focus:border-[#00783C]'
+          : 'w-24 h-6 px-1.5 bg-white border border-gray-300 rounded text-[10px] font-mono text-gray-900 focus:outline-none focus:border-[#00783C]'}
+      />
+      <input
+        type="date"
+        aria-label={`Expiry date for ${productName}`}
+        value={item.expiryDate || ''}
+        onChange={(e) => onItemChange(idx, 'expiryDate', e.target.value)}
+        title="Expiry date of this batch (optional)"
+        className={compact
+          ? 'w-full h-8 px-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 focus:outline-none focus:border-[#00783C]'
+          : 'h-6 px-1 bg-white border border-gray-300 rounded text-[10px] text-gray-700 focus:outline-none focus:border-[#00783C]'}
+      />
+    </>
+  );
+  const batchIssue = (idx) => batchIssues[idx]
+    ? <span role="alert" className="text-[10px] text-red-600 font-semibold block leading-tight">{batchIssues[idx]}</span>
+    : null;
 
   return (
     <div className="bg-white border border-gray-200/80 rounded-xl overflow-hidden shadow-2xs">
@@ -38,6 +76,7 @@ export default function PurchaseItemsTable({
               <th className="py-2.5 px-2 w-28 text-center align-middle">Purchase Rate (₹)</th>
               <th className="py-2.5 px-2 w-28 text-center align-middle">Selling Price (₹)</th>
               <th className="py-2.5 px-2 w-24 text-center align-middle">Discount (%)</th>
+              <th className="py-2.5 px-2 w-20 text-center align-middle">GST (%)</th>
               <th className="py-2.5 px-3 w-28 text-center align-middle">Amount (₹)</th>
               <th className="py-2.5 px-2 w-16 text-center align-middle">Actions</th>
             </tr>
@@ -45,17 +84,7 @@ export default function PurchaseItemsTable({
           <tbody className="divide-y divide-gray-100 font-normal text-gray-800">
             {items.length > 0 ? (
               items.map((item, idx) => {
-                const qtyVal = Number(item.quantity) || 0;
-                const rateVal = Number(item.purchaseRate) || 0;
-                const rawSub = qtyVal * rateVal;
-
-                const discVal = Number(item.discount) || 0;
-                const discType = item.discountType || 'Percentage';
-                const discAmt = (discType === 'Percentage' || discType === '%')
-                  ? (rawSub * discVal) / 100
-                  : discVal;
-
-                const lineTotal = Math.max(0, rawSub - discAmt);
+                const lineTotal = calculatePurchaseLine(item).net;
 
                 const brandName = item.product?.brandId?.name || item.product?.companyId?.name || 'Brand';
                 const productName = item.product?.name || 'Product';
@@ -67,9 +96,6 @@ export default function PurchaseItemsTable({
                 const unitObj = units.find((u) => u._id === (item.unitId || item.product?.defaultUnitId?._id || item.product?.defaultUnitId || item.product?.unitId?._id || item.product?.unitId));
                 const unitName = unitObj?.shortName || unitObj?.name || item.product?.defaultUnitId?.shortName || item.product?.defaultUnitId?.name || item.product?.unitId?.name || 'Unit';
 
-                const rawBatchStr = (item.batchNumber || item.product?.batchCode || '').toString().trim();
-                const rawBatch = rawBatchStr;
-                const hasBatch = Boolean(rawBatch);
 
                 const itemSellingPrice = item.sellingPrice !== undefined
                   ? item.sellingPrice
@@ -98,11 +124,10 @@ export default function PurchaseItemsTable({
                           <span className="text-[11px] font-normal text-gray-500 block truncate">
                             {brandName}
                           </span>
-                          {hasBatch && (
-                            <span className="text-[10px] font-normal text-gray-400 block truncate font-mono">
-                              {rawBatch}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 pt-0.5">
+                            {batchFields(item, idx, productName, false)}
+                          </div>
+                          {batchIssue(idx)}
                         </div>
                       </div>
                     </td>
@@ -179,9 +204,14 @@ export default function PurchaseItemsTable({
                       </div>
                     </td>
 
+                    {/* Purchase GST (%) on the supplier's bill */}
+                    <td className="py-2.5 px-2 align-middle text-center">
+                      {gstSelect(item, idx, 'w-16 h-7 px-1 bg-white border border-gray-300 rounded text-xs font-semibold text-gray-900 focus:outline-none focus:border-[#00783C]')}
+                    </td>
+
                     {/* Amount (₹) */}
                     <td className="py-2.5 px-3 text-center font-bold text-gray-900 text-xs align-middle">
-                      ₹ {Math.round(lineTotal).toLocaleString('en-IN')}
+                      ₹ {formatAmount(lineTotal)}
                     </td>
 
                     {/* Actions */}
@@ -213,7 +243,7 @@ export default function PurchaseItemsTable({
             ) : (
               /* EMPTY STATE MATCHING REFERENCE IMAGE */
               <tr>
-                <td colSpan={10} className="py-12 text-center align-middle">
+                <td colSpan={11} className="py-12 text-center align-middle">
                   <div className="flex flex-col items-center justify-center space-y-2">
                     <div className="w-12 h-12 rounded-2xl bg-gray-50 flex items-center justify-center text-gray-300">
                       <PackageOpen className="w-8 h-8 stroke-[1.5]" />
@@ -234,15 +264,7 @@ export default function PurchaseItemsTable({
       <div className="block md:hidden space-y-3 p-3">
         {items.length > 0 ? (
           items.map((item, idx) => {
-            const qtyVal = Number(item.quantity) || 0;
-            const rateVal = Number(item.purchaseRate) || 0;
-            const rawSub = qtyVal * rateVal;
-            const discVal = Number(item.discount) || 0;
-            const discType = item.discountType || 'Percentage';
-            const discAmt = (discType === 'Percentage' || discType === '%')
-              ? (rawSub * discVal) / 100
-              : discVal;
-            const lineTotal = Math.max(0, rawSub - discAmt);
+            const lineTotal = calculatePurchaseLine(item).net;
 
             const brandName = item.product?.brandId?.name || item.product?.companyId?.name || 'Brand';
             const productName = item.product?.name || 'Product';
@@ -305,13 +327,25 @@ export default function PurchaseItemsTable({
                       className="w-full h-8 px-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-bold text-gray-900 focus:outline-none focus:border-[#00783C]"
                     />
                   </div>
+                  <div>
+                    <label className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mb-1">GST (%)</label>
+                    {gstSelect(item, idx, 'w-full h-8 px-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-bold text-gray-900 focus:outline-none focus:border-[#00783C]')}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="col-span-2 grid grid-cols-2 gap-2">
+                    <label className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Batch No.</label>
+                    <label className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Expiry</label>
+                    {batchFields(item, idx, productName, true)}
+                  </div>
+                  <div className="col-span-2">{batchIssue(idx)}</div>
                 </div>
 
                 {/* Item Line Total */}
                 <div className="p-2.5 bg-slate-50/80 rounded-xl border border-slate-100 flex items-center justify-between font-mono">
                   <span className="text-[10px] text-gray-400 font-bold uppercase font-sans">Line Total</span>
                   <span className="text-xs font-bold text-[#00783C]">
-                    ₹ {Math.round(lineTotal).toLocaleString('en-IN')}
+                    ₹ {formatAmount(lineTotal)}
                   </span>
                 </div>
               </div>
@@ -330,10 +364,37 @@ export default function PurchaseItemsTable({
           Total Items: <span className="text-[#00783C] font-bold ml-1">{totalItemsCount}</span>
         </div>
 
+        {onGstOptionsChange && (
+          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            <label className="flex items-center gap-1">
+              <span>Supplier GST:</span>
+              <select
+                value={gstOptions.gstType || 'CGST_SGST'}
+                onChange={(e) => onGstOptionsChange({ ...gstOptions, gstType: e.target.value })}
+                className="h-7 px-1 bg-white border border-gray-300 rounded text-xs"
+              >
+                <option value="CGST_SGST">CGST + SGST (same state)</option>
+                <option value="IGST">IGST (other state)</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={gstOptions.ratesIncludeGst === true}
+                onChange={(e) => onGstOptionsChange({ ...gstOptions, ratesIncludeGst: e.target.checked })}
+              />
+              <span>Rates include GST</span>
+            </label>
+            {invoiceTotals.taxAmount > 0 && (
+              <span>GST: <span className="font-bold">₹ {formatAmount(invoiceTotals.taxAmount)}</span></span>
+            )}
+          </div>
+        )}
+
         <div className="flex items-center gap-2">
           <span>Total Amount:</span>
           <span className="text-xs sm:text-sm font-bold text-[#00783C]">
-            ₹ {Math.round(totalAmount).toLocaleString('en-IN')}
+            ₹ {formatAmount(totalAmount)}
           </span>
         </div>
       </div>

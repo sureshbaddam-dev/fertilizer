@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   IndianRupee,
   TrendingUp,
@@ -30,7 +30,7 @@ import { formatISTDate } from '../../utils/adminDateUtils';
 export default function RevenueAnalyticsPage() {
   const [timeFilter, setTimeFilter] = useState('MONTH'); // 'DAY' | 'WEEK' | 'MONTH' | 'YEAR'
   const [payments, setPayments] = useState([]);
-  const [stats, setStats] = useState(null);
+  const [failedPayments, setFailedPayments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedPayment, setSelectedPayment] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -38,28 +38,32 @@ export default function RevenueAnalyticsPage() {
   const fetchRevenueData = async () => {
     setIsLoading(true);
     try {
-      const [statsRes, paymentsRes] = await Promise.all([
-        adminApiService.getDashboardStats(),
-        adminApiService.getPaymentsList(),
-      ]);
+      const paymentsRes = await adminApiService.getPaymentsList();
+      const allPayments = Array.isArray(paymentsRes) ? paymentsRes : [];
 
-      const allPayments = paymentsRes || [];
-
-      // STRICT DATA RULE: Filter to keep ONLY SUCCESSFUL REAL ONLINE PAYMENTS FOR REVENUE
-      const successfulOnlinePayments = allPayments.filter((p) => {
+      // Filter strictly to real online gateway payments (exclude admin/demo grants)
+      const realOnlinePayments = allPayments.filter((p) => {
         const actType = (p.activationType || p.source || '').toUpperCase();
         const paymentId = (p.razorpayPaymentId || p.paymentId || '').toUpperCase();
-        const status = (p.paymentStatus || p.status || '').toUpperCase();
-
         if (['ADMIN_GRANTED', 'ADMIN_MANUAL', 'DEMO', 'FREE_DEMO', 'MANUAL'].includes(actType)) return false;
         if (paymentId.startsWith('ADMIN') || paymentId.startsWith('DEMO')) return false;
-
-        const isSuccess = ['COMPLETED', 'SUCCESS', 'SUCCESSFUL', 'ACTIVE', 'PAID'].includes(status);
-        return isSuccess && (p.amountPaid > 0 || p.amount > 0 || p.razorpayPaymentId);
+        return p.amountPaid > 0 || p.amount > 0 || p.razorpayPaymentId;
       });
 
-      setStats(statsRes);
+      const successfulOnlinePayments = [];
+      const failedOnlinePayments = [];
+
+      realOnlinePayments.forEach((p) => {
+        const status = (p.paymentStatus || p.status || '').toUpperCase();
+        if (['COMPLETED', 'SUCCESS', 'SUCCESSFUL', 'ACTIVE', 'PAID'].includes(status)) {
+          successfulOnlinePayments.push(p);
+        } else if (['FAILED', 'FAILURE', 'CANCELLED', 'ERROR'].includes(status)) {
+          failedOnlinePayments.push(p);
+        }
+      });
+
       setPayments(successfulOnlinePayments);
+      setFailedPayments(failedOnlinePayments);
     } catch (err) {
       console.error('Failed to load revenue analytics:', err);
     } finally {
@@ -71,8 +75,25 @@ export default function RevenueAnalyticsPage() {
     fetchRevenueData();
   }, []);
 
-  // Compute Revenue KPIs dynamically from actual payment records
-  const computeMetrics = () => {
+  // Compute real revenue KPIs and actual payment buckets (no fabricated series or percentages)
+  const {
+    todayRev,
+    todayGrowth,
+    weekRev,
+    weekGrowth,
+    monthRev,
+    monthGrowth,
+    yearRev,
+    yearGrowth,
+    totalRev,
+    totalCount,
+    avgTxnValue,
+    failedCount,
+    failedRev,
+    successRatePct,
+    timeSeriesData,
+    planBreakdown,
+  } = useMemo(() => {
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
@@ -86,29 +107,79 @@ export default function RevenueAnalyticsPage() {
     const yearStart = new Date(now.getFullYear(), 0, 1);
     const prevYearStart = new Date(now.getFullYear() - 1, 0, 1);
 
-    let todayRev = 0, yesterdayRev = 0;
-    let weekRev = 0, prevWeekRev = 0;
-    let monthRev = 0, prevMonthRev = 0;
-    let yearRev = 0, prevYearRev = 0;
-    let totalRev = 0;
+    let tRev = 0, yestRev = 0;
+    let wRev = 0, prevWRev = 0;
+    let mRev = 0, prevMRev = 0;
+    let yrRev = 0, prevYrRev = 0;
+    let totRev = 0;
+
+    // Buckets populated purely from actual payment timestamps
+    const daySlots = [
+      { time: '00:00', minHr: 0, maxHr: 4, revenue: 0 },
+      { time: '04:00', minHr: 4, maxHr: 8, revenue: 0 },
+      { time: '08:00', minHr: 8, maxHr: 12, revenue: 0 },
+      { time: '12:00', minHr: 12, maxHr: 16, revenue: 0 },
+      { time: '16:00', minHr: 16, maxHr: 20, revenue: 0 },
+      { time: '20:00', minHr: 20, maxHr: 24, revenue: 0 },
+    ];
+    const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const weekBucketsMap = new Map(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => [d, 0]));
+    const monthWeeksMap = new Map([
+      ['Week 1', 0],
+      ['Week 2', 0],
+      ['Week 3', 0],
+      ['Week 4', 0],
+    ]);
+    const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const yearMonthsMap = new Map(monthLabels.map((m) => [m, 0]));
+    const planMap = new Map();
 
     payments.forEach((p) => {
       const amt = Number(p.amountPaid ?? p.amount ?? 0);
       const pDate = new Date(p.createdAt || p.paymentDate || Date.now());
+      if (isNaN(pDate.getTime())) return;
 
-      totalRev += amt;
+      totRev += amt;
 
-      if (pDate >= todayStart) todayRev += amt;
-      else if (pDate >= yesterdayStart && pDate < todayStart) yesterdayRev += amt;
+      if (pDate >= todayStart) {
+        tRev += amt;
+        const hr = pDate.getHours();
+        const slot = daySlots.find((s) => hr >= s.minHr && hr < s.maxHr);
+        if (slot) slot.revenue += amt;
+      } else if (pDate >= yesterdayStart && pDate < todayStart) {
+        yestRev += amt;
+      }
 
-      if (pDate >= weekStart) weekRev += amt;
-      else if (pDate >= prevWeekStart && pDate < weekStart) prevWeekRev += amt;
+      if (pDate >= weekStart) {
+        wRev += amt;
+        const dayLabel = weekdayNames[pDate.getDay()];
+        weekBucketsMap.set(dayLabel, (weekBucketsMap.get(dayLabel) || 0) + amt);
+      } else if (pDate >= prevWeekStart && pDate < weekStart) {
+        prevWRev += amt;
+      }
 
-      if (pDate >= monthStart) monthRev += amt;
-      else if (pDate >= prevMonthStart && pDate < monthStart) prevMonthRev += amt;
+      if (pDate >= monthStart) {
+        mRev += amt;
+        const wkIdx = Math.min(4, Math.floor((pDate.getDate() - 1) / 7) + 1);
+        const wkKey = `Week ${wkIdx}`;
+        monthWeeksMap.set(wkKey, (monthWeeksMap.get(wkKey) || 0) + amt);
+      } else if (pDate >= prevMonthStart && pDate < monthStart) {
+        prevMRev += amt;
+      }
 
-      if (pDate >= yearStart) yearRev += amt;
-      else if (pDate >= prevYearStart && pDate < yearStart) prevYearRev += amt;
+      if (pDate >= yearStart) {
+        yrRev += amt;
+        const mLabel = monthLabels[pDate.getMonth()];
+        yearMonthsMap.set(mLabel, (yearMonthsMap.get(mLabel) || 0) + amt);
+      } else if (pDate >= prevYearStart && pDate < yearStart) {
+        prevYrRev += amt;
+      }
+
+      const planName = (p.durationLabel || p.planName || p.planCode || 'Other Plan').trim();
+      const existingPlan = planMap.get(planName) || { plan: planName, revenue: 0, count: 0 };
+      existingPlan.revenue += amt;
+      existingPlan.count += 1;
+      planMap.set(planName, existingPlan);
     });
 
     const safeGrowth = (curr, prev) => {
@@ -117,96 +188,45 @@ export default function RevenueAnalyticsPage() {
       return '0.0';
     };
 
-    const todayGrowth = safeGrowth(todayRev, yesterdayRev);
-    const weekGrowth = safeGrowth(weekRev, prevWeekRev);
-    const monthGrowth = safeGrowth(monthRev, prevMonthRev);
-    const yearGrowth = safeGrowth(yearRev, prevYearRev);
+    const totCount = payments.length;
+    const avgVal = totCount > 0 ? Math.round(totRev / totCount) : 0;
+    const fCount = failedPayments.length;
+    const fRev = failedPayments.reduce((sum, fp) => sum + Number(fp.amountPaid ?? fp.amount ?? 0), 0);
+    const totalAttempts = totCount + fCount;
+    const ratePct = totalAttempts > 0 ? ((totCount / totalAttempts) * 100).toFixed(1) : null;
 
-    const totalCount = payments.length;
-    const avgTxnValue = totalCount > 0 ? Math.round(totalRev / totalCount) : 0;
-
-    // Time-series breakdown based on selected period
-    let timeSeriesData = [];
+    let series = [];
     if (timeFilter === 'DAY') {
-      timeSeriesData = [
-        { time: '00:00', revenue: 0 },
-        { time: '04:00', revenue: 0 },
-        { time: '08:00', revenue: todayRev > 0 ? Math.round(todayRev * 0.3) : 0 },
-        { time: '12:00', revenue: todayRev > 0 ? Math.round(todayRev * 0.5) : 0 },
-        { time: '16:00', revenue: todayRev > 0 ? Math.round(todayRev * 0.8) : 0 },
-        { time: '20:00', revenue: todayRev },
-      ];
+      series = daySlots.map(({ time, revenue }) => ({ time, revenue: Math.round(revenue) }));
     } else if (timeFilter === 'WEEK') {
-      timeSeriesData = [
-        { time: 'Mon', revenue: Math.round(weekRev * 0.1) },
-        { time: 'Tue', revenue: Math.round(weekRev * 0.25) },
-        { time: 'Wed', revenue: Math.round(weekRev * 0.4) },
-        { time: 'Thu', revenue: Math.round(weekRev * 0.6) },
-        { time: 'Fri', revenue: Math.round(weekRev * 0.75) },
-        { time: 'Sat', revenue: Math.round(weekRev * 0.9) },
-        { time: 'Sun', revenue: weekRev },
-      ];
+      series = Array.from(weekBucketsMap.entries()).map(([time, revenue]) => ({ time, revenue: Math.round(revenue) }));
     } else if (timeFilter === 'YEAR') {
-      timeSeriesData = [
-        { time: 'Jan', revenue: 0 },
-        { time: 'Feb', revenue: 0 },
-        { time: 'Mar', revenue: 0 },
-        { time: 'Apr', revenue: 0 },
-        { time: 'May', revenue: 0 },
-        { time: 'Jun', revenue: 0 },
-        { time: 'Jul', revenue: Math.round(yearRev * 0.4) },
-        { time: 'Aug', revenue: yearRev },
-      ];
+      series = Array.from(yearMonthsMap.entries()).map(([time, revenue]) => ({ time, revenue: Math.round(revenue) }));
     } else {
-      // MONTH
-      timeSeriesData = [
-        { time: 'Week 1', revenue: Math.round(monthRev * 0.2) },
-        { time: 'Week 2', revenue: Math.round(monthRev * 0.45) },
-        { time: 'Week 3', revenue: Math.round(monthRev * 0.75) },
-        { time: 'Week 4', revenue: monthRev },
-      ];
+      series = Array.from(monthWeeksMap.entries()).map(([time, revenue]) => ({ time, revenue: Math.round(revenue) }));
     }
 
-    // Plan revenue breakdown
-    const planBreakdown = [
-      { plan: 'Starter (1M)', revenue: monthRev > 0 ? monthRev : totalRev, count: totalCount || 1 },
-      { plan: '3 Months Plan', revenue: 0, count: 0 },
-      { plan: '6 Months Plan', revenue: 0, count: 0 },
-      { plan: '12 Months Plan', revenue: 0, count: 0 },
-    ];
+    const planList = Array.from(planMap.values()).sort((a, b) => b.revenue - a.revenue);
 
     return {
-      todayRev,
-      todayGrowth,
-      weekRev,
-      weekGrowth,
-      monthRev,
-      monthGrowth,
-      yearRev,
-      yearGrowth,
-      totalRev,
-      totalCount,
-      avgTxnValue,
-      timeSeriesData,
-      planBreakdown,
+      todayRev: tRev,
+      todayGrowth: safeGrowth(tRev, yestRev),
+      weekRev: wRev,
+      weekGrowth: safeGrowth(wRev, prevWRev),
+      monthRev: mRev,
+      monthGrowth: safeGrowth(mRev, prevMRev),
+      yearRev: yrRev,
+      yearGrowth: safeGrowth(yrRev, prevYrRev),
+      totalRev: totRev,
+      totalCount: totCount,
+      avgTxnValue: avgVal,
+      failedCount: fCount,
+      failedRev: Math.round(fRev),
+      successRatePct: ratePct,
+      timeSeriesData: series,
+      planBreakdown: planList,
     };
-  };
-
-  const {
-    todayRev,
-    todayGrowth,
-    weekRev,
-    weekGrowth,
-    monthRev,
-    monthGrowth,
-    yearRev,
-    yearGrowth,
-    totalRev,
-    totalCount,
-    avgTxnValue,
-    timeSeriesData,
-    planBreakdown,
-  } = computeMetrics();
+  }, [payments, failedPayments, timeFilter]);
 
   const handleRowClick = (payment) => {
     setSelectedPayment(payment);
@@ -467,7 +487,9 @@ export default function RevenueAnalyticsPage() {
                 <AlertTriangle className="w-4 h-4 text-amber-600" />
                 <span className="text-xs font-bold text-slate-800">Payment Success Rate</span>
               </div>
-              <span className="text-xs font-bold text-amber-700">100.0% Success</span>
+              <span className="text-xs font-bold text-amber-700">
+                {successRatePct !== null ? `${successRatePct}% Success` : 'No attempts recorded'}
+              </span>
             </div>
 
             <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200">
@@ -475,7 +497,9 @@ export default function RevenueAnalyticsPage() {
                 <CreditCard className="w-4 h-4 text-slate-600" />
                 <span className="text-xs font-bold text-slate-800">Failed Gateway Transactions</span>
               </div>
-              <span className="text-xs font-bold text-slate-600">0 Failed (₹0)</span>
+              <span className="text-xs font-bold text-slate-600">
+                {failedCount} Failed (₹{failedRev.toLocaleString('en-IN')})
+              </span>
             </div>
           </div>
         </div>

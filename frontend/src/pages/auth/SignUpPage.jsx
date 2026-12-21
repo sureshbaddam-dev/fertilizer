@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Mail,
@@ -22,8 +22,8 @@ import {
 } from 'lucide-react';
 import { authService } from '../../services/authService';
 import BrandLogo from '../../components/common/BrandLogo';
-import PasswordRequirementsHelper, { isPasswordStrong } from '../../components/auth/PasswordRequirementsHelper';
-import { validateGstNumber } from '../../utils/validationUtils';
+import PasswordRequirementsHelper from '../../components/auth/PasswordRequirementsHelper';
+import { validateGstNumber, isPasswordStrong } from '../../utils/validationUtils';
 import { useSEO } from '../../hooks/useSEO';
 
 export default function SignUpPage() {
@@ -60,7 +60,6 @@ export default function SignUpPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   // Password & Confirm Password Validation states (onBlur / Submit)
-  const [passwordTouched, setPasswordTouched] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [confirmPasswordTouched, setConfirmPasswordTouched] = useState(false);
   const [confirmPasswordError, setConfirmPasswordError] = useState('');
@@ -91,6 +90,22 @@ export default function SignUpPage() {
     return () => clearInterval(interval);
   }, [resendTimer]);
 
+  const handleEmailChange = (val) => {
+    setEmail(val);
+    const cleanEmail = val.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    setEmailCheckError('');
+    setEmailCheckSuccess('');
+    setIsEmailAvailable(null);
+
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      setIsCheckingEmail(false);
+    } else {
+      setIsCheckingEmail(true);
+    }
+  };
+
   // Real-time debounced email availability check (600ms)
   useEffect(() => {
     if (step !== 1) return;
@@ -98,19 +113,9 @@ export default function SignUpPage() {
     const cleanEmail = email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    // Reset if email is empty or format is invalid
     if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-      setIsCheckingEmail(false);
-      setIsEmailAvailable(null);
-      setEmailCheckError('');
-      setEmailCheckSuccess('');
       return;
     }
-
-    setIsCheckingEmail(true);
-    setEmailCheckError('');
-    setEmailCheckSuccess('');
-    setIsEmailAvailable(null);
 
     const controller = new AbortController();
 
@@ -187,7 +192,6 @@ export default function SignUpPage() {
     }
 
     // Validate Password
-    setPasswordTouched(true);
     if (!isPasswordStrong(password)) {
       const errMsg = 'Password must contain at least 8 characters, including uppercase, lowercase, number, and special character.';
       setPasswordError(errMsg);
@@ -273,7 +277,7 @@ export default function SignUpPage() {
   // STEP 3: Handle Personal Details Submit (Name & Phone REQUIRED)
   const validatePersonalDetails = () => {
     if (!ownerName || !ownerName.trim()) return false;
-    const cleanMob = mobile.trim().replace(/[\s\-\(\)]/g, '');
+    const cleanMob = mobile.trim().replace(/[\s\-()]/g, '');
     const tenDigit = cleanMob.startsWith('+91')
       ? cleanMob.slice(3)
       : cleanMob.startsWith('91') && cleanMob.length === 12
@@ -292,7 +296,7 @@ export default function SignUpPage() {
       setServerError('Name is required.');
       return;
     }
-    const cleanMob = mobile.trim().replace(/[\s\-\(\)]/g, '');
+    const cleanMob = mobile.trim().replace(/[\s\-()]/g, '');
     const tenDigit = cleanMob.startsWith('+91')
       ? cleanMob.slice(3)
       : cleanMob.startsWith('91') && cleanMob.length === 12
@@ -420,7 +424,7 @@ export default function SignUpPage() {
               <input
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => handleEmailChange(e.target.value)}
                 disabled={isSubmitting}
                 placeholder="name@company.com"
                 className={`w-full pl-10 pr-10 py-2.5 text-xs sm:text-sm rounded-xl font-semibold transition-all shadow-2xs focus:outline-none focus:ring-2 ${
@@ -484,7 +488,6 @@ export default function SignUpPage() {
                   setPasswordError('');
                 }}
                 onBlur={() => {
-                  setPasswordTouched(true);
                   if (password && !isPasswordStrong(password)) {
                     setPasswordError(
                       'Password must contain at least 8 characters, including uppercase, lowercase, number, and special character.'

@@ -67,7 +67,7 @@ export default function AdminSupportTicketsPage() {
       setTickets(data || []);
     } catch (_err) {
       // Graceful fallback
-    } fontally: {
+    } finally {
       setIsLoading(false);
     }
   };
@@ -344,11 +344,11 @@ export default function AdminSupportTicketsPage() {
                     </td>
                     <td
                       onClick={() => {
-                        const rawUserId = typeof t.userId === 'object' ? t.userId?._id : (t.userId || t._id);
+                        const rawUserId = typeof t.userId === 'object' ? t.userId?._id : t.userId;
                         if (rawUserId) navigate(`/admin/users/${rawUserId}?ticketId=${t._id}`);
                       }}
-                      className="py-3.5 px-4 cursor-pointer hover:bg-slate-100/60 transition"
-                      title="Click to view Admin User Profile"
+                      className={`py-3.5 px-4 transition ${(typeof t.userId === 'object' ? t.userId?._id : t.userId) ? 'cursor-pointer hover:bg-slate-100/60' : ''}`}
+                      title={(typeof t.userId === 'object' ? t.userId?._id : t.userId) ? 'Click to view Admin User Profile' : 'User ID unavailable'}
                     >
                       <p className="font-bold text-slate-900">
                         {t.userId?.ownerName || t.userName || 'User'}
@@ -439,19 +439,21 @@ export default function AdminSupportTicketsPage() {
                   <span className="text-[10px] text-slate-500 font-bold uppercase block">User ID (Recovery)</span>
                   <span className="font-mono font-bold text-blue-700 text-[11px] flex items-center gap-1">
                     <span className="truncate max-w-[90px]">
-                      {String(selectedTicket.userId?._id || selectedTicket.userId)}
+                      {String(selectedTicket.userId?._id || selectedTicket.userId || 'N/A')}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(String(selectedTicket.userId?._id || selectedTicket.userId));
-                        setCopiedId(true);
-                        setTimeout(() => setCopiedId(false), 2000);
-                      }}
-                      className="text-[10px] text-slate-500 hover:text-slate-800 underline cursor-pointer shrink-0"
-                    >
-                      {copiedId ? 'Copied!' : 'Copy'}
-                    </button>
+                    {(selectedTicket.userId?._id || selectedTicket.userId) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(String(selectedTicket.userId?._id || selectedTicket.userId));
+                          setCopiedId(true);
+                          setTimeout(() => setCopiedId(false), 2000);
+                        }}
+                        className="text-[10px] text-slate-500 hover:text-slate-800 underline cursor-pointer shrink-0"
+                      >
+                        {copiedId ? 'Copied!' : 'Copy'}
+                      </button>
+                    )}
                   </span>
                 </div>
               </div>
@@ -476,18 +478,34 @@ export default function AdminSupportTicketsPage() {
 
               {selectedTicket.attachments && selectedTicket.attachments.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {selectedTicket.attachments.map((att, idx) => (
-                    <a
-                      key={idx}
-                      href={att}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-mono font-medium text-emerald-700 flex items-center gap-1"
-                    >
-                      <ImageIcon className="w-3 h-3 text-emerald-600" />
-                      <span>{att.split('/').pop()}</span>
-                    </a>
-                  ))}
+                  {selectedTicket.attachments.map((att, idx) => {
+                    const strAtt = typeof att === 'string' ? att.trim() : '';
+                    const isSafeUrl =
+                      /^https?:\/\//i.test(strAtt) ||
+                      (strAtt.startsWith('/') && !strAtt.startsWith('//'));
+                    const label = strAtt.split('/').pop() || `Attachment ${idx + 1}`;
+                    return isSafeUrl ? (
+                      <a
+                        key={idx}
+                        href={strAtt}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-mono font-medium text-emerald-700 flex items-center gap-1"
+                      >
+                        <ImageIcon className="w-3 h-3 text-emerald-600" />
+                        <span>{label}</span>
+                      </a>
+                    ) : (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-lg text-xs font-mono font-medium text-slate-500 flex items-center gap-1"
+                        title="Unsafe attachment URL blocked"
+                      >
+                        <ImageIcon className="w-3 h-3 text-slate-400" />
+                        <span>{label}</span>
+                      </span>
+                    );
+                  })}
                 </div>
               )}
             </div>

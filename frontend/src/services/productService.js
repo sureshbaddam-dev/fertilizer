@@ -26,7 +26,10 @@ export const productService = {
       payload = dataPayload;
     } else if (idOrPayload && typeof idOrPayload === 'object') {
       targetId = idOrPayload.id || idOrPayload._id || idOrPayload.productId;
-      const { id, _id, productId, ...restPayload } = idOrPayload;
+      const restPayload = { ...idOrPayload };
+      delete restPayload.id;
+      delete restPayload._id;
+      delete restPayload.productId;
       payload = dataPayload || restPayload;
     }
 

@@ -1,7 +1,7 @@
-import React from 'react';
 import { Plus, Phone, MapPin, Calendar, Pencil, Wallet, Clock, BarChart2, ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import SmartMasterSelect from '../ui/SmartMasterSelect';
+import { formatAmount } from '../../utils/money';
 
 export default function SupplierInvoiceForm({
   suppliers = [],
@@ -14,17 +14,17 @@ export default function SupplierInvoiceForm({
   setPaidAmount,
   onPaidAmountChange,
   totalInvoiceAmount = 0,
-  advanceAvailable = 0,
   advanceUsed = 0,
   payableAfterAdvance = 0,
   dueAmount = 0,
   finalSupplierBalance = 0,
+  payment = null,
+  paymentError = null,
   hasItems = false,
   onOpenAddSupplier,
 }) {
   const navigate = useNavigate();
   const selectedSupplier = suppliers.find((s) => s._id === supplierId || s.id === supplierId);
-  const paidVal = Number(paidAmount) || 0;
   const prevOutstanding = Number(selectedSupplier?.outstandingBalance || 0);
 
   // Format purchase date for display if needed
@@ -154,11 +154,11 @@ export default function SupplierInvoiceForm({
           <div className="min-w-0">
             <span className="text-[11px] text-gray-500 font-medium block leading-tight">Invoice Total</span>
             <span className="text-xs sm:text-sm font-bold text-gray-900 block truncate mt-0.5">
-              ₹ {Math.round(totalInvoiceAmount).toLocaleString('en-IN')}
+              ₹ {formatAmount(totalInvoiceAmount)}
             </span>
             {advanceUsed > 0 && (
               <span className="text-[10px] text-[#00783C] font-semibold block truncate">
-                Less: ₹{Math.round(advanceUsed).toLocaleString('en-IN')} Advance
+                Less: ₹{formatAmount(advanceUsed)} Advance
               </span>
             )}
           </div>
@@ -175,24 +175,55 @@ export default function SupplierInvoiceForm({
               <span className="text-xs sm:text-sm font-bold text-gray-900 shrink-0">₹</span>
               <input
                 type="number"
-                step="1"
+                min="0"
+                step="0.01"
+                inputMode="decimal"
+                aria-label="Paid amount"
+                aria-invalid={paymentError ? 'true' : 'false'}
                 onFocus={(e) => e.target.select()}
-                value={paidAmount === 0 || paidAmount === '0' || !paidAmount ? '' : paidAmount}
+                value={paidAmount ?? ''}
                 onChange={(e) => handlePaidChange(e.target.value)}
                 placeholder="0"
                 className="w-full text-xs sm:text-sm font-bold text-gray-900 focus:outline-none bg-transparent border-0 p-0 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
             </div>
-            {prevOutstanding > 0 && (
-              <span className="text-[10px] text-blue-700 font-semibold block truncate">
-                Includes ₹{Math.round(prevOutstanding).toLocaleString('en-IN')} Previous Due
-              </span>
+            {hasItems && payment && (
+              <div className="flex flex-wrap gap-1 mt-1">
+                <button type="button" onClick={() => handlePaidChange('')}
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-blue-200 text-blue-700 hover:bg-blue-100 cursor-pointer">
+                  Unpaid
+                </button>
+                {payment.payableNow > 0 && (
+                  <button type="button" onClick={() => handlePaidChange(String(payment.payableNow))}
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-blue-200 text-blue-700 hover:bg-blue-100 cursor-pointer">
+                    {payment.previousDue > 0 ? 'Pay ' : 'Full '}₹{formatAmount(payment.payableNow)}
+                  </button>
+                )}
+                {payment.previousDue > 0 && (
+                  <button type="button" onClick={() => handlePaidChange(String(payment.maxPayable))}
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-blue-200 text-blue-700 hover:bg-blue-100 cursor-pointer">
+                    Bill + old dues ₹{formatAmount(payment.maxPayable)}
+                  </button>
+                )}
+              </div>
             )}
-            {advanceUsed > 0 && payableAfterAdvance > 0 && prevOutstanding <= 0 && (
+            {paymentError ? (
+              <span role="alert" className="text-[10px] text-red-600 font-semibold block leading-tight mt-0.5">
+                {paymentError}
+              </span>
+            ) : payment && payment.toEarlierDues > 0 ? (
+              <span className="text-[10px] text-blue-700 font-semibold block leading-tight mt-0.5">
+                ₹{formatAmount(payment.toEarlierDues)} clears earlier dues first; ₹{formatAmount(payment.towardBill)} goes to this bill
+              </span>
+            ) : prevOutstanding > 0 ? (
+              <span className="text-[10px] text-gray-500 font-medium block leading-tight mt-0.5">
+                Earlier dues ₹{formatAmount(prevOutstanding)} are settled first
+              </span>
+            ) : advanceUsed > 0 && payableAfterAdvance > 0 ? (
               <span className="text-[10px] text-gray-500 font-medium block truncate">
-                Net Payable: ₹{Math.round(payableAfterAdvance).toLocaleString('en-IN')}
+                Net Payable: ₹{formatAmount(payableAfterAdvance)}
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -203,16 +234,14 @@ export default function SupplierInvoiceForm({
           </div>
           <div className="min-w-0">
             <span className="text-[11px] text-gray-500 font-medium block leading-tight">
-              {finalSupplierBalance < 0 ? 'Supplier Advance' : 'Due Amount'}
+              Due on this bill
             </span>
             <span className={`text-xs sm:text-sm font-bold block truncate mt-0.5 ${
               dueAmount <= 0 ? 'text-[#00783C]' : 'text-amber-600'
             }`}>
-              {finalSupplierBalance < 0
-                ? `₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')} (Credit)`
-                : `₹ ${Math.round(dueAmount).toLocaleString('en-IN')}`}
+              ₹ {formatAmount(dueAmount)}
             </span>
-            {dueAmount === 0 && totalInvoiceAmount > 0 && finalSupplierBalance >= 0 && (
+            {dueAmount === 0 && totalInvoiceAmount > 0 && (
               <span className="text-[10px] text-[#00783C] font-semibold block truncate">
                 Fully Settled
               </span>
@@ -228,7 +257,7 @@ export default function SupplierInvoiceForm({
             </div>
             <div className="min-w-0">
               <span className="text-[11px] text-gray-500 font-medium block leading-tight">
-                {!hasItems && prevOutstanding < 0 ? 'Supplier Outstanding' : 'Supplier Outstanding'}
+                {hasItems ? 'Supplier Balance After' : 'Supplier Outstanding'}
               </span>
               <span className={`text-xs sm:text-sm font-bold block truncate mt-0.5 ${
                 !hasItems
@@ -237,14 +266,14 @@ export default function SupplierInvoiceForm({
               }`}>
                 {!hasItems ? (
                   prevOutstanding < 0
-                    ? `₹ ${Math.round(Math.abs(prevOutstanding)).toLocaleString('en-IN')} Advance Available`
-                    : `₹ ${Math.round(prevOutstanding).toLocaleString('en-IN')}`
+                    ? `₹ ${formatAmount(Math.abs(prevOutstanding))} Advance Available`
+                    : `₹ ${formatAmount(prevOutstanding)}`
                 ) : (
                   finalSupplierBalance === 0
                     ? '₹ 0'
                     : finalSupplierBalance < 0
-                    ? `-₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')} (Advance)`
-                    : `₹ ${Math.round(finalSupplierBalance).toLocaleString('en-IN')}`
+                    ? `-₹ ${formatAmount(Math.abs(finalSupplierBalance))} (Advance)`
+                    : `₹ ${formatAmount(finalSupplierBalance)}`
                 )}
               </span>
               <button

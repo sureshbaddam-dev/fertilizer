@@ -1,6 +1,6 @@
-import React from 'react';
 import { Calculator, TrendingUp, Clock, Lightbulb, CheckCircle2, ArrowRight, Building2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { formatAmount } from '../../utils/money';
 
 export default function PurchaseSummaryCards({
   totalItemsCount = 0,
@@ -9,12 +9,10 @@ export default function PurchaseSummaryCards({
   totalDiscount = 0,
   paidAmount = 0,
   selectedSupplier,
-  advanceAvailable = 0,
   advanceUsed = 0,
   payableAfterAdvance = 0,
   dueAmount = 0,
   finalSupplierBalance = 0,
-  lowStockItemsCount = 0,
   recentPurchases = [],
   isLoadingRecent = false,
 }) {
@@ -59,7 +57,7 @@ export default function PurchaseSummaryCards({
           <div className="flex justify-between items-center text-gray-600 pt-1 border-t border-gray-100">
             <span className="font-normal">Total Invoice Amount</span>
             <span className="font-bold text-gray-900">
-              ₹ {Math.round(totalInvoiceAmount).toLocaleString('en-IN')}
+              ₹ {formatAmount(totalInvoiceAmount)}
             </span>
           </div>
 
@@ -67,7 +65,7 @@ export default function PurchaseSummaryCards({
             <div className="flex justify-between items-center text-gray-600">
               <span className="font-normal">Total Discount</span>
               <span className="font-bold text-gray-900">
-                ₹ {Math.round(totalDiscount).toLocaleString('en-IN')}
+                ₹ {formatAmount(totalDiscount)}
               </span>
             </div>
           )}
@@ -76,7 +74,7 @@ export default function PurchaseSummaryCards({
             <div className="flex justify-between items-center text-[#00783C] font-semibold">
               <span>Supplier Advance Used</span>
               <span>
-                - ₹ {Math.round(advanceUsed).toLocaleString('en-IN')}
+                - ₹ {formatAmount(advanceUsed)}
               </span>
             </div>
           )}
@@ -85,7 +83,7 @@ export default function PurchaseSummaryCards({
             <div className="flex justify-between items-center text-gray-700 font-semibold">
               <span>Net Payable</span>
               <span className="text-gray-900 font-bold">
-                ₹ {Math.round(payableAfterAdvance).toLocaleString('en-IN')}
+                ₹ {formatAmount(payableAfterAdvance)}
               </span>
             </div>
           )}
@@ -94,7 +92,7 @@ export default function PurchaseSummaryCards({
             <div className="flex justify-between items-center text-gray-600">
               <span className="font-normal">Previous Supplier Due</span>
               <span className="font-bold text-purple-900">
-                ₹ {Math.round(prevDue).toLocaleString('en-IN')}
+                ₹ {formatAmount(prevDue)}
               </span>
             </div>
           )}
@@ -102,25 +100,19 @@ export default function PurchaseSummaryCards({
           <div className="flex justify-between items-center text-gray-600">
             <span className="font-normal">Paid Amount</span>
             <span className="font-bold text-[#00783C]">
-              ₹ {Math.round(paidVal).toLocaleString('en-IN')}
+              ₹ {formatAmount(paidVal)}
             </span>
           </div>
 
           {/* Highlighted Due Amount Banner */}
           <div className="pt-1">
             <div className={`p-2 rounded-xl flex justify-between items-center font-bold ${
-              finalSupplierBalance <= 0
+              dueAmount <= 0
                 ? 'bg-emerald-50 text-[#00783C]'
                 : 'bg-[#FFF7ED] text-[#C2410C]'
             }`}>
-              <span className="text-xs">
-                {finalSupplierBalance < 0 ? 'Supplier Advance Balance' : 'Due Amount'}
-              </span>
-              <span className="text-xs sm:text-sm">
-                {finalSupplierBalance < 0
-                  ? `₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')}`
-                  : `₹ ${Math.round(dueAmount).toLocaleString('en-IN')}`}
-              </span>
+              <span className="text-xs">Due on this bill</span>
+              <span className="text-xs sm:text-sm">₹ {formatAmount(dueAmount)}</span>
             </div>
           </div>
         </div>
@@ -162,15 +154,15 @@ export default function PurchaseSummaryCards({
             <span className="font-normal">Previous Balance</span>
             <span className={`font-bold ${prevDue < 0 ? 'text-[#00783C]' : 'text-gray-900'}`}>
               {prevDue < 0
-                ? `-₹ ${Math.round(Math.abs(prevDue)).toLocaleString('en-IN')} (Advance)`
-                : `₹ ${Math.round(prevDue).toLocaleString('en-IN')}`}
+                ? `-₹ ${formatAmount(Math.abs(prevDue))} (Advance)`
+                : `₹ ${formatAmount(prevDue)}`}
             </span>
           </div>
 
           <div className="flex justify-between items-center text-gray-600">
             <span className="font-normal">Purchase Bill Added</span>
             <span className="font-bold text-amber-600">
-              + ₹ {Math.round(totalInvoiceAmount).toLocaleString('en-IN')}
+              + ₹ {formatAmount(totalInvoiceAmount)}
             </span>
           </div>
 
@@ -178,7 +170,7 @@ export default function PurchaseSummaryCards({
             <div className="flex justify-between items-center text-gray-600">
               <span className="font-normal">Payment Deducted</span>
               <span className="font-bold text-[#00783C]">
-                - ₹ {Math.round(paidVal).toLocaleString('en-IN')}
+                - ₹ {formatAmount(paidVal)}
               </span>
             </div>
           )}
@@ -189,8 +181,8 @@ export default function PurchaseSummaryCards({
               {finalSupplierBalance === 0
                 ? '₹ 0'
                 : finalSupplierBalance < 0
-                ? `-₹ ${Math.round(Math.abs(finalSupplierBalance)).toLocaleString('en-IN')} (Advance)`
-                : `₹ ${Math.round(finalSupplierBalance).toLocaleString('en-IN')}`}
+                ? `-₹ ${formatAmount(Math.abs(finalSupplierBalance))} (Advance)`
+                : `₹ ${formatAmount(finalSupplierBalance)}`}
             </span>
           </div>
 
@@ -230,7 +222,8 @@ export default function PurchaseSummaryCards({
             recentPurchases.slice(0, 3).map((pur) => {
               const purNo = pur.purchaseNumber || pur.supplierInvoiceNumber || 'INV';
               const sName = pur.supplierId?.name || pur.supplierId?.companyName || pur.supplierName || 'Supplier';
-              const totAmt = Number(pur.totalAmount || pur.invoiceAmount || 0);
+              // The purchase API returns totalInvoiceAmount; older fields are kept as fallbacks only
+              const totAmt = Number(pur.totalInvoiceAmount ?? pur.totalAmount ?? pur.invoiceAmount ?? 0);
               const pStatus = pur.paymentStatus || (Number(pur.dueAmount || 0) <= 0 ? 'Paid' : Number(pur.paidAmount || 0) > 0 ? 'Partial' : 'Unpaid');
               const dateStr = formatDateDisplay(pur.purchaseDate || pur.createdAt);
 
@@ -248,7 +241,7 @@ export default function PurchaseSummaryCards({
                         ? 'bg-amber-50 text-amber-700 border border-amber-200'
                         : 'bg-red-50 text-red-600 border border-red-200'
                     }`}>
-                      ₹{totAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })} {isPaid ? 'Paid' : isPartial ? 'Partial' : 'Unpaid'}
+                      ₹{formatAmount(totAmt)} {isPaid ? 'Paid' : isPartial ? 'Partial' : 'Unpaid'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-gray-500">

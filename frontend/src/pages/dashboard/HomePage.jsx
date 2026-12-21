@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useOutletContext, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, Tag } from 'lucide-react';
 import Card from '../../components/ui/Card';
@@ -10,15 +10,18 @@ import TodaySummary from '../../components/dashboard/TodaySummary';
 import RecentBills from '../../components/dashboard/RecentBills';
 import LowStockProducts from '../../components/dashboard/LowStockProducts';
 import ShopDiscountModal from '../../components/settings/ShopDiscountModal';
+import { isShopDiscountActive } from '../../utils/pricing';
 import StockAlertsModal from '../../components/dashboard/StockAlertsModal';
 import { dashboardService } from '../../services/dashboardService';
 import { subscriptionService } from '../../services/subscriptionService';
+import { useT } from '../../i18n';
 
 export default function HomePage() {
-  const navigate = useNavigate();
   const outletContext = useOutletContext();
   const onQuickAddProduct = outletContext?.onQuickAddProduct;
-  const isBillingOpen = outletContext?.isBillingOpen;
+  // Billing Desk: while the billing drawer is open, only the products are shown beside it
+  const isBillingOpen = Boolean(outletContext?.isBillingOpen);
+  const t = useT();
 
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
@@ -44,8 +47,9 @@ export default function HomePage() {
   const dashboardData = dashboardApi?.data || dashboardApi;
   const stockAlerts = dashboardData?.stockAlerts || { totalAlerts: 0, lowStock: 0, outOfStock: 0, expiryAlerts: 0, expiredProducts: 0 };
   const shopDiscount = dashboardData?.shopDiscount;
+  const shopDiscountActive = isShopDiscountActive(shopDiscount);
 
-  const discountLabel = shopDiscount?.isEnabled
+  const discountLabel = shopDiscountActive
     ? shopDiscount.discountType === 'percentage'
       ? `Flat ${shopDiscount.discountValue}% OFF Active`
       : `Flat ₹${shopDiscount.discountValue} OFF Active`
@@ -60,8 +64,9 @@ export default function HomePage() {
         hasActiveSub={hasActiveSub}
       />
 
-      {/* 2. Bottom Dashboard Summary Cards Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+      {/* 2. Bottom Dashboard Summary Cards Grid (Dashboard only, not on the Billing Desk) */}
+      {!isBillingOpen && (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5" data-testid="dashboard-summary">
         {/* Today's Summary Card */}
         <div className="lg:col-span-5 flex flex-col">
           <TodaySummary summaryData={dashboardData?.todaySummary} />
@@ -78,7 +83,7 @@ export default function HomePage() {
 
           {/* Stock Alerts Card */}
           <Card
-            title="Stock Alerts"
+            title={t('dashboard.stockAlerts')}
             icon={Bell}
             action={
               <Badge variant={stockAlerts.totalAlerts > 0 ? 'warning' : 'success'}>
@@ -114,7 +119,7 @@ export default function HomePage() {
                 className="w-full"
                 onClick={() => setIsAlertsModalOpen(true)}
               >
-                View All Alerts
+                {t('dashboard.viewAllAlerts')}
               </Button>
             </div>
           </Card>
@@ -127,7 +132,7 @@ export default function HomePage() {
                   <Tag className="w-4 h-4 fill-emerald-600/20" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="helper-text text-[10px] uppercase font-bold block text-slate-400">Shop Discount</span>
+                  <span className="helper-text text-[10px] uppercase font-bold block text-slate-400">{t('dashboard.shopDiscount')}</span>
                   <span className="font-extrabold text-slate-900 text-xs block truncate">{discountLabel}</span>
                 </div>
               </div>
@@ -137,12 +142,13 @@ export default function HomePage() {
                 className="text-emerald-700 hover:text-emerald-800 hover:bg-emerald-100/50 text-xs shrink-0 px-2"
                 onClick={() => setIsDiscountModalOpen(true)}
               >
-                Manage
+                {t('dashboard.manage')}
               </Button>
             </div>
           </Card>
         </div>
       </div>
+      )}
 
       {/* Modals */}
       <ShopDiscountModal

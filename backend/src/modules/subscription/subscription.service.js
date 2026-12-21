@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { SubscriptionPlan } from './subscriptionPlan.model.js';
 import { UserSubscription } from './userSubscription.model.js';
 import { PaymentOrder } from './paymentOrder.model.js';
@@ -9,7 +10,10 @@ import { razorpayService } from './razorpay.service.js';
 import { SystemSetting } from '../admin/models/systemSetting.model.js';
 import { getOrCreateSubscriptionSettings } from '../admin/services/admin.service.js';
 import { SubscriptionHistory } from '../admin/models/subscriptionHistory.model.js';
+import { redisService } from '../../services/redis.service.js';
+import { envConfig } from '../../config/env.config.js';
 import { logger } from '../../config/logger.config.js';
+import { isTransactionUnsupportedError } from '../../utils/transaction.utils.js';
 
 export const subscriptionService = {
   async seedInitialPlans() {
@@ -82,6 +86,7 @@ export const subscriptionService = {
         return {
           hasActiveSubscription: true,
           subscriptionStatus: 'SUBSCRIPTION_ACTIVE',
+          subscriptionType: 'ADMIN_GRANTED',
           status: 'ACTIVE',
           isTrial: false,
           isExpired: false,
@@ -99,6 +104,7 @@ export const subscriptionService = {
       return {
         hasActiveSubscription: false,
         subscriptionStatus: 'TRIAL_EXPIRED',
+        subscriptionType: null,
         status: 'EXPIRED',
         isTrial: true,
         isExpired: true,
@@ -113,10 +119,33 @@ export const subscriptionService = {
       };
     }
 
-    const isTrial =
-      sub.paymentStatus === 'DEMO' ||
-      sub.couponCode === 'DEMO' ||
-      (sub.planCode === 'FERTILIZER_ERP' && Number(sub.amountPaid || 0) === 0);
+    // 1. Determine explicit or resolved subscriptionType
+    let subscriptionType = sub.subscriptionType || null;
+    let isTrial = false;
+
+    if (subscriptionType) {
+      // Explicit subscriptionType is the source of truth
+      isTrial = subscriptionType === 'SYSTEM_TRIAL';
+    } else {
+      // 2. Safe deterministic fallback for legacy documents without subscriptionType
+      if (sub.paymentStatus === 'SUCCESS' || Number(sub.amountPaid || 0) > 0 || sub.razorpayPaymentId) {
+        subscriptionType = 'PAID';
+        isTrial = false;
+      } else if (sub.paymentStatus === 'ADMIN_GRANTED' || (sub.activatedByAdmin === true && sub.paymentStatus !== 'DEMO')) {
+        subscriptionType = 'ADMIN_GRANTED';
+        isTrial = false;
+      } else if (sub.paymentStatus === 'DEMO' && sub.activatedByAdmin === true) {
+        subscriptionType = 'DEMO';
+        isTrial = false;
+      } else if (sub.paymentStatus === 'DEMO' && !sub.activatedByAdmin) {
+        subscriptionType = 'SYSTEM_TRIAL';
+        isTrial = true;
+      } else {
+        // Unknown / ambiguous legacy records default to isTrial = false
+        subscriptionType = null;
+        isTrial = false;
+      }
+    }
 
     // Trial timestamps (Dynamic from stored subscription document)
     let trialStartedAt = sub.trialStartedAt || sub.startDate || sub.createdAt || now;
@@ -126,7 +155,9 @@ export const subscriptionService = {
       trialExpiresAt = sub.expiryDate || trialStartedAt;
     }
 
-    const effectiveExpiry = isTrial && trialExpiresAt ? new Date(trialExpiresAt) : (sub.expiryDate ? new Date(sub.expiryDate) : new Date(now));
+    const effectiveExpiry = isTrial && trialExpiresAt
+      ? new Date(trialExpiresAt)
+      : (sub.expiryDate ? new Date(sub.expiryDate) : new Date(now));
     const isExpired = now.getTime() >= effectiveExpiry.getTime();
 
     let subscriptionStatus = 'TRIAL_ACTIVE';
@@ -156,6 +187,7 @@ export const subscriptionService = {
     return {
       hasActiveSubscription,
       subscriptionStatus,
+      subscriptionType,
       status,
       isTrial,
       isExpired,
@@ -171,7 +203,16 @@ export const subscriptionService = {
     };
   },
 
-  async getUserSubscription(userId) {
+  async invalidateSubscriptionCache(userId) {
+    if (!userId) return;
+    try {
+      await redisService.del(`cache:sub:${userId.toString()}`);
+    } catch (err) {
+      logger.debug(`[Subscription Cache] Invalidation error for user ${userId}: ${err?.message}`);
+    }
+  },
+
+  async getUserSubscription(userId, existingUser = null) {
     if (!userId) {
       return {
         hasActiveSubscription: false,
@@ -180,41 +221,62 @@ export const subscriptionService = {
       };
     }
 
-    const { User } = await import('../auth/user.model.js');
-    const user = await User.findById(userId).lean().exec();
-    let sub = await UserSubscription.findOne({ userId }).populate('planId');
-
+    const userIdStr = userId.toString();
+    const cacheKey = `cache:sub:${userIdStr}`;
     const now = new Date();
+
+    // 1. Try Redis short-lived cache
+    try {
+      const cached = await redisService.get(cacheKey);
+      if (cached && typeof cached === 'object') {
+        const userRole = existingUser?.role || cached.userRole;
+        const userObj = existingUser || (userRole ? { role: userRole } : null);
+        const evaluated = this.evaluateSubscription(cached.sub, userObj, now);
+
+        // Stale Cache Defense: If cached subscription is now expired or not active,
+        // invalidate the cache immediately so it never grants unauthorized access
+        if (!evaluated.hasActiveSubscription) {
+          await redisService.del(cacheKey);
+        }
+        return evaluated;
+      }
+    } catch (cacheErr) {
+      logger.debug(`[Subscription Cache] Cache read error for ${userIdStr}: ${cacheErr?.message}`);
+    }
+
+    // 2. Cache Miss or Fallback - query DB with .lean() and minimal fields
+    let user = existingUser;
+    if (!user) {
+      let userQuery = User.findById(userId);
+      if (userQuery && typeof userQuery.select === 'function') {
+        userQuery = userQuery.select('_id role ownerName email mobile');
+      }
+      if (userQuery && typeof userQuery.lean === 'function') {
+        userQuery = userQuery.lean();
+      }
+      user = await userQuery;
+    }
+
+    let subQuery = UserSubscription.findOne({ userId });
+    if (subQuery && typeof subQuery.select === 'function') {
+      subQuery = subQuery.select('-__v');
+    }
+    if (subQuery && typeof subQuery.lean === 'function') {
+      subQuery = subQuery.lean();
+    }
+    const sub = await subQuery;
+
     const evaluated = this.evaluateSubscription(sub, user, now);
 
-    // If sub exists, ensure DB consistency
-    if (sub) {
-      let needsSave = false;
-      if (sub.status !== evaluated.status) {
-        sub.status = evaluated.status;
-        needsSave = true;
-      }
-      if (sub.subscriptionStatus !== evaluated.subscriptionStatus) {
-        sub.subscriptionStatus = evaluated.subscriptionStatus;
-        needsSave = true;
-      }
-      if (evaluated.isTrial) {
-        if (!sub.trialStartedAt && evaluated.trialStartedAt) {
-          sub.trialStartedAt = evaluated.trialStartedAt;
-          needsSave = true;
-        }
-        if (!sub.trialExpiresAt && evaluated.trialExpiresAt) {
-          sub.trialExpiresAt = evaluated.trialExpiresAt;
-          needsSave = true;
-        }
-        if (sub.expiryDate && evaluated.expiryDate && sub.expiryDate.getTime() !== evaluated.expiryDate.getTime()) {
-          sub.expiryDate = evaluated.expiryDate;
-          needsSave = true;
-        }
-      }
-      if (needsSave) {
-        await sub.save();
-      }
+    // GET Request Safety: No database writes (sub.save) during read-only evaluations.
+    // Evaluated object dynamically calculates accurate status without mutating database on read.
+
+    // 3. Cache in Redis with short TTL (60s for active, 30s for expired/not found)
+    try {
+      const ttl = evaluated.hasActiveSubscription ? 60 : 30;
+      await redisService.set(cacheKey, { sub, userRole: user?.role }, ttl);
+    } catch (cacheSetErr) {
+      logger.debug(`[Subscription Cache] Cache write error for ${userIdStr}: ${cacheSetErr?.message}`);
     }
 
     return evaluated;
@@ -251,48 +313,95 @@ export const subscriptionService = {
    * Create Razorpay Order & Save PaymentOrder in Database (Server Source of Truth)
    */
   async createRazorpayOrder(userId, { planCode, couponCode }) {
+    if (!userId) {
+      throw new AppError('Authentication required.', HTTP_STATUS.UNAUTHORIZED);
+    }
     const config = await this.getSubscriptionConfig();
     if (!config.isSubscriptionSystemActive) {
       throw new AppError('Subscriptions are temporarily unavailable.', HTTP_STATUS.BAD_REQUEST);
     }
 
-    let plan = config.plans.find((p) => p.code.toUpperCase() === String(planCode || '').toUpperCase());
-    if (!plan && config.plans.length > 0) {
-      if (planCode?.toUpperCase() === 'STARTER') plan = config.plans[0];
-      else if (planCode?.toUpperCase() === 'PROFESSIONAL') plan = config.plans[1] || config.plans[0];
-      else if (planCode?.toUpperCase() === 'PREMIUM') plan = config.plans[config.plans.length - 1];
-      else plan = config.plans[0];
+    if (!planCode || typeof planCode !== 'string' || !planCode.trim()) {
+      throw new AppError('Subscription plan code is required.', HTTP_STATUS.BAD_REQUEST);
     }
 
+    const cleanPlanCode = planCode.trim().toUpperCase();
+    const plan = config.plans.find((p) => p.code.toUpperCase() === cleanPlanCode);
+
     if (!plan) {
-      throw new AppError('Subscription plan not found or disabled.', HTTP_STATUS.NOT_FOUND);
+      throw new AppError(`Invalid subscription plan code: '${planCode}'. Please select a valid plan.`, HTTP_STATUS.BAD_REQUEST);
     }
 
     const basePrice = plan.price;
     const { finalAmount, discountAmount, coupon } = await this.validateCoupon(couponCode, basePrice);
 
-    const orderData = await razorpayService.createOrder({
-      amountInRupees: finalAmount,
-      receipt: `sub_${userId.toString().slice(-6)}_${Date.now()}`,
-      notes: {
-        userId: userId.toString(),
-        planCode: plan.code,
-        couponCode: coupon ? coupon.code : '',
-      },
-    });
+    let couponReserved = false;
+    let reservedCouponCode = null;
+    // Atomic coupon slot reservation if maxUses is defined
+    if (coupon && coupon.maxUses !== null && coupon.maxUses !== undefined) {
+      const reserved = await Coupon.findOneAndUpdate(
+        {
+          code: coupon.code,
+          isActive: true,
+          $or: [{ maxUses: null }, { $expr: { $lt: ['$usedCount', '$maxUses'] } }],
+        },
+        { $inc: { usedCount: 1 } },
+        { returnDocument: 'after' }
+      );
 
-    // Persist PaymentOrder in Database as Server Source of Truth
-    await PaymentOrder.create({
-      userId,
-      razorpayOrderId: orderData.orderId,
-      planCode: plan.code,
-      planName: plan.name,
-      months: plan.months || 1,
-      amount: finalAmount,
-      currency: orderData.currency || 'INR',
-      couponCode: coupon ? coupon.code : null,
-      status: 'CREATED',
-    });
+      if (!reserved) {
+        throw new AppError('Coupon code limit reached', HTTP_STATUS.BAD_REQUEST);
+      }
+      couponReserved = true;
+      reservedCouponCode = coupon.code;
+    }
+
+    let orderData;
+    let paymentOrder;
+    try {
+      orderData = await razorpayService.createOrder({
+        amountInRupees: finalAmount,
+        receipt: `sub_${userId.toString().slice(-6)}_${Date.now()}`,
+        notes: {
+          userId: userId.toString(),
+          planCode: plan.code,
+          couponCode: coupon ? coupon.code : '',
+        },
+      });
+
+      // The signature later proves which order was paid, so the order itself must carry our amount
+      if (Number(orderData.amount) !== Math.round(finalAmount * 100) || (orderData.currency || 'INR') !== 'INR') {
+        throw new AppError('Payment gateway returned an unexpected order amount. Please try again.', HTTP_STATUS.SERVICE_UNAVAILABLE);
+      }
+
+      // Persist PaymentOrder in Database as Server Source of Truth
+      paymentOrder = await PaymentOrder.create({
+        userId,
+        razorpayOrderId: orderData.orderId,
+        planCode: plan.code,
+        planName: plan.name,
+        months: plan.months || 1,
+        amount: finalAmount,
+        currency: orderData.currency || 'INR',
+        couponCode: coupon ? coupon.code : null,
+        couponReserved,
+        status: 'CREATED',
+      });
+    } catch (orderErr) {
+      if (paymentOrder && paymentOrder._id) {
+        await this.releaseOrderCouponReservation({ _id: paymentOrder._id });
+      } else if (couponReserved && reservedCouponCode) {
+        try {
+          await Coupon.updateOne(
+            { code: reservedCouponCode, usedCount: { $gt: 0 } },
+            { $inc: { usedCount: -1 } }
+          );
+        } catch (_rollErr) {
+          logger.error(`Failed to rollback coupon reservation for ${reservedCouponCode}: ${_rollErr.message}`);
+        }
+      }
+      throw orderErr;
+    }
 
     return {
       orderId: orderData.orderId,
@@ -311,9 +420,78 @@ export const subscriptionService = {
   },
 
   /**
-   * Internal Core Idempotent Payment Fulfillment Helper
+   * Atomically release coupon reservation for a PaymentOrder.
+   * Guarantees at-most-once release:
+   * 1. Atomically transitions couponReserved: true -> false
+   * 2. Strictly enforces order status is NOT 'PAID' or 'SUCCESS' (protects paid orders)
+   * 3. Decrements Coupon.usedCount only if the atomic transition succeeded.
    */
-  async fulfillSubscriptionPayment({ razorpayOrderId, razorpayPaymentId = null, razorpaySignature = null, source = 'ONLINE_PAYMENT' }) {
+  async releaseOrderCouponReservation(orderQuery) {
+    if (!orderQuery) return false;
+
+    const filter = {
+      ...(typeof orderQuery === 'string' ? { razorpayOrderId: orderQuery } : orderQuery),
+      couponReserved: true,
+      status: { $nin: ['PAID', 'SUCCESS'] },
+    };
+
+    // Atomic conditional transition: couponReserved true -> false
+    const transitionedOrder = await PaymentOrder.findOneAndUpdate(
+      filter,
+      { $set: { couponReserved: false } },
+      { returnDocument: 'before' } // returns document BEFORE update
+    );
+
+    if (transitionedOrder && transitionedOrder.couponCode) {
+      try {
+        await Coupon.updateOne(
+          { code: transitionedOrder.couponCode, usedCount: { $gt: 0 } },
+          { $inc: { usedCount: -1 } }
+        );
+        logger.info(`🎟️ Successfully released coupon reservation for ${transitionedOrder.couponCode} on order ${transitionedOrder.razorpayOrderId || transitionedOrder._id}`);
+        return true;
+      } catch (err) {
+        logger.error(`Failed to decrement coupon usedCount on release: ${err.message}`);
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Compare a payment reported by Razorpay with the order this server created.
+   * Throws unless the status, currency and amount all match.
+   */
+  assertPaymentMatchesOrder(order, payment, allowedStatuses = ['captured']) {
+    const expectedPaise = Math.round(Number(order.amount) * 100);
+    const amount = Number(payment?.amount);
+    const fee = Number(payment?.fee) || 0;
+    // When the customer bears the gateway fee, Razorpay reports order amount + fee.
+    const amountMatches = amount === expectedPaise || (fee > 0 && amount - fee === expectedPaise);
+    const currencyMatches = String(payment?.currency || '').toUpperCase() === String(order.currency || 'INR').toUpperCase();
+
+    if (!allowedStatuses.includes(payment?.status) || !currencyMatches || !amountMatches) {
+      logger.error(
+        `❌ Security Violation: Razorpay payment ${payment?.id} does not match order ${order.razorpayOrderId} ` +
+        `(status: ${payment?.status}, currency: ${payment?.currency}, amount: ${payment?.amount}, expected: ${expectedPaise})`
+      );
+      throw new AppError('Payment details do not match the subscription order.', HTTP_STATUS.BAD_REQUEST);
+    }
+  },
+
+  /**
+   * Internal Core Idempotent Payment Fulfillment Helper
+   *
+   * One paid order extends the subscription exactly once. The order ID is added to
+   * UserSubscription.appliedOrderIds in the same atomic write that moves the expiry date,
+   * so repeated, concurrent and interrupted calls can never extend it a second time.
+   * Callers must already have verified the payment with Razorpay.
+   */
+  async fulfillSubscriptionPayment({
+    razorpayOrderId,
+    razorpayPaymentId = null,
+    razorpaySignature = null,
+    expectedUserId = null,
+  }) {
     if (!razorpayOrderId) {
       throw new AppError('Razorpay order ID is required for payment fulfillment.', HTTP_STATUS.BAD_REQUEST);
     }
@@ -324,142 +502,220 @@ export const subscriptionService = {
       throw new AppError('Payment order record not found.', HTTP_STATUS.NOT_FOUND);
     }
 
-    // Idempotency Check 1: If Order is ALREADY PAID, return existing active user subscription
-    if (order.status === 'PAID') {
-      logger.info(`ℹ️ Payment Fulfillment: Order ${razorpayOrderId} is already marked PAID. Returning subscription.`);
-      const existingSub = await UserSubscription.findOne({ userId: order.userId });
-      return existingSub;
+    // Risk 1: Payment ownership verification
+    if (expectedUserId && order.userId.toString() !== expectedUserId.toString()) {
+      logger.error(`❌ Security Violation: User ${expectedUserId} attempted to fulfill order ${razorpayOrderId} belonging to user ${order.userId}`);
+      throw new AppError('Unauthorized: Payment order does not belong to the authenticated user.', HTTP_STATUS.FORBIDDEN);
     }
 
-    // Idempotency Check 2: If paymentId provided and already used on another user subscription
-    if (razorpayPaymentId) {
-      const existingPaymentSub = await UserSubscription.findOne({
-        razorpayPaymentId,
-        paymentStatus: 'SUCCESS',
-      });
-      if (existingPaymentSub) {
-        logger.info(`ℹ️ Payment Fulfillment: Payment ID ${razorpayPaymentId} already processed. Returning existing subscription.`);
-        return existingPaymentSub;
+    const alreadyUsedError = () =>
+      new AppError('This payment has already been used for another order.', HTTP_STATUS.CONFLICT);
+
+    // Core execution unit supporting both MongoDB Sessions/Transactions and Fallback
+    const executeFulfillmentWrites = async (session = null) => {
+      const sessOpt = session ? { session } : {};
+      const findSubscription = () => UserSubscription.findOne({ userId: order.userId }, null, sessOpt);
+
+      // 1. Claim the order, or find out what already happened to it
+      let currentOrder = await PaymentOrder.findOne({ _id: order._id }, null, sessOpt);
+
+      if (currentOrder.status === 'PAID' && currentOrder.fulfillmentState !== 'PENDING') {
+        const existingSub = await findSubscription();
+        // Orders paid before fulfillmentState existed count as used. The only safe recovery
+        // for them is an account that never received any subscription record.
+        if (existingSub || currentOrder.fulfillmentState === 'DONE') {
+          return existingSub;
+        }
       }
-    }
 
-    // Atomic State Transition CREATED -> PAID
-    const updatedOrder = await PaymentOrder.findOneAndUpdate(
-      { _id: order._id, status: { $ne: 'PAID' } },
-      {
-        $set: {
-          status: 'PAID',
-          razorpayPaymentId: razorpayPaymentId || order.razorpayPaymentId,
-          razorpaySignature: razorpaySignature || order.razorpaySignature,
-          paidAt: new Date(),
+      const paymentId = currentOrder.status === 'PAID'
+        ? currentOrder.razorpayPaymentId || razorpayPaymentId
+        : razorpayPaymentId;
+      if (!paymentId) {
+        throw new AppError('Razorpay payment ID is required for payment fulfillment.', HTTP_STATUS.BAD_REQUEST);
+      }
+
+      // A Razorpay payment can pay for one order only
+      const [otherOrder, otherSub] = [
+        await PaymentOrder.findOne({ razorpayPaymentId: paymentId, _id: { $ne: order._id } }, '_id', sessOpt).lean(),
+        await UserSubscription.findOne(
+          { razorpayPaymentId: paymentId, razorpayOrderId: { $ne: razorpayOrderId } },
+          '_id',
+          sessOpt
+        ).lean(),
+      ];
+      if (otherOrder || otherSub) {
+        logger.error(`❌ Security Violation: Razorpay Payment ID ${paymentId} is already used by another order (attempted on ${razorpayOrderId})`);
+        throw alreadyUsedError();
+      }
+
+      currentOrder = await PaymentOrder.findOneAndUpdate(
+        { _id: order._id, fulfillmentState: { $ne: 'DONE' } },
+        {
+          $set: {
+            status: 'PAID',
+            fulfillmentState: 'PENDING',
+            razorpayPaymentId: paymentId,
+            razorpaySignature: razorpaySignature || currentOrder.razorpaySignature,
+            paidAt: currentOrder.paidAt || new Date(),
+          },
         },
-      },
-      { new: true }
-    );
+        { ...sessOpt, returnDocument: 'after' }
+      );
+      if (!currentOrder) {
+        return await findSubscription();
+      }
 
-    if (!updatedOrder) {
-      // Concurrently updated by another request (e.g. webhook vs verify-payment race condition)
-      const existingSub = await UserSubscription.findOne({ userId: order.userId });
-      return existingSub;
-    }
+      // 2. Apply the order to the subscription exactly once
+      const monthsToAdd = currentOrder.months || 1;
+      let sub = null;
+      for (let attempt = 0; attempt < 10 && !sub; attempt += 1) {
+        const current = await findSubscription();
+        if (current?.appliedOrderIds?.includes(razorpayOrderId)) {
+          sub = current;
+          break;
+        }
 
-    // Renewal Expiry Date Calculation (Preserve remaining active days)
-    const now = new Date();
-    let sub = await UserSubscription.findOne({ userId: updatedOrder.userId });
-    const isCurrentActive = sub && sub.status === 'ACTIVE' && sub.expiryDate && new Date(sub.expiryDate) > now;
-    const baseDate = isCurrentActive ? new Date(sub.expiryDate) : now;
+        const now = new Date();
+        const isCurrentActive = current && current.status === 'ACTIVE' && current.expiryDate && new Date(current.expiryDate) > now;
+        const baseDate = isCurrentActive ? new Date(current.expiryDate) : currentOrder.paidAt;
 
-    // Safe Month Addition (Handles Jan 31 + 1 month -> Feb 28/29)
-    const monthsToAdd = updatedOrder.months || 1;
-    const expectedMonth = (baseDate.getMonth() + monthsToAdd) % 12;
-    const targetExpiryDate = new Date(baseDate.getTime());
-    targetExpiryDate.setMonth(targetExpiryDate.getMonth() + monthsToAdd);
-    if (targetExpiryDate.getMonth() !== expectedMonth) {
-      targetExpiryDate.setDate(0); // Adjust for month overflow
-    }
+        // Safe Month Addition (Handles Jan 31 + 1 month -> Feb 28/29)
+        const expectedMonth = (baseDate.getMonth() + monthsToAdd) % 12;
+        const targetExpiryDate = new Date(baseDate.getTime());
+        targetExpiryDate.setMonth(targetExpiryDate.getMonth() + monthsToAdd);
+        if (targetExpiryDate.getMonth() !== expectedMonth) {
+          targetExpiryDate.setDate(0); // Adjust for month overflow
+        }
 
-    const startDate = isCurrentActive ? sub.startDate : now;
-
-    if (sub) {
-      sub.planCode = updatedOrder.planCode;
-      sub.planName = updatedOrder.planName;
-      sub.status = 'ACTIVE';
-      sub.subscriptionStatus = 'SUBSCRIPTION_ACTIVE';
-      sub.startDate = startDate;
-      sub.expiryDate = targetExpiryDate;
-      sub.discountTokensTotal = (updatedOrder.months || 1) * 5;
-      sub.discountTokensRemaining = (updatedOrder.months || 1) * 5;
-      sub.couponCode = updatedOrder.couponCode;
-      sub.amountPaid = updatedOrder.amount;
-      sub.paymentStatus = 'SUCCESS';
-      sub.razorpayOrderId = updatedOrder.razorpayOrderId;
-      sub.razorpayPaymentId = razorpayPaymentId || sub.razorpayPaymentId;
-      sub.razorpaySignature = razorpaySignature || sub.razorpaySignature;
-      sub.activatedByAdmin = false;
-      sub.activationType = source;
-      await sub.save();
-    } else {
-      sub = await UserSubscription.create({
-        userId: updatedOrder.userId,
-        planCode: updatedOrder.planCode,
-        planName: updatedOrder.planName,
-        status: 'ACTIVE',
-        subscriptionStatus: 'SUBSCRIPTION_ACTIVE',
-        startDate,
-        expiryDate: targetExpiryDate,
-        discountTokensTotal: (updatedOrder.months || 1) * 5,
-        discountTokensRemaining: (updatedOrder.months || 1) * 5,
-        couponCode: updatedOrder.couponCode,
-        amountPaid: updatedOrder.amount,
-        paymentStatus: 'SUCCESS',
-        razorpayOrderId: updatedOrder.razorpayOrderId,
-        razorpayPaymentId: razorpayPaymentId || null,
-        razorpaySignature: razorpaySignature || null,
-        activatedByAdmin: false,
-        activationType: source,
-      });
-    }
-
-    // Record Online Payment History Record
-    try {
-      const existingHistory = await SubscriptionHistory.findOne({
-        $or: [{ razorpayPaymentId }, { razorpayOrderId: updatedOrder.razorpayOrderId }],
-      });
-
-      if (!existingHistory) {
-        const user = await User.findById(updatedOrder.userId).lean();
-        await SubscriptionHistory.create({
-          userId: updatedOrder.userId,
-          userName: user?.ownerName || 'User',
-          userMobile: user?.mobile || '',
-          planCode: updatedOrder.planCode,
-          planName: updatedOrder.planName,
-          durationLabel: `${updatedOrder.months} Month${updatedOrder.months > 1 ? 's' : ''}`,
-          durationMonths: updatedOrder.months,
-          durationDays: updatedOrder.months * 30,
-          startDate,
+        const fields = {
+          subscriptionType: 'PAID',
+          planCode: currentOrder.planCode,
+          planName: currentOrder.planName,
+          status: 'ACTIVE',
+          subscriptionStatus: 'SUBSCRIPTION_ACTIVE',
+          startDate: isCurrentActive ? current.startDate : currentOrder.paidAt,
           expiryDate: targetExpiryDate,
-          amountPaid: updatedOrder.amount,
-          source,
+          discountTokensTotal: monthsToAdd * 5,
+          discountTokensRemaining: monthsToAdd * 5,
+          couponCode: currentOrder.couponCode,
+          amountPaid: currentOrder.amount,
           paymentStatus: 'SUCCESS',
-          reason: `Online Subscription Purchase (${updatedOrder.planCode})`,
-        });
-      }
-    } catch (histErr) {
-      logger.error(`Failed to record SubscriptionHistory entry: ${histErr.message}`);
-    }
+          razorpayOrderId,
+          razorpayPaymentId: paymentId,
+          razorpaySignature: currentOrder.razorpaySignature,
+          activatedByAdmin: false,
+          activationType: 'ONLINE_PAYMENT',
+        };
 
-    // Increment Coupon usedCount if applicable
-    if (updatedOrder.couponCode) {
+        if (current) {
+          // Matches only if nobody changed the subscription since it was read; otherwise re-read
+          sub = await UserSubscription.findOneAndUpdate(
+            {
+              _id: current._id,
+              appliedOrderIds: { $ne: razorpayOrderId },
+              expiryDate: current.expiryDate,
+              status: current.status,
+            },
+            { $set: fields, $push: { appliedOrderIds: razorpayOrderId } },
+            { ...sessOpt, returnDocument: 'after', runValidators: true }
+          );
+        } else {
+          [sub] = await UserSubscription.create(
+            [{ userId: currentOrder.userId, ...fields, appliedOrderIds: [razorpayOrderId] }],
+            sessOpt
+          );
+        }
+      }
+      if (!sub) {
+        throw new AppError('Subscription is being updated. Please try again.', HTTP_STATUS.CONFLICT);
+      }
+
+      // 3. Record Online SubscriptionHistory Record (Deduplicated)
+      const existingHistory = await SubscriptionHistory.findOne({ razorpayOrderId }, '_id', sessOpt).lean();
+      if (!existingHistory) {
+        const user = await User.findById(currentOrder.userId, 'ownerName mobile', sessOpt).lean();
+        await SubscriptionHistory.create(
+          [{
+            userId: currentOrder.userId,
+            userName: user?.ownerName || 'User',
+            userMobile: user?.mobile || '',
+            planCode: currentOrder.planCode,
+            planName: currentOrder.planName,
+            durationLabel: `${monthsToAdd} Month${monthsToAdd > 1 ? 's' : ''}`,
+            durationMonths: monthsToAdd,
+            durationDays: monthsToAdd * 30,
+            startDate: sub.startDate,
+            expiryDate: sub.expiryDate,
+            amountPaid: currentOrder.amount,
+            source: 'ONLINE_PAYMENT',
+            paymentStatus: 'SUCCESS',
+            reason: `Online Subscription Purchase (${currentOrder.planCode})`,
+            razorpayOrderId,
+            razorpayPaymentId: paymentId,
+          }],
+          sessOpt
+        );
+      }
+
+      // 4. Close the order. Only the call that closes it counts the coupon.
+      const closedOrder = await PaymentOrder.findOneAndUpdate(
+        { _id: order._id, fulfillmentState: 'PENDING' },
+        { $set: { fulfillmentState: 'DONE', fulfilledAt: new Date() } },
+        { ...sessOpt, returnDocument: 'after' }
+      );
+
+      // 5. Increment Coupon usedCount if applicable and not pre-reserved
+      if (closedOrder?.couponCode && !closedOrder.couponReserved) {
+        await Coupon.updateOne(
+          {
+            code: closedOrder.couponCode,
+            $or: [{ maxUses: null }, { $expr: { $lt: ['$usedCount', '$maxUses'] } }],
+          },
+          { $inc: { usedCount: 1 } },
+          sessOpt
+        );
+      }
+
+      return sub;
+    };
+
+    const runFulfillment = async () => {
+      const session = await mongoose.startSession();
       try {
-        await Coupon.updateOne({ code: updatedOrder.couponCode }, { $inc: { usedCount: 1 } });
-      } catch (_cErr) {
-        logger.debug(`Could not update coupon count: ${_cErr?.message}`);
+        // withTransaction retries the write conflicts caused by webhook and browser arriving together
+        return await session.withTransaction(() => executeFulfillmentWrites(session));
+      } catch (txnErr) {
+        if (!isTransactionUnsupportedError(txnErr)) throw txnErr;
+        logger.debug('[fulfillSubscriptionPayment] MongoDB deployment does not support transactions. Executing recoverable idempotent flow.');
+        return await executeFulfillmentWrites(null);
+      } finally {
+        await session.endSession();
+      }
+    };
+
+    let finalSub;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        finalSub = await runFulfillment();
+        break;
+      } catch (err) {
+        if (err?.code === 11000 && err.keyPattern?.razorpayPaymentId) {
+          throw alreadyUsedError();
+        }
+        // Two first-time activations can both try to create the subscription: re-read and continue
+        if (err?.code === 11000 && attempt < 3) continue;
+        logger.error(`❌ Subscription payment fulfillment write error: ${err.message}`);
+        throw err;
       }
     }
 
-    logger.info(`✅ Successfully fulfilled subscription payment for User ${updatedOrder.userId} (Order: ${updatedOrder.razorpayOrderId}, Plan: ${updatedOrder.planCode})`);
-    return sub;
+    logger.info(`✅ Subscription payment fulfilled for User ${order.userId} (Order: ${razorpayOrderId}, Plan: ${order.planCode})`);
+
+    // Invalidate subscription cache for the user immediately on payment activation / renewal
+    await this.invalidateSubscriptionCache(order.userId);
+
+    return finalSub;
   },
 
   /**
@@ -469,8 +725,22 @@ export const subscriptionService = {
     userId,
     { razorpayOrderId, razorpayPaymentId, razorpaySignature }
   ) {
-    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    if (!userId) {
+      throw new AppError('Authentication required to verify payment.', HTTP_STATUS.UNAUTHORIZED);
+    }
+    if (![razorpayOrderId, razorpayPaymentId, razorpaySignature].every((v) => v && typeof v === 'string')) {
       throw new AppError('Missing required Razorpay payment parameters (orderId, paymentId, signature)', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const order = await PaymentOrder.findOne({ razorpayOrderId });
+    if (!order) {
+      throw new AppError('Payment order record not found.', HTTP_STATUS.NOT_FOUND);
+    }
+
+    // Risk 1: Payment ownership verification
+    if (order.userId.toString() !== userId.toString()) {
+      logger.error(`❌ Security Violation: User ${userId} attempted to verify order ${razorpayOrderId} belonging to user ${order.userId}`);
+      throw new AppError('Unauthorized: Payment order does not belong to the authenticated user.', HTTP_STATUS.FORBIDDEN);
     }
 
     const isValidSignature = razorpayService.verifySignature({
@@ -484,11 +754,26 @@ export const subscriptionService = {
       throw new AppError('Razorpay payment signature verification failed. Invalid security token.', HTTP_STATUS.BAD_REQUEST);
     }
 
+    // The signature proves Razorpay accepted this payment for this order. Also compare the live payment
+    // record when Razorpay is reachable, so refunded, failed or mismatching payments are refused.
+    if (order.status !== 'PAID') {
+      let payment = null;
+      try {
+        const paymentsRes = await razorpayService.getOrderPayments(razorpayOrderId);
+        payment = paymentsRes?.items?.find((p) => p.id === razorpayPaymentId) || null;
+      } catch (err) {
+        logger.warn(`[verifyPayment] Razorpay API unavailable for ${razorpayOrderId}, relying on signature: ${err.message}`);
+      }
+      if (payment) {
+        this.assertPaymentMatchesOrder(order, payment, ['captured', 'authorized']);
+      }
+    }
+
     return await this.fulfillSubscriptionPayment({
       razorpayOrderId,
       razorpayPaymentId,
       razorpaySignature,
-      source: 'ONLINE_PAYMENT',
+      expectedUserId: userId,
     });
   },
 
@@ -505,9 +790,11 @@ export const subscriptionService = {
       throw new AppError('Payment order not found for this user.', HTTP_STATUS.NOT_FOUND);
     }
 
-    // 1. If already PAID in DB, return success
+    // 1. If already PAID in DB, return success (finishing an interrupted activation if there is one)
     if (order.status === 'PAID') {
-      const activeSub = await UserSubscription.findOne({ userId });
+      const activeSub = order.fulfillmentState === 'PENDING'
+        ? await this.fulfillSubscriptionPayment({ razorpayOrderId, expectedUserId: userId })
+        : await UserSubscription.findOne({ userId });
       return { isPaid: true, status: 'PAID', subscription: activeSub };
     }
 
@@ -516,13 +803,13 @@ export const subscriptionService = {
       const razorpayOrder = await razorpayService.getOrderDetails(razorpayOrderId);
       if (razorpayOrder && razorpayOrder.status === 'paid') {
         const paymentsRes = await razorpayService.getOrderPayments(razorpayOrderId);
-        const capturedPayment = paymentsRes?.items?.find((p) => p.status === 'captured') || paymentsRes?.items?.[0];
-        const razorpayPaymentId = capturedPayment?.id || null;
+        const capturedPayment = paymentsRes?.items?.find((p) => p.status === 'captured');
+        this.assertPaymentMatchesOrder(order, capturedPayment);
 
         const activeSub = await this.fulfillSubscriptionPayment({
           razorpayOrderId,
-          razorpayPaymentId,
-          source: 'ONLINE_PAYMENT',
+          razorpayPaymentId: capturedPayment.id,
+          expectedUserId: userId,
         });
 
         return { isPaid: true, status: 'PAID', subscription: activeSub };
@@ -538,10 +825,30 @@ export const subscriptionService = {
    * Secure Razorpay Webhook Event Processing
    */
   async handleRazorpayWebhook(rawBody, signatureHeader) {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+    if (!signatureHeader) {
+      throw new AppError('Webhook signature header missing', HTTP_STATUS.BAD_REQUEST);
+    }
+
+    const isProduction = process.env.NODE_ENV === 'production' || envConfig.env === 'production' || process.env.APP_ENV === 'production';
+    const webhookSecret = envConfig.razorpay?.webhookSecret || process.env.RAZORPAY_WEBHOOK_SECRET;
+
     if (!webhookSecret) {
-      logger.error('❌ Webhook Processing Error: RAZORPAY_WEBHOOK_SECRET / RAZORPAY_KEY_SECRET missing in environment.');
+      if (isProduction) {
+        logger.error('❌ Security Violation: RAZORPAY_WEBHOOK_SECRET is required in production. Refusing fallback to API key secret.');
+        throw new AppError('Server misconfiguration: Dedicated RAZORPAY_WEBHOOK_SECRET is required in production.', HTTP_STATUS.INTERNAL_SERVER_ERROR);
+      }
+      logger.error('❌ Webhook Processing Error: RAZORPAY_WEBHOOK_SECRET missing in environment.');
       throw new AppError('Webhook secret unconfigured', HTTP_STATUS.INTERNAL_SERVER_ERROR);
+    }
+
+    if (isProduction && (
+      webhookSecret.toLowerCase().includes('dev_') ||
+      webhookSecret.toLowerCase().includes('placeholder') ||
+      webhookSecret.toLowerCase().includes('your_') ||
+      webhookSecret.length < 16
+    )) {
+      logger.error('❌ Security Violation: Production RAZORPAY_WEBHOOK_SECRET must not use a development placeholder.');
+      throw new AppError('Server misconfiguration: Dedicated production RAZORPAY_WEBHOOK_SECRET is required.', HTTP_STATUS.INTERNAL_SERVER_ERROR);
     }
 
     const isValidSignature = razorpayService.verifyWebhookSignature({
@@ -557,7 +864,7 @@ export const subscriptionService = {
 
     let payload;
     try {
-      payload = JSON.parse(rawBody.toString('utf-8'));
+      payload = typeof rawBody === 'string' ? JSON.parse(rawBody) : JSON.parse(rawBody.toString('utf-8'));
     } catch (_e) {
       throw new AppError('Invalid webhook JSON body', HTTP_STATUS.BAD_REQUEST);
     }
@@ -567,16 +874,29 @@ export const subscriptionService = {
 
     if (event === 'payment.captured' || event === 'order.paid') {
       const paymentEntity = payload.payload?.payment?.entity;
-      const razorpayOrderId = paymentEntity?.order_id;
+      const razorpayOrderId = paymentEntity?.order_id || payload.payload?.order?.entity?.id;
       const razorpayPaymentId = paymentEntity?.id;
 
       if (razorpayOrderId) {
         logger.info(`⚡ Processing Webhook Payment Fulfillment -> Order: ${razorpayOrderId}, Payment: ${razorpayPaymentId}`);
-        await this.fulfillSubscriptionPayment({
-          razorpayOrderId,
-          razorpayPaymentId,
-          source: 'ONLINE_PAYMENT',
-        });
+        const order = await PaymentOrder.findOne({ razorpayOrderId });
+        if (!order) {
+          throw new AppError('Payment order record not found.', HTTP_STATUS.NOT_FOUND);
+        }
+        this.assertPaymentMatchesOrder(order, paymentEntity);
+        await this.fulfillSubscriptionPayment({ razorpayOrderId, razorpayPaymentId });
+      }
+    } else if (event === 'payment.failed') {
+      const paymentEntity = payload.payload?.payment?.entity;
+      const razorpayOrderId = paymentEntity?.order_id;
+      if (razorpayOrderId) {
+        // Mark order as FAILED only if not already PAID
+        await PaymentOrder.updateOne(
+          { razorpayOrderId, status: { $nin: ['PAID', 'SUCCESS'] } },
+          { $set: { status: 'FAILED' } }
+        );
+        // Atomically release the coupon reservation (at most once; never releases if already PAID)
+        await this.releaseOrderCouponReservation({ razorpayOrderId });
       }
     }
 
@@ -604,6 +924,7 @@ export const subscriptionService = {
 
     let sub = await UserSubscription.findOne({ userId: targetUserId });
     if (sub) {
+      sub.subscriptionType = 'ADMIN_GRANTED';
       sub.planId = plan._id;
       sub.planCode = plan.code;
       sub.planName = plan.name;
@@ -614,6 +935,7 @@ export const subscriptionService = {
       sub.discountTokensTotal = tokenCount;
       sub.discountTokensRemaining = tokenCount;
       sub.amountPaid = 0;
+      sub.paymentStatus = 'ADMIN_GRANTED';
       sub.activatedByAdmin = true;
       sub.activationType = 'ADMIN_MANUAL';
       sub.activatedBy = adminUserId;
@@ -621,6 +943,7 @@ export const subscriptionService = {
     } else {
       sub = await UserSubscription.create({
         userId: targetUserId,
+        subscriptionType: 'ADMIN_GRANTED',
         planId: plan._id,
         planCode: plan.code,
         planName: plan.name,
@@ -631,11 +954,15 @@ export const subscriptionService = {
         discountTokensTotal: tokenCount,
         discountTokensRemaining: tokenCount,
         amountPaid: 0,
+        paymentStatus: 'ADMIN_GRANTED',
         activatedByAdmin: true,
         activationType: 'ADMIN_MANUAL',
         activatedBy: adminUserId,
       });
     }
+
+    // Invalidate subscription cache for target user immediately on admin activation
+    await this.invalidateSubscriptionCache(targetUserId);
 
     return sub;
   },
@@ -738,6 +1065,8 @@ export const subscriptionService = {
     demoReq.grantedAt = new Date();
     demoReq.adminNotes = adminNotes;
     await demoReq.save();
+
+    await this.invalidateSubscriptionCache(demoReq.userId);
 
     return demoReq;
   },

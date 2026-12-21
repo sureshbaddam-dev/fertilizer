@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm, Controller, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -14,6 +14,44 @@ import { toast } from '../../contexts/ToastContext';
 
 import { applySelectedImageMetadata } from '../../utils/imageMetadataHelper';
 import { toInputValue } from '../../utils/imageUtils';
+
+const buildProductFormDefaults = (editingProduct, initialName) => {
+  if (!editingProduct) {
+    return {
+      image: '',
+      name: initialName || '',
+      code: '',
+      barcode: '',
+      supplierId: '',
+      brandId: '',
+      categoryId: '',
+      unitId: '',
+      discount: '',
+      discountType: 'Percentage',
+      gstRate: '',
+      minStockAlert: '10',
+    };
+  }
+  return {
+    image: editingProduct.image || '',
+    name: editingProduct.name || '',
+    code: editingProduct.code || '',
+    barcode: editingProduct.barcode || '',
+    supplierId: editingProduct.supplierId?._id || editingProduct.supplierId || '',
+    brandId: editingProduct.brandId?._id || editingProduct.brandId || '',
+    categoryId: editingProduct.categoryId?._id || editingProduct.categoryId || '',
+    unitId:
+      editingProduct.defaultUnitId?._id ||
+      editingProduct.defaultUnitId ||
+      editingProduct.unitId?._id ||
+      editingProduct.unitId ||
+      '',
+    discount: toInputValue(editingProduct.discount),
+    discountType: editingProduct.discountType || 'Percentage',
+    gstRate: toInputValue(editingProduct.gstRate),
+    minStockAlert: toInputValue(editingProduct.minimumStockAlert || 10),
+  };
+};
 
 const ImageUploadControlled = ({ control, field, onSelectImageDetails }) => {
   const productName = useWatch({ control, name: 'name' });
@@ -52,6 +90,35 @@ export default function QuickAddProductDrawer({
   initialName = '',
   editingProduct = null,
 }) {
+  const isEditMode = Boolean(editingProduct);
+  const contentKey = editingProduct?._id || editingProduct?.id || `new-${initialName}`;
+
+  return (
+    <FormDrawer
+      isOpen={isOpen}
+      title={isEditMode ? '✏️ Edit Product' : '📦 Create New Product'}
+      description={isEditMode ? 'Update product details in master catalog' : 'Register a new product in master catalog'}
+      onClose={onClose}
+    >
+      {isOpen && (
+        <QuickAddProductDrawerBody
+          key={contentKey}
+          onClose={onClose}
+          onSuccess={onSuccess}
+          initialName={initialName}
+          editingProduct={editingProduct}
+        />
+      )}
+    </FormDrawer>
+  );
+}
+
+function QuickAddProductDrawerBody({
+  onClose,
+  onSuccess,
+  initialName = '',
+  editingProduct = null,
+}) {
   const queryClient = useQueryClient();
   const isEditMode = Boolean(editingProduct);
   const currentUser = authService.getCurrentUser();
@@ -65,10 +132,9 @@ export default function QuickAddProductDrawer({
   const { data: mastersData, isLoading: isMastersLoading } = useQuery({
     queryKey: ['masters-all', currentUserId],
     queryFn: masterService.getAllMasters,
-    enabled: Boolean(isOpen && currentUserId),
+    enabled: Boolean(currentUserId),
   });
 
-  const suppliers = mastersData?.data?.suppliers || [];
   const brands = mastersData?.data?.brands || [];
   const categories = mastersData?.data?.categories || [];
   const units = mastersData?.data?.units || [];
@@ -77,27 +143,13 @@ export default function QuickAddProductDrawer({
     register,
     handleSubmit,
     control,
-    watch,
     getValues,
     setValue,
     reset,
     formState: { errors },
   } = useForm({
     resolver: zodResolver(productSchema),
-    defaultValues: {
-      image: '',
-      name: initialName,
-      code: '',
-      barcode: '',
-      supplierId: '',
-      brandId: '',
-      categoryId: '',
-      unitId: '',
-      discount: '',
-      discountType: 'Percentage',
-      gstRate: '',
-      minStockAlert: '10',
-    },
+    defaultValues: buildProductFormDefaults(editingProduct, initialName),
   });
 
   const handleSharedImageSelect = (imgData) => {
@@ -111,52 +163,6 @@ export default function QuickAddProductDrawer({
       { currentName: currentTypedName }
     );
   };
-
-  // Pre-fill form when drawer opens or editingProduct / initialName changes
-  useEffect(() => {
-    if (!isOpen) return;
-
-    setUnmatchedBrand('');
-    setUnmatchedCategory('');
-    setUnmatchedUnit('');
-
-    if (editingProduct) {
-      const supplierIdVal = editingProduct.supplierId?._id || editingProduct.supplierId || '';
-      const brandIdVal = editingProduct.brandId?._id || editingProduct.brandId || '';
-      const categoryIdVal = editingProduct.categoryId?._id || editingProduct.categoryId || '';
-      const unitIdVal = editingProduct.defaultUnitId?._id || editingProduct.defaultUnitId || editingProduct.unitId?._id || editingProduct.unitId || '';
-
-      reset({
-        image: editingProduct.image || '',
-        name: editingProduct.name || '',
-        code: editingProduct.code || '',
-        barcode: editingProduct.barcode || '',
-        supplierId: supplierIdVal,
-        brandId: brandIdVal,
-        categoryId: categoryIdVal,
-        unitId: unitIdVal,
-        discount: toInputValue(editingProduct.discount),
-        discountType: editingProduct.discountType || 'Percentage',
-        gstRate: toInputValue(editingProduct.gstRate),
-        minStockAlert: toInputValue(editingProduct.minimumStockAlert || 10),
-      });
-    } else {
-      reset({
-        image: '',
-        name: initialName || '',
-        code: '',
-        barcode: '',
-        supplierId: '',
-        brandId: '',
-        categoryId: '',
-        unitId: '',
-        discount: '',
-        discountType: 'Percentage',
-        gstRate: '',
-        minStockAlert: '10',
-      });
-    }
-  }, [isOpen, editingProduct?._id, editingProduct?.id, initialName]);
 
   // Create Mutation
   const createMutation = useMutation({
@@ -292,12 +298,6 @@ export default function QuickAddProductDrawer({
   };
 
   return (
-    <FormDrawer
-      isOpen={isOpen}
-      title={isEditMode ? '✏️ Edit Product' : '📦 Create New Product'}
-      description={isEditMode ? 'Update product details in master catalog' : 'Register a new product in master catalog'}
-      onClose={onClose}
-    >
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-3.5 text-xs">
         {/* 1. Product Image Upload with Preview */}
         <Controller
@@ -546,6 +546,5 @@ export default function QuickAddProductDrawer({
           </button>
         </div>
       </form>
-    </FormDrawer>
   );
 }

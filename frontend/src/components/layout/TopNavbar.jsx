@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Bell, CheckCheck, Menu, Plus, Search, Store, MessageSquare, Megaphone, ChevronDown, ChevronRight, User, LogOut } from 'lucide-react';
+import { Bell, CheckCheck, Menu, Plus, Search, MessageSquare, Megaphone, ChevronDown, ChevronRight, User, LogOut, Users } from 'lucide-react';
 import BrandLogo from '../common/BrandLogo';
 import ProductAvatar from '../ui/ProductAvatar';
 import UserAvatar from '../ui/UserAvatar';
@@ -14,11 +14,15 @@ import { useAuth } from '../../contexts/AuthContext';
 import SubscriptionRequiredModal from '../common/SubscriptionRequiredModal';
 import { playNotificationChime } from '../../utils/soundEffects';
 import { formatRelativeTimeIST, formatISTDate, calculateRemainingDays, getTrialCountdown } from '../../utils/dateUtils';
+import { useT } from '../../i18n';
+import { getSalePrice } from '../../utils/productPrice';
+import { formatAmount } from '../../utils/money';
 
 const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements'];
 
-export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddProduct, isBillingOpen, onBlockNav }) {
+export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddProduct, onOpenCustomerSelection }) {
   const navigate = useNavigate();
+  const t = useT();
   const location = useLocation();
   const { settings } = useSettings();
   const { user: authUser, logout: authLogout } = useAuth();
@@ -41,7 +45,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const [readNotifIds, setReadNotifIds] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('vedixa_read_notifs') || '[]');
-    } catch (e) {
+    } catch (_e) {
       return [];
     }
   });
@@ -54,7 +58,6 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const notifRef = useRef(null);
   const profileRef = useRef(null);
   const topbarInputRef = useRef(null);
-  const prevUnreadCountRef = useRef(0);
 
   // Fetch Current Logged In User Profile
   const { data: userProfileRes } = useQuery({
@@ -94,19 +97,12 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     settings?.shopLogo ||
     '';
 
-  const getInitials = (name) => {
-    if (!name) return 'BS';
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + (parts[1]?.[0] || '')).toUpperCase();
-  };
-
-  const userInitials = getInitials(userName);
-
   const subData = subRes?.data || subRes || {};
   const hasActiveSub = subData?.hasActiveSubscription || false;
   const currentSub = subData?.subscription || null;
-  const isTrial = hasActiveSub && currentSub && (currentSub.paymentStatus === 'DEMO' || currentSub.couponCode === 'DEMO');
+  const isTrial = subData?.isTrial !== undefined
+    ? Boolean(subData.isTrial)
+    : (hasActiveSub && currentSub && (currentSub.subscriptionType === 'SYSTEM_TRIAL' || (currentSub.paymentStatus === 'DEMO' && !currentSub.activatedByAdmin)));
   const remainingDays = currentSub?.expiryDate ? calculateRemainingDays(currentSub.expiryDate) : 0;
   const trialCountdown = currentSub?.expiryDate ? getTrialCountdown(currentSub.expiryDate) : null;
   const planName = isTrial
@@ -117,7 +113,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const handleSignOut = async () => {
     try {
       await authLogout();
-    } catch (_err) {}
+    } catch (_err) {
+      /* ignore sign-out API errors and still navigate to login */
+    }
     navigate('/login', { replace: true });
   };
 
@@ -127,33 +125,6 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
       return;
     }
     onOpenNewBill?.();
-  };
-
-  // Web Audio Chime Helper (Plays only when Notification Sound = ON)
-  const playNotifSound = () => {
-    try {
-      const soundPref = localStorage.getItem(soundStorageKey) || 'ON';
-      if (soundPref !== 'ON') return;
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.15);
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.3);
-    } catch (e) {
-      // Browser autoplay restriction handled gracefully
-    }
   };
 
   useEffect(() => {
@@ -191,17 +162,21 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
   const searchResults = searchData?.data?.products || searchData?.products || [];
 
-  // Full System Notifications Query (Polls live every 60 seconds with 30s cache)
+  // Full System Notifications Query (Polls every 60s when tab is active and visible)
   const { data: notifData } = useQuery({
     queryKey: ['dashboard-notifications'],
     queryFn: () => dashboardService.getNotifications(),
     staleTime: 30 * 1000,
-    refetchInterval: 60 * 1000,
-    refetchOnWindowFocus: false,
+    refetchInterval: () => (typeof document !== 'undefined' && document.hidden ? false : 60 * 1000),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
 
   // Extract notifications array accurately from API response data
-  const rawNotifications = notifData?.data?.notifications || notifData?.notifications || [];
+  const rawNotifications = useMemo(
+    () => notifData?.data?.notifications || notifData?.notifications || [],
+    [notifData]
+  );
 
   const notificationsList = rawNotifications.map((n) => ({
     ...n,
@@ -273,7 +248,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     setReadNotifIds(nextIds);
     try {
       localStorage.setItem('vedixa_read_notifs', JSON.stringify(nextIds));
-    } catch (e) {}
+    } catch (_e) {
+      /* ignore localStorage quota/access error */
+    }
   };
 
   const handleMarkAllRead = () => {
@@ -281,7 +258,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
     setReadNotifIds(allIds);
     try {
       localStorage.setItem('vedixa_read_notifs', JSON.stringify(allIds));
-    } catch (e) {}
+    } catch (_e) {
+      /* ignore localStorage quota/access error */
+    }
   };
 
   const handleNotifClick = (notif) => {
@@ -361,7 +340,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                       {searchResults.map((product) => {
                         const companyName = product.brandId?.name || product.companyId?.name || 'Brand';
                         const unitName = product.defaultUnitId?.name || product.unitId?.name || '';
-                        const priceVal = Number(product.defaultSellingPrice || product.sellingPrice || 0);
+                        const { price: priceVal, batchNumber } = getSalePrice(product);
                         const stockVal = Number(product.totalStock || product.currentStock || 0);
 
                         return (
@@ -383,9 +362,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
                             <div className="shrink-0 text-right">
                               <span className="block font-mono text-xs font-bold text-emerald-700">
-                                ₹ {priceVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                ₹ {formatAmount(priceVal)}
                               </span>
-                              <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}</span>
+                              <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}{batchNumber ? ` • Batch: ${batchNumber}` : ''}</span>
                             </div>
                           </button>
                         );
@@ -417,11 +396,23 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
             <button
               type="button"
+              onClick={() => (onOpenCustomerSelection ? onOpenCustomerSelection() : navigate('/select-customer'))}
+              className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3.5 bg-white hover:bg-emerald-50 text-[#047857] border border-[#047857] rounded-[9px] text-xs font-bold transition-all shadow-2xs cursor-pointer"
+              title={t('dashboard.selectCustomerHint')}
+              aria-label={t('dashboard.selectCustomer')}
+              data-testid="open-customer-selection"
+            >
+              <Users className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{t('dashboard.selectCustomer')}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleNewBillClick}
               className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-[#047857] hover:bg-[#065f46] text-white rounded-[9px] text-xs font-bold transition-all shadow-2xs cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              <span>New Bill</span>
+              <span>{t('nav.newBill')}</span>
               <span className="hidden sm:inline text-[10px] opacity-80">(F2)</span>
             </button>
 
@@ -448,7 +439,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                   <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Bell className="w-4 h-4 text-[#047857]" />
-                      <h3 className="text-xs font-extrabold text-slate-900">Notifications</h3>
+                      <h3 className="text-xs font-extrabold text-slate-900">{t('nav.notifications')}</h3>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800">
                         {unreadNotifCount} New
                       </span>
@@ -712,7 +703,7 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                   {searchResults.map((product) => {
                     const companyName = product.brandId?.name || product.companyId?.name || 'Brand';
                     const unitName = product.defaultUnitId?.name || product.unitId?.name || '';
-                    const priceVal = Number(product.defaultSellingPrice || product.sellingPrice || 0);
+                    const { price: priceVal, batchNumber } = getSalePrice(product);
                     const stockVal = Number(product.totalStock || product.currentStock || 0);
 
                     return (
@@ -734,9 +725,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
 
                         <div className="shrink-0 text-right">
                           <span className="block font-mono text-xs font-bold text-emerald-700">
-                            ₹ {priceVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            ₹ {formatAmount(priceVal)}
                           </span>
-                          <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}</span>
+                          <span className="block text-[10px] text-slate-400 font-medium">Stock: {stockVal} {unitName}{batchNumber ? ` • Batch: ${batchNumber}` : ''}</span>
                         </div>
                       </button>
                     );

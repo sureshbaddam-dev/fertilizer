@@ -1,6 +1,7 @@
 import { Product } from '../models/product.model.js';
 import { ProductBatch } from '../models/productBatch.model.js';
 import { createBaseMasterRepository } from '../../../common/baseMaster.repository.js';
+import { requireUserId } from '../../../common/tenantScope.js';
 
 const baseRepo = createBaseMasterRepository(Product);
 
@@ -8,7 +9,7 @@ export const productRepository = {
   ...baseRepo,
 
   async findAllPopulated(filter = {}, options = {}) {
-    const query = Product.find(filter)
+    const query = Product.find({ ...filter, userId: requireUserId(filter.userId) })
       .populate('brandId', 'name shortName logo')
       .populate('categoryId', 'name slug icon color')
       .populate('defaultUnitId', 'name shortName allowDecimals')
@@ -20,9 +21,8 @@ export const productRepository = {
     return await query.exec();
   },
 
-  async findByIdPopulated(id, userId = null) {
-    const filter = userId ? { _id: id, userId } : { _id: id };
-    return await Product.findOne(filter)
+  async findByIdPopulated(id, userId) {
+    return await Product.findOne({ _id: id, userId: requireUserId(userId) })
       .populate('brandId', 'name shortName logo')
       .populate('categoryId', 'name slug icon color')
       .populate('defaultUnitId', 'name shortName allowDecimals')
@@ -31,7 +31,7 @@ export const productRepository = {
 
   async incrementStock(productId, qty, session = null, userId = null, extraUpdates = {}) {
     const opts = session ? { session } : {};
-    const filter = userId ? { _id: productId, userId } : { _id: productId };
+    const filter = { _id: productId, userId: requireUserId(userId) };
     const update = { $inc: { totalStock: qty } };
     if (extraUpdates && Object.keys(extraUpdates).length > 0) {
       update.$set = extraUpdates;
@@ -39,25 +39,25 @@ export const productRepository = {
     return await Product.findOneAndUpdate(
       filter,
       update,
-      { new: true, ...opts }
+      { returnDocument: 'after', ...opts }
     ).exec();
   },
 
   async findBatch(productId, batchNumber, session = null, userId = null) {
     const opts = session ? { session } : {};
-    const filter = userId ? { productId, batchNumber, userId } : { productId, batchNumber };
+    const filter = { productId, batchNumber, userId: requireUserId(userId) };
     return await ProductBatch.findOne(filter, null, opts).exec();
   },
 
-  async findBatchesByProduct(productId, userId = null) {
-    const filter = userId ? { productId, userId, isDeleted: { $ne: true } } : { productId, isDeleted: { $ne: true } };
+  async findBatchesByProduct(productId, userId) {
+    const filter = { productId, userId: requireUserId(userId), isDeleted: { $ne: true } };
     return await ProductBatch.find(filter).sort({ createdAt: 1 }).exec();
   },
 
   async upsertBatch(batchData, session = null) {
     const { productId, batchNumber, quantity = 0, userId, ...rest } = batchData;
 
-    const filter = userId ? { productId, batchNumber, userId } : { productId, batchNumber };
+    const filter = { productId, batchNumber, userId: requireUserId(userId) };
     let batch = await ProductBatch.findOne(filter, null, session ? { session } : {});
     if (batch) {
       if (quantity) {

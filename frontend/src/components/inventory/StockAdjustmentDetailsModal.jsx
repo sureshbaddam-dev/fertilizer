@@ -1,4 +1,3 @@
-import React from 'react';
 import {
   X,
   AlertTriangle,
@@ -6,13 +5,9 @@ import {
   Package,
   Building2,
   Calendar,
-  Layers,
   FileText,
-  DollarSign,
   User,
   ShieldCheck,
-  CheckCircle2,
-  Hash,
 } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 
@@ -20,9 +15,6 @@ export default function StockAdjustmentDetailsModal({ isOpen, onClose, adjustmen
   if (!isOpen || !adjustment) return null;
 
   const isDamage = adjustment.type === 'DAMAGE';
-  const isReturn = adjustment.type === 'PURCHASE_RETURN' || adjustment.type === 'RETURN';
-
-  const typeLabel = isDamage ? 'Damaged Stock Write-Off' : 'Supplier Stock Return';
   const typeBadgeClass = isDamage
     ? 'bg-amber-100 text-amber-900 border-amber-300'
     : 'bg-purple-100 text-purple-900 border-purple-300';

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Archive, RefreshCw, X } from 'lucide-react';
 
 export default function ConfirmDialog({

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, Clock, CheckCircle2, AlertCircle, HelpCircle, UserCheck, Lock } from 'lucide-react';
 import { supportService } from '../../../services/supportService';

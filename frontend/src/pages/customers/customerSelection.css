@@ -1,0 +1,492 @@
+/* Customer Selection (idle) screen. Desktop/tablet sizes are written in reference pixels (designed at
+   1670 x 942) times --u, so the screen keeps its proportions at any desktop size. Below 768px wide the
+   same elements stack into a phone layout. The page itself never scrolls: only the names list does,
+   which shows four rows at a time. */
+
+.csel {
+  --u: min(calc(100vw / 1670), calc(100vh / 942));
+  --csel-bg: #014747;
+  --csel-lime: #cff475;
+  --csel-ink: #103b3a;
+  /* One compact row of names (the line plus a small, even gap); never smaller than a comfortable
+     reading size on small screens. As many rows show as fit the screen. */
+  --csel-row: max(28px, calc(40 * var(--u)));
+  /* Four rows of names show at once; 4 columns on desktop, 3 on tablets, 2 on phones. The page
+     component reads the same breakpoints (selectionColumnCount) to lay the names out. */
+  --csel-max-cols: 4;
+  --csel-line: rgba(94, 200, 184, 0.55);
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(72 * var(--u)) calc(56 * var(--u)) calc(36 * var(--u));
+  background: var(--csel-bg);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Reset with zero specificity so each element below sets its own font, colour and spacing */
+:where(.csel) button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+:where(.csel) button:focus {
+  outline: none;
+}
+
+.csel button:focus-visible {
+  outline: calc(3 * var(--u)) solid var(--csel-lime);
+  outline-offset: calc(4 * var(--u));
+}
+
+/* Logo: the brand mark, then the VEDIXA ERP wordmark */
+.csel-logo {
+  position: absolute;
+  left: calc(46 * var(--u));
+  top: calc(26 * var(--u));
+  display: flex;
+  align-items: center;
+  gap: calc(10 * var(--u));
+  white-space: nowrap;
+  line-height: 1;
+  font-family: 'Segoe UI', Aptos, system-ui, -apple-system, sans-serif;
+}
+
+/* The mark is dark blue and green, so it sits on a white tile to stay visible on the teal */
+.csel-logo-mark {
+  flex: none;
+  display: flex;
+  padding: calc(5 * var(--u)) calc(7 * var(--u));
+  background: #ffffff;
+  border-radius: calc(10 * var(--u));
+}
+
+/* The image file has empty margins around the mark; this window shows just the mark, unscaled.
+   --m is the image size; the offsets are where the mark starts inside it. */
+.csel-logo-crop {
+  --m: calc(64 * var(--u));
+  position: relative;
+  flex: none;
+  width: calc(var(--m) * 0.71);
+  height: calc(var(--m) * 0.64);
+  overflow: hidden;
+}
+
+.csel-logo-crop img {
+  position: absolute;
+  left: calc(var(--m) * -0.064);
+  top: calc(var(--m) * -0.186);
+  width: var(--m);
+  height: var(--m);
+  max-width: none;
+  user-select: none;
+}
+
+.csel-logo-word {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  padding-top: calc(12 * var(--u));
+}
+
+.csel-logo-leaves {
+  position: absolute;
+  left: calc(51 * var(--u));
+  top: calc(-4 * var(--u));
+  width: calc(36 * var(--u));
+  height: calc(22 * var(--u));
+}
+
+.csel-logo-brand {
+  font-size: calc(40 * var(--u));
+  font-weight: 800;
+  letter-spacing: calc(0.4 * var(--u));
+}
+
+.csel-logo-erp {
+  margin-left: calc(9 * var(--u));
+  font-size: calc(42 * var(--u));
+  font-weight: 350;
+  letter-spacing: 0;
+}
+
+/* Home: same outline, icon and text, kept compact */
+.csel-home {
+  position: absolute;
+  right: calc(40 * var(--u));
+  top: calc(32 * var(--u));
+  height: max(30px, calc(38 * var(--u)));
+  display: flex;
+  align-items: center;
+  gap: max(6px, calc(9 * var(--u)));
+  padding: 0 calc(17 * var(--u)) 0 calc(14 * var(--u)) !important;
+  border: calc(2 * var(--u)) solid #ffffff !important;
+  border-radius: 9999px !important;
+  font-size: max(13px, calc(18 * var(--u)));
+  font-weight: 600;
+  line-height: 1;
+}
+
+.csel-home svg {
+  width: max(15px, calc(20 * var(--u)));
+  height: max(13px, calc(18 * var(--u)));
+  flex: none;
+}
+
+.csel-home:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Heading and underline */
+.csel-title {
+  margin: 0;
+  text-align: center;
+  font-size: calc(46 * var(--u));
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: calc(0.2 * var(--u));
+}
+
+.csel-swoosh {
+  flex: none;
+  width: calc(190 * var(--u));
+  height: calc(18 * var(--u));
+  margin-top: calc(8 * var(--u));
+}
+
+/* General Customer: smaller, but still the one highlighted option */
+.csel-general {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: calc(54 * var(--u));
+  margin-top: calc(24 * var(--u)) !important;
+  padding: 0 calc(34 * var(--u)) 0 calc(30 * var(--u)) !important;
+  border-radius: 9999px !important;
+  background: var(--csel-lime) !important;
+  color: var(--csel-ink) !important;
+  font-size: calc(26 * var(--u));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.csel-general svg {
+  width: calc(42 * var(--u));
+  height: calc(27 * var(--u));
+  flex: none;
+}
+
+.csel-general-divider {
+  width: calc(2 * var(--u));
+  height: calc(28 * var(--u));
+  margin: 0 calc(18 * var(--u));
+  background: var(--csel-ink);
+  flex: none;
+}
+
+/* Customer names: a compact list in columns separated by thin lines, A-Z along each row, starting
+   just below General Customer. The names area takes all the height down to the hint; the page
+   measures how many whole rows fit there (--csel-visible-rows) and shows them all, at the normal row
+   spacing. A scrollbar appears only when there are more rows than fit. Each name stays on one line;
+   a long one ends in "..." and shows in full on hover. */
+.csel-names {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  max-width: calc(1480 * var(--u));
+  margin: calc(40 * var(--u)) 0 calc(14 * var(--u));
+  display: flex;
+  flex-direction: column;
+}
+
+.csel-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  max-height: calc(var(--csel-row) * var(--csel-visible-rows, 4));
+  overflow: hidden;
+}
+
+.csel-list--scroll {
+  justify-content: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+  scrollbar-color: var(--csel-line) transparent;
+}
+
+.csel-list:focus-visible {
+  outline: calc(2 * var(--u)) solid var(--csel-lime);
+  outline-offset: calc(4 * var(--u));
+}
+
+.csel-col {
+  flex: 0 1 calc(100% / min(var(--csel-max-cols), var(--csel-fit, var(--csel-max-cols))));
+  min-width: 0;
+  display: grid;
+  grid-auto-rows: var(--csel-row);
+  align-content: start;
+  justify-items: start;
+  padding: 0 calc(18 * var(--u)) 0 calc(30 * var(--u));
+}
+
+.csel-col + .csel-col {
+  border-left: calc(2 * var(--u)) solid var(--csel-line);
+}
+
+/* Only the name is clickable; the space beside a name counts as empty space (unless the list scrolls) */
+.csel-name {
+  display: block;
+  max-width: 100%;
+  height: var(--csel-row);
+  padding: 0 !important;
+  text-align: left;
+  font-size: max(14px, calc(22 * var(--u)));
+  font-weight: 400;
+  line-height: var(--csel-row);
+  letter-spacing: calc(0.1 * var(--u));
+  color: rgba(255, 255, 255, 0.95) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  scroll-snap-align: start;
+}
+
+.csel .csel-name:focus-visible {
+  outline-width: calc(2 * var(--u));
+  outline-offset: calc(-2 * var(--u));
+}
+
+.csel-name:hover {
+  color: var(--csel-lime) !important;
+}
+
+.csel-status {
+  margin: 0;
+  padding-top: calc(24 * var(--u));
+  text-align: center;
+  font-size: calc(22 * var(--u));
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.csel-status button {
+  margin-left: calc(12 * var(--u));
+  text-decoration: underline;
+}
+
+/* Bottom instructions */
+.csel-hint {
+  margin: auto 0 0;
+  padding-top: calc(20 * var(--u));
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  font-size: calc(22 * var(--u));
+  font-style: italic;
+  line-height: 1;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.82);
+  pointer-events: none;
+}
+
+.csel-hint svg {
+  width: calc(40 * var(--u));
+  height: calc(42 * var(--u));
+  margin-right: calc(16 * var(--u));
+  flex: none;
+}
+
+.csel-hint-sep {
+  margin: 0 calc(22 * var(--u));
+  font-style: normal;
+}
+
+/* Tablets and narrow desktops: 3 columns */
+@media (max-width: 1199px) {
+  .csel {
+    --csel-max-cols: 3;
+  }
+}
+
+/* Portrait tablets: narrow but tall, so the layout is sized by the width (not shrunk to fit a
+   1670-wide design), with the logo and Home in a top bar above the heading */
+@media (min-width: 768px) and (max-width: 1199px) and (orientation: portrait) {
+  .csel {
+    --u: min(calc(100vw / 1000), 1px);
+    padding: calc(28 * var(--u)) calc(40 * var(--u)) calc(40 * var(--u));
+  }
+
+  .csel-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: calc(36 * var(--u));
+  }
+
+  .csel-logo,
+  .csel-home {
+    position: relative;
+    left: auto;
+    right: auto;
+    top: auto;
+  }
+}
+
+/* Phones: logo and Home in a top bar, two columns of names, list scrolls inside */
+@media (max-width: 767px) {
+  .csel {
+    --u: 1px;
+    --csel-max-cols: 2;
+    --csel-row: 34px;
+    padding: 16px 16px 20px;
+  }
+
+  .csel-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 20px;
+  }
+
+  .csel-logo,
+  .csel-home {
+    position: relative;
+    left: auto;
+    right: auto;
+    top: auto;
+  }
+
+  .csel-logo {
+    gap: 6px;
+  }
+
+  .csel-logo-mark {
+    padding: 3px 5px;
+    border-radius: 7px;
+  }
+
+  .csel-logo-crop {
+    --m: 38px;
+  }
+
+  .csel-logo-word {
+    padding-top: 8px;
+  }
+
+  .csel-logo-leaves {
+    left: 25px;
+    top: -3px;
+    width: 18px;
+    height: 11px;
+  }
+
+  .csel-logo-brand {
+    font-size: 20px;
+  }
+
+  .csel-logo-erp {
+    margin-left: 5px;
+    font-size: 21px;
+  }
+
+  .csel-home {
+    height: 32px;
+    gap: 6px;
+    padding: 0 12px 0 10px !important;
+    border-width: 1.5px !important;
+    font-size: 14px;
+  }
+
+  .csel-home svg {
+    width: 16px;
+    height: 14px;
+  }
+
+  .csel-title {
+    font-size: 24px;
+  }
+
+  .csel-swoosh {
+    width: 120px;
+    height: 12px;
+    margin-top: 6px;
+  }
+
+  .csel-general {
+    height: 48px;
+    margin-top: 18px !important;
+    padding: 0 22px 0 18px !important;
+    font-size: 18px;
+  }
+
+  .csel-general svg {
+    width: 32px;
+    height: 21px;
+  }
+
+  .csel-general-divider {
+    height: 22px;
+    margin: 0 12px;
+  }
+
+  .csel-names {
+    margin: 20px 0 8px;
+  }
+
+  .csel-col {
+    padding: 0 8px 0 12px;
+  }
+
+  .csel-col + .csel-col {
+    border-left-width: 1px;
+  }
+
+  .csel-name {
+    font-size: 14px;
+  }
+
+  .csel-status {
+    font-size: 15px;
+  }
+
+  .csel-hint {
+    flex-wrap: wrap;
+    gap: 6px 0;
+    padding-top: 16px;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .csel-hint svg {
+    width: 22px;
+    height: 23px;
+    margin-right: 8px;
+  }
+
+  /* The two instructions wrap onto separate lines, so the divider is not needed */
+  .csel-hint-sep {
+    display: none;
+  }
+
+  .csel-hint > span:last-child {
+    flex-basis: 100%;
+  }
+}

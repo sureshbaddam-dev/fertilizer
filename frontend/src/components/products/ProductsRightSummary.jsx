@@ -1,4 +1,3 @@
-import React from 'react';
 import { Package, PieChart, AlertTriangle, Zap, Plus, FileText, Layers } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { getAgriCategoryColor } from '../../theme/agriTheme';
@@ -24,26 +23,26 @@ export default function ProductsRightSummary({
         { name: 'Fertilizers', count: 0, percentage: '0%', numericPct: 0, color: '#00783C' },
       ];
 
-  let cumulativePct = 0;
-  const svgSlices = distribution.map((item) => {
+  const svgSlices = distribution.reduce((acc, item) => {
     const rawName = item.name || item.label || 'Others';
     const count = Number(item.count) || 0;
     const numericPct = typeof item.numericPct === 'number'
       ? item.numericPct
       : parseFloat(item.percentage) || 0;
-    const offset = cumulativePct;
-    cumulativePct += numericPct;
+    const prevEnd = acc.length > 0 ? acc[acc.length - 1].endPct : 0;
     const color = item.color || getAgriCategoryColor(rawName);
 
-    return {
+    acc.push({
       name: rawName,
       count,
       percentage: `${numericPct}%`,
       numericPct,
-      offset: -offset,
+      offset: -prevEnd,
+      endPct: prevEnd + numericPct,
       color,
-    };
-  });
+    });
+    return acc;
+  }, []);
 
   return (
     <div className="space-y-3 w-full">

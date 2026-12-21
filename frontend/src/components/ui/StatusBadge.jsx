@@ -1,4 +1,3 @@
-import React from 'react';
 import { CheckCircle2, Archive } from 'lucide-react';
 
 export default function StatusBadge({ isActive }) {

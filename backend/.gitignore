@@ -15,3 +15,10 @@ logs/
 Coverage/
 .idea/
 .vscode/
+
+# Local runtime upload artifacts (preserve tracked legacy assets)
+uploads/*
+!uploads/brands/
+!uploads/brands/*
+!uploads/products/
+!uploads/products/*

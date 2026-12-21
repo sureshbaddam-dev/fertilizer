@@ -39,10 +39,12 @@ import {
 import { brandService } from './services/brand.service.js';
 
 import { protect } from '../../middlewares/auth.middleware.js';
+import { requireActiveSubscription } from '../../middlewares/subscription.middleware.js';
 
 const router = Router();
 
 router.use(protect);
+router.use(requireActiveSubscription);
 
 // Brand Logo Upload Route
 router.post(

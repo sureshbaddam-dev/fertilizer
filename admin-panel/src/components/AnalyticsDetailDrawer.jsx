@@ -13,20 +13,12 @@ import {
 export default function AnalyticsDetailDrawer({ isOpen, onClose, activeTab, data, timeFilter }) {
   if (!isOpen || !data) return null;
 
-  const topPages = data.topPages || [
-    { path: '/pricing', views: data.todayHits > 2 ? 4 : 2 },
-    { path: '/', views: data.todayHits > 1 ? 3 : 1 },
-    { path: '/features', views: 1 },
-  ];
+  const topPages = Array.isArray(data.topPages) ? data.topPages : [];
 
-  const recentActivity = data.recentActivity || [
-    { timeStr: 'Just now', path: '/pricing', visitorId: 'Visitor #102' },
-    { timeStr: '1 min ago', path: '/', visitorId: 'Visitor #098' },
-    { timeStr: '3 mins ago', path: '/features', visitorId: 'Visitor #044' },
-  ];
+  const recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
 
-  const liveList = data.liveVisitorsList || [];
-  const timeSeriesData = data.timeSeriesData || [];
+  const liveList = Array.isArray(data.liveVisitorsList) ? data.liveVisitorsList : [];
+  const timeSeriesData = Array.isArray(data.timeSeriesData) ? data.timeSeriesData : [];
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/50 backdrop-blur-xs flex justify-end transition-opacity">
@@ -102,12 +94,16 @@ export default function AnalyticsDetailDrawer({ isOpen, onClose, activeTab, data
                   <Layers className="w-3.5 h-3.5 text-slate-400" />
                 </h3>
                 <div className="space-y-2">
-                  {topPages.map((item, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-xs">
-                      <span className="font-mono font-bold text-slate-900">{item.path}</span>
-                      <span className="font-extrabold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">{item.views} views</span>
-                    </div>
-                  ))}
+                  {topPages.length === 0 ? (
+                    <p className="text-xs text-slate-400 font-medium py-3 text-center">No page-level breakdown data available yet.</p>
+                  ) : (
+                    topPages.map((item, idx) => (
+                      <div key={idx} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-xs">
+                        <span className="font-mono font-bold text-slate-900">{item.path}</span>
+                        <span className="font-extrabold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">{item.views} views</span>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 
@@ -118,15 +114,19 @@ export default function AnalyticsDetailDrawer({ isOpen, onClose, activeTab, data
                   <Clock className="w-3.5 h-3.5 text-slate-400" />
                 </h3>
                 <div className="space-y-2">
-                  {recentActivity.map((log, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 border-b border-slate-100 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono text-slate-400">{log.timeStr}</span>
-                        <span className="font-bold text-slate-800 font-mono">{log.path}</span>
+                  {recentActivity.length === 0 ? (
+                    <p className="text-xs text-slate-400 font-medium py-3 text-center">No recent visitor activity recorded yet.</p>
+                  ) : (
+                    recentActivity.map((log, idx) => (
+                      <div key={idx} className="flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 border-b border-slate-100 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-mono text-slate-400">{log.timeStr}</span>
+                          <span className="font-bold text-slate-800 font-mono">{log.path}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-500 font-medium">{log.visitorId}</span>
                       </div>
-                      <span className="text-[10px] text-slate-500 font-medium">{log.visitorId}</span>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
             </div>

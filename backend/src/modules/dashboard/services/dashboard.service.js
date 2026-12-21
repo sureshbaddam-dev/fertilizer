@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { keepSameTenant } from '../../../common/tenantScope.js';
 import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
 import { Product } from '../../products/models/product.model.js';
 import { Category } from '../../masters/models/category.model.js';
@@ -37,18 +38,22 @@ export const dashboardService = {
       shopDiscount,
     ] = await Promise.all([
       // 1. Single combined query for Today & Yesterday Invoices
+      // Each bill belongs to one day: its bill date (as in reports).
       SalesInvoice.find({
         userId,
-        $or: [
-          { createdAt: { $gte: startOfYesterdayIST, $lte: endOfTodayIST } },
-          { date: { $gte: startOfYesterdayIST, $lte: endOfTodayIST } },
-        ],
-      }).lean().exec(),
+        status: { $ne: 'Cancelled' },
+        date: { $gte: startOfYesterdayIST, $lte: endOfTodayIST },
+      })
+        // Only the fields the totals use; bill lines are not needed here.
+        .select('date createdAt totalAmount grandTotal subtotal paidAmount dueAmount customerId customerName')
+        .lean()
+        .exec(),
 
       // 2. Recent Invoices
       SalesInvoice.find({ userId })
         .sort({ createdAt: -1, date: -1 })
         .limit(5)
+        .select('invoiceNumber customerName date status totalAmount grandTotal subtotal')
         .lean()
         .exec(),
 
@@ -83,6 +88,7 @@ export const dashboardService = {
                   as: 'brandDoc',
                 },
               },
+              keepSameTenant('brandDoc', userObjId),
               {
                 $addFields: {
                   brandId: {
@@ -161,19 +167,10 @@ export const dashboardService = {
     const expiredProducts = batchFacet.expiredProducts?.[0]?.count || 0;
 
     // Separate today and yesterday invoices in memory
-    const todayInvoices = rangeInvoices.filter((inv) => {
-      const created = inv.createdAt ? new Date(inv.createdAt) : null;
-      const d = inv.date ? new Date(inv.date) : null;
-      return (created && created >= startOfTodayIST && created <= endOfTodayIST) ||
-             (d && d >= startOfTodayIST && d <= endOfTodayIST);
-    });
-
-    const yesterdayInvoices = rangeInvoices.filter((inv) => {
-      const created = inv.createdAt ? new Date(inv.createdAt) : null;
-      const d = inv.date ? new Date(inv.date) : null;
-      return (created && created >= startOfYesterdayIST && created <= endOfYesterdayIST) ||
-             (d && d >= startOfYesterdayIST && d <= endOfYesterdayIST);
-    });
+    // A bill typed today but dated yesterday used to be counted on both days.
+    const billDay = (inv) => new Date(inv.date || inv.createdAt);
+    const todayInvoices = rangeInvoices.filter((inv) => billDay(inv) >= startOfTodayIST && billDay(inv) <= endOfTodayIST);
+    const yesterdayInvoices = rangeInvoices.filter((inv) => billDay(inv) >= startOfYesterdayIST && billDay(inv) <= endOfYesterdayIST);
 
     // Today's Total Sales (Sum of valid sales created today)
     const rawTodaySales = todayInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || 0), 0);

@@ -1,16 +1,19 @@
 import app from './app.js';
-import { envConfig } from './config/env.config.js';
+import { envConfig, validateEnv } from './config/env.config.js';
 import { logger } from './config/logger.config.js';
 import { connectDatabase, disconnectDatabase } from './config/database.config.js';
 import { connectRedis, disconnectRedis } from './config/redis.config.js';
+import { startRetentionCleanupScheduler, stopRetentionCleanupScheduler } from './jobs/retentionCleanup.job.js';
 
 // VEDIXA ERP Server Instance
-
 
 let server;
 
 const startServer = async () => {
   try {
+    // 0. Validate Critical Security Configuration
+    validateEnv();
+
     // 1. Connect MongoDB
     await connectDatabase();
 
@@ -23,6 +26,9 @@ const startServer = async () => {
     server = app.listen(envConfig.port, '0.0.0.0', () => {
       logger.info(`Server running on port ${envConfig.port} bound to 0.0.0.0`);
     });
+
+    // 4. Start 90-Day Retention Cleanup Scheduler
+    startRetentionCleanupScheduler();
   } catch (error) {
     logger.error({ error }, 'Failed to start MANDHI Backend ERP server');
     process.exit(1);
@@ -31,6 +37,9 @@ const startServer = async () => {
 
 const gracefulShutdown = async (signal) => {
   logger.info(`Received ${signal}. Starting graceful shutdown...`);
+
+  // Stop background jobs & schedulers
+  stopRetentionCleanupScheduler();
 
   if (server) {
     server.close(async () => {

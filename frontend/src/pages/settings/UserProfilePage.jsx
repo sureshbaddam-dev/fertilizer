@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { User, Sparkles, Save, CheckCircle2, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react';
 import { authService } from '../../services/authService';
@@ -16,11 +16,8 @@ export default function UserProfilePage() {
   const queryClient = useQueryClient();
   const { user: authUser, updateUser } = useAuth();
 
-  const [formData, setFormData] = useState({
-    ownerName: '',
-    mobile: '',
-    email: '',
-  });
+  const [formDraft, setFormDraft] = useState(null);
+  const [nowTs] = useState(() => Date.now());
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
@@ -53,16 +50,17 @@ export default function UserProfilePage() {
   // Authoritative resolved current user
   const currentUser = userRes?.data || userRes || authUser;
 
-  // Sync state whenever profile or authUser is resolved/updated
-  useEffect(() => {
-    if (currentUser) {
-      setFormData({
-        ownerName: currentUser.ownerName || '',
-        mobile: currentUser.mobile || '',
-        email: currentUser.email || '',
-      });
-    }
-  }, [currentUser]);
+  const baseFormData = {
+    ownerName: currentUser?.ownerName || '',
+    mobile: currentUser?.mobile || '',
+    email: currentUser?.email || '',
+  };
+  const formData = formDraft ?? baseFormData;
+  const setFormData = (updater) =>
+    setFormDraft((prev) => {
+      const current = prev ?? baseFormData;
+      return typeof updater === 'function' ? updater(current) : updater;
+    });
 
   const profileMutation = useMutation({
     mutationFn: (data) => authService.updateProfile(data),
@@ -71,6 +69,7 @@ export default function UserProfilePage() {
       if (updatedUser) {
         updateUser(updatedUser);
       }
+      setFormDraft(null);
       queryClient.invalidateQueries({ queryKey: ['user-profile'] });
       toast.success('User account profile updated successfully');
       setSaveSuccessMsg('User account profile updated successfully.');
@@ -101,7 +100,7 @@ export default function UserProfilePage() {
     if (!currentSub?.expiryDate) return 0;
     const exp = new Date(currentSub.expiryDate);
     if (isNaN(exp.getTime())) return 0;
-    const diff = exp.getTime() - Date.now();
+    const diff = exp.getTime() - nowTs;
     return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
   })();
 

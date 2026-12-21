@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { X, FileText, CheckCircle2, Clock, CreditCard, Trash2, AlertTriangle, Eye } from 'lucide-react';
@@ -143,12 +143,9 @@ export default function TransactionDetailsModal({
   const refNo = transaction.referenceNumber || purchaseNo || '—';
 
   // Financials
-  const purchaseAmt = isPurchase ? Number(transaction.purchaseAmount || purchaseObj.totalInvoiceAmount || 0) : 0;
-  const paidAmt = isPayment ? Number(transaction.paidAmount || 0) : (isRefund ? Number(transaction.refundAmount || 0) : effectivePaid);
   const runningBal = transaction.runningBalance !== undefined && transaction.runningBalance !== null
     ? Math.round((Number(transaction.runningBalance) + Number.EPSILON) * 100) / 100
     : Math.round((Number(calcDue) + Number.EPSILON) * 100) / 100;
-  const dueAmt = isPurchase ? calcDue : Number(purchaseObj.dueAmount || 0);
 
   return (
     <div

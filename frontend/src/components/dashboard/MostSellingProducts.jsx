@@ -1,22 +1,26 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { Search, RotateCcw } from 'lucide-react';
 import ProductCard from './ProductCard';
 import { productService } from '../../services/productService';
 import { masterService } from '../../services/masterService';
+import { authService } from '../../services/authService';
 
 export default function MostSellingProducts({ onQuickAdd, hasActiveSub = false }) {
   const navigate = useNavigate();
+  const currentUser = authService.getCurrentUser();
+  const currentUserId = currentUser?.id || currentUser?._id;
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedBrand, setSelectedBrand] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Fetch Category Master items dynamically from API
   const { data: categoryData } = useQuery({
-    queryKey: ['master-categories-filter'],
+    queryKey: ['master-categories-filter', currentUserId],
     queryFn: () => masterService.getCategories({ isActive: 'true' }),
     staleTime: 5 * 60 * 1000,
+    enabled: !!currentUserId,
   });
 
   const categoryList = useMemo(() => {
@@ -26,9 +30,10 @@ export default function MostSellingProducts({ onQuickAdd, hasActiveSub = false }
 
   // Fetch Brand Master items dynamically from API
   const { data: brandData } = useQuery({
-    queryKey: ['master-brands-filter'],
+    queryKey: ['master-brands-filter', currentUserId],
     queryFn: () => masterService.getBrands({ isActive: 'true' }),
     staleTime: 5 * 60 * 1000,
+    enabled: !!currentUserId,
   });
 
   const brandList = useMemo(() => {
@@ -36,19 +41,17 @@ export default function MostSellingProducts({ onQuickAdd, hasActiveSub = false }
     return Array.isArray(rawList) ? rawList : [];
   }, [brandData]);
 
-  // Fetch complete active available inventory dynamically from backend API (untruncated)
+  // Fetch complete active available inventory once and filter cleanly client-side
   const { data: productData, isLoading } = useQuery({
-    queryKey: ['dashboard-products', selectedCategory, selectedBrand, searchQuery],
+    queryKey: ['dashboard-products', currentUserId],
     queryFn: () =>
       productService.getProducts({
         isActive: 'true',
         inStock: 'true',
-        category: selectedCategory !== 'ALL' ? selectedCategory : undefined,
-        brand: selectedBrand !== 'ALL' ? selectedBrand : undefined,
-        search: searchQuery.trim() || undefined,
       }),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
+    enabled: !!currentUserId,
   });
 
   const allProducts = useMemo(

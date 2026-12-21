@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export default function DataTable({
   columns,
-  data,
+  data = [],
   searchPlaceholder = 'Search...',
   filterOptions = [],
   activeFilter,
@@ -19,16 +19,34 @@ export default function DataTable({
 
   const handleFilterSelect = (val) => {
     setInternalFilter(val);
+    setCurrentPage(1);
     if (onFilterChange) onFilterChange(val);
   };
 
-  const filteredData = data.filter((row) => {
-    const rowStr = JSON.stringify(row).toLowerCase();
-    return rowStr.includes(search.toLowerCase());
-  });
+  const handleSearchChange = (e) => {
+    setSearch(e.target.value);
+    setCurrentPage(1);
+  };
+
+  const searchableKeys = useMemo(() => columns.map((c) => c.key).filter(Boolean), [columns]);
+
+  const filteredData = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return data;
+    return data.filter((row) => {
+      for (const k of searchableKeys) {
+        const val = row?.[k];
+        if (val !== undefined && val !== null && String(val).toLowerCase().includes(q)) {
+          return true;
+        }
+      }
+      return JSON.stringify(row).toLowerCase().includes(q);
+    });
+  }, [data, search, searchableKeys]);
 
   const totalPages = Math.ceil(filteredData.length / pageSize) || 1;
-  const paginatedData = filteredData.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedData = filteredData.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs font-sans antialiased text-slate-800">
@@ -39,7 +57,7 @@ export default function DataTable({
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={handleSearchChange}
             placeholder={searchPlaceholder}
             className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-none focus:border-emerald-600 font-medium"
           />
@@ -115,18 +133,18 @@ export default function DataTable({
 
         <div className="flex items-center gap-2">
           <button
-            disabled={currentPage === 1}
-            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            disabled={safeCurrentPage <= 1}
+            onClick={() => setCurrentPage(Math.max(1, safeCurrentPage - 1))}
             className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
           <span className="text-xs font-bold text-slate-700 px-2">
-            Page {currentPage} of {totalPages}
+            Page {safeCurrentPage} of {totalPages}
           </span>
           <button
-            disabled={currentPage >= totalPages}
-            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+            disabled={safeCurrentPage >= totalPages}
+            onClick={() => setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))}
             className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
           >
             <ChevronRight className="w-4 h-4" />

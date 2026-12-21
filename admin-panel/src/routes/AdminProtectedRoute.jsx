@@ -1,51 +1,80 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { adminApiService } from '../services/adminApiService';
+import {
+  adminApiService,
+  clearAdminSession,
+  getStoredAdminToken,
+  hasAllowedAdminRole,
+  isAdminTokenExpired,
+} from '../services/adminApiService';
+
+const AdminAuthContext = createContext({ adminUser: null });
+
+export const useAdminAuth = () => useContext(AdminAuthContext);
+
+export function AdminRoleGuard({ allowedRoles, children }) {
+  const { adminUser } = useAdminAuth();
+  if (!hasAllowedAdminRole(adminUser?.role, allowedRoles)) {
+    return <Navigate to="/admin/dashboard" replace />;
+  }
+  return children;
+}
 
 export default function AdminProtectedRoute({ children }) {
-  const [isAuthenticated, setIsAuthenticated] = useState(null);
+  const [authState, setAuthState] = useState({ status: 'checking', user: null });
+  const verifiedTokenRef = useRef(null);
   const location = useLocation();
 
   useEffect(() => {
     let isMounted = true;
+    const storedToken = getStoredAdminToken();
 
-    const checkAuth = async () => {
-      const token = localStorage.getItem('accessToken');
-      const savedUserStr = localStorage.getItem('adminUser');
-      let savedUser = savedUserStr ? JSON.parse(savedUserStr) : null;
+    // Avoid redundant backend session call during in-app navigation only if we already verified
+    // this exact in-memory token with the backend and it has not expired. Expired tokens are renewed
+    // automatically by the API client, so navigation does not need to call the server.
+    if (
+      authState.status === 'authenticated' &&
+      authState.user &&
+      storedToken &&
+      storedToken === verifiedTokenRef.current &&
+      !isAdminTokenExpired(storedToken)
+    ) {
+      return undefined;
+    }
 
-      const isAdminRole = (role) =>
-        ['admin', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'].includes(role);
-
-      if (token && savedUser && isAdminRole(savedUser.role)) {
-        if (isMounted) setIsAuthenticated(true);
-        return;
-      }
-
-      // Try refresh token
+    const verifySession = async () => {
       try {
+        // Authoritative backend verification (signature, expiry, MongoDB user status & role)
         const res = await adminApiService.refreshAdminToken();
-        if (res?.user && isAdminRole(res.user.role)) {
-          localStorage.setItem('adminUser', JSON.stringify(res.user));
-          if (isMounted) setIsAuthenticated(true);
+        if (res?.user && hasAllowedAdminRole(res.user.role)) {
+          verifiedTokenRef.current = res.accessToken || getStoredAdminToken();
+          if (isMounted) {
+            setAuthState({ status: 'authenticated', user: res.user });
+          }
         } else {
-          if (isMounted) setIsAuthenticated(false);
+          verifiedTokenRef.current = null;
+          clearAdminSession();
+          if (isMounted) {
+            setAuthState({ status: 'unauthenticated', user: null });
+          }
         }
       } catch (_err) {
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('adminUser');
-        if (isMounted) setIsAuthenticated(false);
+        verifiedTokenRef.current = null;
+        clearAdminSession();
+        if (isMounted) {
+          setAuthState({ status: 'unauthenticated', user: null });
+        }
       }
     };
 
-    checkAuth();
+    verifySession();
 
     return () => {
       isMounted = false;
     };
-  }, [location.pathname]);
+  }, [location.pathname, authState.status, authState.user]);
 
-  if (isAuthenticated === null) {
+  if (authState.status === 'checking') {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center font-sans">
         <div className="w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin" />
@@ -53,9 +82,13 @@ export default function AdminProtectedRoute({ children }) {
     );
   }
 
-  if (!isAuthenticated) {
+  if (authState.status !== 'authenticated' || !authState.user) {
     return <Navigate to="/admin/login" state={{ from: location }} replace />;
   }
 
-  return children;
+  return (
+    <AdminAuthContext.Provider value={{ adminUser: authState.user }}>
+      {children}
+    </AdminAuthContext.Provider>
+  );
 }

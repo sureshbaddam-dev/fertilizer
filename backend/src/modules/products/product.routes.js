@@ -18,7 +18,7 @@ import {
   updateOpeningStock,
   deleteOpeningStock,
 } from './controllers/product.controller.js';
-import { uploadProductImageMiddleware } from '../../middlewares/upload.middleware.js';
+import { uploadProductImageMiddleware, uploadProductCutoutMiddleware } from '../../middlewares/upload.middleware.js';
 import { protect } from '../../middlewares/auth.middleware.js';
 import { requireActiveSubscription } from '../../middlewares/subscription.middleware.js';
 
@@ -38,6 +38,7 @@ router.delete('/opening-stock/:id', deleteOpeningStock);
 router.post('/', createProduct);
 router.post('/damaged-stock', recordDamagedStock);
 router.post('/upload-image', uploadProductImageMiddleware.single('image'), uploadProductImage);
+router.post('/upload-image-cutout', uploadProductCutoutMiddleware, uploadProductImage);
 router.patch('/batches/:batchId', updateBatch);
 router.get('/:id', getProductById);
 router.get('/:id/history', getProductHistory);

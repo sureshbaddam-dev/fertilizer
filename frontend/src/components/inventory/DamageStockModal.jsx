@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { AlertTriangle, X, Check, Search, AlertCircle } from 'lucide-react';
 import ProductAvatar from '../ui/ProductAvatar';
 import { productService } from '../../services/productService';
@@ -7,7 +7,12 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from '../../contexts/ToastContext';
 
-export default function DamageStockModal({ isOpen, onClose, products = [], onSaveDamage }) {
+export default function DamageStockModal(props) {
+  if (!props.isOpen) return null;
+  return <DamageStockModalContent {...props} />;
+}
+
+function DamageStockModalContent({ onClose, products = [], onSaveDamage }) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
 
@@ -21,20 +26,6 @@ export default function DamageStockModal({ isOpen, onClose, products = [], onSav
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-
-  useEffect(() => {
-    if (!isOpen) {
-      setSearchQuery('');
-      setSelectedProduct(null);
-      setIsDropdownOpen(false);
-      setDamagedQty('');
-      setReason('Bag torn during unloading');
-      setNotes('');
-      setErrorMessage('');
-    }
-  }, [isOpen]);
-
-  if (!isOpen) return null;
 
   // Filter products for autocomplete dropdown
   const searchResults = products.filter((p) => {
