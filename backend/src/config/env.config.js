@@ -105,8 +105,11 @@ export const validateEnv = () => {
   if (process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production') {
     const prodMissing = [];
     const value = (key) => String(process.env[key] || '').trim();
+    // The app connects with MAIN_MONGODB_URI or, failing that, MONGO_URI (see envConfig.mongo), so either one is enough.
+    if (!value('MAIN_MONGODB_URI') && !value('MONGO_URI')) {
+      prodMissing.push('MAIN_MONGODB_URI (production database connection; MONGO_URI is also accepted)');
+    }
     for (const [key, desc] of [
-      ['MAIN_MONGODB_URI', 'production database connection'],
       ['CSRF_SECRET', 'signing secret for CSRF tokens'],
       ['APP_BASE_URL', 'public website address used in e-mail links'],
       ['ALLOWED_ORIGINS', 'website addresses allowed to call the API'],
