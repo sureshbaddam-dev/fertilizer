@@ -30,7 +30,9 @@ const startServer = async () => {
     // 4. Start 90-Day Retention Cleanup Scheduler
     startRetentionCleanupScheduler();
   } catch (error) {
-    logger.error({ error }, 'Failed to start MANDHI Backend ERP server');
+    // Include the reason: without it the log shows only that startup failed, not why.
+    // The logger keeps it on one line and redacts secrets; validateEnv names variables, never their values.
+    logger.error(`Failed to start MANDHI Backend ERP server: ${error?.message || String(error)}`);
     process.exit(1);
   }
 };

@@ -43,11 +43,17 @@ test('production starts only with all required, strong and separate secrets', ()
     [{ ALLOWED_ORIGINS: 'http://vedixaerp.com' }, /ALLOWED_ORIGINS/],
     [{ APP_BASE_URL: undefined }, /APP_BASE_URL/],
     [{ ADMIN_USERNAME: undefined }, /ADMIN_USERNAME/],
-    [{ MAIN_MONGODB_URI: undefined }, /MAIN_MONGODB_URI/],
+    [{ MAIN_MONGODB_URI: undefined, MONGO_URI: undefined }, /MAIN_MONGODB_URI/],
+    [{ MAIN_MONGODB_URI: '  ', MONGO_URI: '' }, /MAIN_MONGODB_URI/],
     [{ RAZORPAY_WEBHOOK_SECRET: 'dev_placeholder' }, /RAZORPAY_WEBHOOK_SECRET/],
   ]) {
     withEnv({ ...production, ...change }, () => assert.throws(validateEnv, message, JSON.stringify(change)));
   }
+});
+
+test('production accepts MONGO_URI in place of MAIN_MONGODB_URI, as the database connection does', () => {
+  withEnv({ ...production, MAIN_MONGODB_URI: undefined, MONGO_URI: 'mongodb+srv://example.invalid/db' }, () =>
+    assert.doesNotThrow(validateEnv));
 });
 
 test('no built-in CSRF secret: tokens cannot be made without a configured secret', async () => {
