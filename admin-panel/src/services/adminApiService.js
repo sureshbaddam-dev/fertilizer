@@ -269,6 +269,20 @@ export const adminApiService = {
     }
   },
 
+  // After a successful change the server has ended every session of this admin, this one included,
+  // so the session is cleared here too and the admin signs in again with the new password.
+  // A refused change (wrong current password, weak password) is a 400 and leaves the session as it is.
+  changeAdminPassword: async ({ currentPassword, newPassword, confirmPassword } = {}) => {
+    const res = await axios.post(
+      `${API_BASE_URL}/auth/change-password`,
+      { currentPassword, newPassword, confirmPassword },
+      getAuthHeaders()
+    );
+    memoryCsrfToken = null;
+    clearAdminSession();
+    return res.data;
+  },
+
   // Dashboard & Stats
   getDashboardStats: async () => {
     const res = await axios.get(`${API_BASE_URL}/dashboard/stats`, getAuthHeaders());

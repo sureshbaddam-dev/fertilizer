@@ -60,12 +60,28 @@ export const refreshAdminToken = asyncHandler(async (req, res) => {
   return sendSuccess(res, 'Admin token refreshed successfully.', { ...body, csrfToken }, HTTP_STATUS.OK);
 });
 
-export const adminLogout = asyncHandler(async (req, res) => {
-  await adminAuthService.logoutAdmin(req);
+const clearAdminSessionCookies = (res) => {
   const { maxAge: _m2, ...refreshClear } = REFRESH_COOKIE_OPTIONS;
   const { maxAge: _m3, ...csrfClear } = CSRF_COOKIE_OPTIONS;
   clearLegacyAdminCookies(res);
   res.clearCookie('adminRefreshToken', refreshClear);
   res.clearCookie('XSRF-TOKEN', csrfClear);
+};
+
+export const adminLogout = asyncHandler(async (req, res) => {
+  await adminAuthService.logoutAdmin(req);
+  clearAdminSessionCookies(res);
   return sendSuccess(res, 'Admin logged out successfully.', null, HTTP_STATUS.OK);
+});
+
+// Every session of this admin ends after the change, this one included: its cookies are cleared like at logout
+export const changeAdminPassword = asyncHandler(async (req, res) => {
+  const { currentPassword, newPassword, confirmPassword } = req.body || {};
+  const result = await adminAuthService.changeAdminPassword(req.adminUser, req.adminSessionUsername, {
+    currentPassword,
+    newPassword,
+    confirmPassword,
+  });
+  clearAdminSessionCookies(res);
+  return sendSuccess(res, result.message, null, HTTP_STATUS.OK);
 });

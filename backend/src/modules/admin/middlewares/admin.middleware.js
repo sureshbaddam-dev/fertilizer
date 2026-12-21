@@ -94,6 +94,8 @@ export const requireAdminRole = (
 
       req.user = user;
       req.adminUser = user;
+      // How this session signed in (configured admin username, or the admin's e-mail / mobile)
+      req.adminSessionUsername = typeof decoded.username === 'string' ? decoded.username : '';
       next();
     } catch (error) {
       logger.error({ error: error.message }, 'Admin middleware authorization failed');

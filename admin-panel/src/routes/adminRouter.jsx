@@ -26,6 +26,7 @@ const AdminSupportTicketsPage = lazy(() => import('../pages/Support/AdminSupport
 const AdminsManagementPage = lazy(() => import('../pages/Admins/AdminsManagementPage'));
 const AuditLogsPage = lazy(() => import('../pages/AuditLogs/AuditLogsPage'));
 const SystemSettingsPage = lazy(() => import('../pages/Settings/SystemSettingsPage'));
+const AccountSecurityPage = lazy(() => import('../pages/Account/AccountSecurityPage'));
 
 const AdminRouteFallback = () => (
   <div className="min-h-[60vh] flex items-center justify-center">
@@ -91,6 +92,7 @@ export const adminRouter = createBrowserRouter([
       { path: 'admins', element: wrapAdminRoute(AdminsManagementPage, true, CORE_ADMIN_ROLES) },
       { path: 'audit-logs', element: wrapAdminRoute(AuditLogsPage, true, CORE_ADMIN_ROLES) },
       { path: 'settings', element: wrapAdminRoute(SystemSettingsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'account/security', element: wrapAdminRoute(AccountSecurityPage, true, ALL_ADMIN_ROLES) },
     ],
   },
   {

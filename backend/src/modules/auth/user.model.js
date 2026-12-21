@@ -87,6 +87,23 @@ const userSchema = new mongoose.Schema(
       default: null,
       select: false,
     },
+    // Admin Panel password of the configured admin (ADMIN_USERNAME), once changed in the panel. Until then
+    // ADMIN_PASSWORD_HASH is the password. The fingerprint is a SHA-256 of the ADMIN_PASSWORD_HASH in force
+    // at the change: when the operator sets a different ADMIN_PASSWORD_HASH, that one works again (recovery).
+    adminPasswordHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    adminEnvHashFingerprint: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    adminPasswordChangedAt: {
+      type: Date,
+      default: null,
+    },
     currentRefreshToken: {
       type: String,
       default: null,

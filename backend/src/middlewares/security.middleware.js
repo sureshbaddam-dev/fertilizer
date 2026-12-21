@@ -308,6 +308,7 @@ export const configureSecurityMiddlewares = (app) => {
   app.use(`${envConfig.apiPrefix}/auth/change-password`, authLimiter);
   app.use(`${envConfig.apiPrefix}/auth/verify-signup-otp`, authLimiter, authIdentifierLimiter);
   app.use(`${envConfig.apiPrefix}/admin/auth/login`, authLimiter, authIdentifierLimiter);
+  app.use(`${envConfig.apiPrefix}/admin/auth/change-password`, authLimiter);
 
   // Apply General API limiter to all other API endpoints
   app.use(`${envConfig.apiPrefix}/`, generalApiLimiter);

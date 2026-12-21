@@ -20,6 +20,7 @@ import {
   X,
   Search,
   Clock,
+  KeyRound,
 } from 'lucide-react';
 import { adminApiService, clearAdminSession, hasAllowedAdminRole } from '../services/adminApiService';
 import { useAdminAuth } from '../routes/AdminProtectedRoute';
@@ -172,6 +173,7 @@ export default function AdminLayout() {
         { label: 'Admins & Roles', path: '/admin/admins', icon: ShieldCheck, allowedRoles: CORE_ADMIN_ROLES },
         { label: 'Audit Logs', path: '/admin/audit-logs', icon: History, allowedRoles: CORE_ADMIN_ROLES },
         { label: 'System Settings', path: '/admin/settings', icon: Settings, allowedRoles: CORE_ADMIN_ROLES },
+        { label: 'Account Security', path: '/admin/account/security', icon: KeyRound, allowedRoles: ALL_ADMIN_ROLES },
       ],
     },
   ]
@@ -442,6 +444,14 @@ export default function AdminLayout() {
                 </p>
                 <p className="text-[10px] text-emerald-600 font-semibold">Active Session</p>
               </div>
+              <button
+                onClick={() => navigate('/admin/account/security')}
+                title="Account Security (change password)"
+                className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer shrink-0"
+                aria-label="Account Security"
+              >
+                <KeyRound className="w-4 h-4 stroke-[2]" />
+              </button>
               <button
                 onClick={() => setIsLogoutModalOpen(true)}
                 title="Logout"
