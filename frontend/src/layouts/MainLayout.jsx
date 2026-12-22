@@ -8,6 +8,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import VedixaWorkspaceLoader from '../components/common/VedixaWorkspaceLoader';
 import UnsavedBillPrompt from '../components/billing/UnsavedBillPrompt';
+import DashboardPromotionPopup from '../components/promotions/DashboardPromotionPopup';
+import { isBusyPath, isPromotionPopupOpen } from '../utils/promotionPopup';
 import { useInactivityTimeout } from '../hooks/useInactivityTimeout';
 import { hasUnsavedBill } from '../utils/unsavedBill';
 import { billDraft } from '../utils/billDraft';
@@ -63,6 +65,11 @@ export default function MainLayout() {
     editTracker.reset();
   }, [location.pathname, editTracker]);
 
+  // Advertisement popups (on any page) wait while the shop is busy: billing open, the unsaved-bill question,
+  // a payment page, or typing / a bill not saved yet
+  const promotionBusy = effectiveIsBillingOpen || Boolean(leavePrompt) || isBusyPath(location.pathname);
+  const hasUnsavedWork = useCallback(() => hasUnsavedBill() || editTracker.hasUnsavedEdits(), [editTracker]);
+
   // Idle screen (Settings > Preferences): on every page of the app; paused while the unsaved-bill
   // question is open. An unsaved bill gets the question (never discarded); a page with unsaved typing
   // stays as it is and the countdown starts again.
@@ -71,6 +78,8 @@ export default function MainLayout() {
     enabled: Boolean(isAuthReady && !idleExempt && preferences.idleScreenEnabled && !leavePrompt),
     seconds: preferences.idleScreenTimeoutSeconds,
     onTimeout: () => {
+      // An open advertisement stays until it is closed; the countdown starts again
+      if (isPromotionPopupOpen()) return false;
       if (!hasUnsavedBill() && editTracker.hasUnsavedEdits()) return false;
       requestCustomerSelection('idle');
       return true;
@@ -182,6 +191,9 @@ export default function MainLayout() {
       onStay={handleStayOnBill}
       onLeave={handleLeaveBill}
     />
+    {/* Advertisements, live, on any page where the shop is not busy. Here in the layout so nothing on the page
+        (billing, a page change) can remove one while it cannot be closed yet. */}
+    <DashboardPromotionPopup busy={promotionBusy} hasUnsavedWork={hasUnsavedWork} />
     </>
   );
 }

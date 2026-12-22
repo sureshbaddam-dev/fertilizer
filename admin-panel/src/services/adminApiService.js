@@ -385,6 +385,30 @@ export const adminApiService = {
     return res.data?.data;
   },
 
+  /** One search box for shops: name, owner, mobile, e-mail or shop ID. { items, total, page, limit } */
+  searchBackupShops: async (search, params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/backups/shops`, { ...getAuthHeaders(), params: { search, limit: 10, ...params } });
+    return res.data?.data;
+  },
+
+  /** What a shop backup of this shop would hold, counted now. */
+  previewShopBackup: async (shopId) => {
+    const res = await axios.get(`${API_BASE_URL}/backups/shop/preview`, { ...getAuthHeaders(), params: { shopId } });
+    return res.data?.data;
+  },
+
+  /** Compares one shop of a backup with a destination shop. { sourceShopId?, destinationShopId } */
+  previewShopRestore: async (backupId, body) => {
+    const res = await axios.post(`${API_BASE_URL}/backups/${encodeURIComponent(backupId)}/shop-restore/preview`, body, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** Adds the missing records. body: { sourceShopId?, destinationShopId, confirmationText, planHash } */
+  executeShopRestore: async (backupId, body) => {
+    const res = await axios.post(`${API_BASE_URL}/backups/${encodeURIComponent(backupId)}/shop-restore/execute`, body, getAuthHeaders());
+    return res.data?.data;
+  },
+
   createShopBackup: async (userId) => {
     const res = await axios.post(`${API_BASE_URL}/backups/shop`, { userId }, getAuthHeaders());
     return res.data?.data;
@@ -505,15 +529,84 @@ export const adminApiService = {
     return res.data?.data;
   },
 
+  /**
+   * Sends a notification. Pass a FormData (promotional image/video) or a plain object; the server checks every rule.
+   * Resolves to { notification, duplicate }.
+   */
   sendAdminNotification: async (data) => {
     const res = await axios.post(`${API_BASE_URL}/notifications/send`, data, getAuthHeaders());
     return res.data?.data;
   },
 
-  getNotificationsHistory: async () => {
-    const res = await axios.get(`${API_BASE_URL}/notifications/history`, getAuthHeaders());
+  /** One page of sent notifications, newest first. params: { page, limit, audience, type } */
+  getNotificationsHistory: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/notifications/history`, { ...getAuthHeaders(), params: { page: 1, limit: 10, ...params } });
     return res.data?.data;
   },
+
+  /** Shops for the individual-recipient picker: { items, total, page, limit } */
+  searchNotificationRecipients: async (search, params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/notifications/recipients`, { ...getAuthHeaders(), params: { search, limit: 8, ...params } });
+    return res.data?.data;
+  },
+
+  // Paid advertisements (shown to shops as a Dashboard popup and in the bell's Promotions tab)
+  /** One page of advertisements, newest first. params: { page, limit, status } -> { items, total, page, limit } */
+  getAdvertisements: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements`, { ...getAuthHeaders(), params: { page: 1, limit: 20, ...params } });
+    return res.data?.data;
+  },
+
+  getAdvertisement: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** formData: from buildAdFormData. Saved as a draft. */
+  createAdvertisement: async (formData) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements`, formData, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  updateAdvertisement: async (id, formData) => {
+    const res = await axios.patch(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}`, formData, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  activateAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/activate`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  pauseAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/pause`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  endAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/end`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** Districts, mandals and villages/towns that shops have saved, with shop counts. */
+  getAdvertisementPlaces: async () => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/places`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** How many shops a targeting reaches now. body: { targetMode, targets?, targetShopIds? } */
+  getAdvertisementAudience: async (body) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/audience`, body, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  getAdvertisementAnalytics: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/analytics`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** Absolute address of a file the server stored locally (development); Cloudinary addresses pass through. */
+  mediaUrl: (url) => (url && url.startsWith('/') ? `${BACKEND_BASE}${url}` : url || ''),
 
   // Audit Logs
   getAuditLogs: async () => {

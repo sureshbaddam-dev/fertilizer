@@ -9,6 +9,9 @@ import { adminActivityController } from './controllers/adminActivity.controller.
 import { systemHealthController } from './controllers/systemHealth.controller.js';
 import { announcementController } from './controllers/announcement.controller.js';
 import { dataTransferController } from './controllers/dataTransfer.controller.js';
+import { adminNotificationController } from './controllers/adminNotification.controller.js';
+import { parseNotificationMedia } from './middlewares/notificationMedia.middleware.js';
+import { advertisementController } from '../promotions/controllers/promotion.controller.js';
 
 const router = express.Router();
 
@@ -68,8 +71,22 @@ router.delete('/admins/:adminId', superAdminOnly, adminController.deleteAdminUse
 // Notifications
 router.post('/notifications/user', supportAdminAuth, adminController.sendSingleUserNotification);
 router.post('/notifications/users', supportAdminAuth, adminController.sendSingleUserNotification);
-router.post('/notifications/send', adminOnly, adminController.sendAdminNotification);
-router.get('/notifications/history', adminController.getNotificationsHistory);
+// Broadcast or one shop; a promotional notification may carry one image and one video (super_admin, admin)
+router.post('/notifications/send', adminOnly, parseNotificationMedia, adminNotificationController.send);
+
+// Paid advertisements: create, edit (poster image and/or video), activate, pause, end, figures
+router.get('/advertisements', adminOnly, advertisementController.list);
+router.post('/advertisements', adminOnly, parseNotificationMedia, advertisementController.create);
+router.get('/advertisements/places', adminOnly, advertisementController.places);
+router.post('/advertisements/audience', adminOnly, advertisementController.audience);
+router.get('/advertisements/:id', adminOnly, advertisementController.get);
+router.patch('/advertisements/:id', adminOnly, parseNotificationMedia, advertisementController.update);
+router.post('/advertisements/:id/activate', adminOnly, advertisementController.activate);
+router.post('/advertisements/:id/pause', adminOnly, advertisementController.pause);
+router.post('/advertisements/:id/end', adminOnly, advertisementController.end);
+router.get('/advertisements/:id/analytics', adminOnly, advertisementController.analytics);
+router.get('/notifications/recipients', adminOnly, adminNotificationController.recipients);
+router.get('/notifications/history', adminNotificationController.history);
 
 // Audit Logs (Restricted to super_admin and admin)
 router.get('/audit-logs', adminOnly, adminController.getAuditLogs);

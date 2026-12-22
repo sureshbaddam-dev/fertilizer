@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Bell, CheckCheck, Menu, Plus, Search, MessageSquare, Megaphone, ChevronDown, ChevronRight, User, LogOut, Users } from 'lucide-react';
 import BrandLogo from '../common/BrandLogo';
@@ -17,8 +17,13 @@ import { formatRelativeTimeIST, formatISTDate, calculateRemainingDays, getTrialC
 import { useT } from '../../i18n';
 import { getSalePrice } from '../../utils/productPrice';
 import { formatAmount } from '../../utils/money';
+import { getImageUrl } from '../../utils/imageUtils';
+import PromotionsList from '../promotions/PromotionsList';
+import PromotionModal from '../promotions/PromotionModal';
 
-const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements'];
+// "Promotions" lists the advertisements running for this shop; it is separate from notifications
+const PROMOTIONS_TAB = 'Promotions';
+const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements', PROMOTIONS_TAB];
 
 export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddProduct, onOpenCustomerSelection }) {
   const navigate = useNavigate();
@@ -42,6 +47,8 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [selectedNotifCat, setSelectedNotifCat] = useState('All');
+  const [openPromotion, setOpenPromotion] = useState(null);
+  const queryClient = useQueryClient();
   const [readNotifIds, setReadNotifIds] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('vedixa_read_notifs') || '[]');
@@ -480,7 +487,9 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                   </div>
 
                   <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                    {filteredNotifications.length > 0 ? (
+                    {selectedNotifCat === PROMOTIONS_TAB ? (
+                      <PromotionsList onOpen={(ad) => { setIsNotifOpen(false); setOpenPromotion(ad); }} />
+                    ) : filteredNotifications.length > 0 ? (
                       filteredNotifications.map((notif) => {
                         const isRead = notif.read;
                         return (
@@ -510,6 +519,16 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                               <p className="text-[10px] text-slate-600 leading-tight mt-0.5 font-medium">
                                 {notif.message}
                               </p>
+                              {Array.isArray(notif.attachments) && notif.attachments.length > 0 && (
+                                // Promotional image/video; using the player does not open the notification
+                                <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                  {notif.attachments.map((a) => (a.kind === 'video' ? (
+                                    <video key={a.url} src={getImageUrl(a.url)} controls preload="metadata" playsInline className="w-full max-h-40 rounded-lg bg-slate-900" />
+                                  ) : (
+                                    <img key={a.url} src={getImageUrl(a.url)} alt="" loading="lazy" className="w-full max-h-36 rounded-lg object-cover border border-slate-100" />
+                                  )))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -749,6 +768,17 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
             </div>
           )}
         </div>
+      )}
+      {openPromotion && (
+        <PromotionModal
+          key={openPromotion.id}
+          ad={openPromotion}
+          mode="details"
+          onClosed={() => {
+            setOpenPromotion(null);
+            queryClient.invalidateQueries({ queryKey: ['promotions'] });
+          }}
+        />
       )}
     </header>
   );

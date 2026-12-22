@@ -358,6 +358,8 @@ export const dashboardService = {
         timestamp: isoCreated,
         createdAt: isoCreated,
         read: readIds.has(String(an._id)),
+        // Promotional image/video: only the kind and the file address
+        attachments: (an.attachments || []).map((a) => ({ kind: a.kind, url: a.url })),
         category: isTicketMsg ? 'Support Tickets' : 'Admin Announcements',
         path: isTicketMsg ? '/support' : '/dashboard',
       });

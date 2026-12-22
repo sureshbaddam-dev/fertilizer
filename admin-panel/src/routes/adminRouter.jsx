@@ -32,6 +32,7 @@ const DemoRequestsPage = lazy(() => import('../pages/DemoRequests/DemoRequestsPa
 const AdminActivityPage = lazy(() => import('../pages/AdminActivity/AdminActivityPage'));
 const SystemHealthPage = lazy(() => import('../pages/SystemHealth/SystemHealthPage'));
 const AnnouncementsPage = lazy(() => import('../pages/Announcements/AnnouncementsPage'));
+const AdvertisementsPage = lazy(() => import('../pages/Advertisements/AdvertisementsPage'));
 const DataTransferPage = lazy(() => import('../pages/DataTransfer/DataTransferPage'));
 
 const AdminRouteFallback = () => (
@@ -97,6 +98,7 @@ export const adminRouter = createBrowserRouter([
       { path: 'reports', element: wrapAdminRoute(AdminReportsPage, true, ALL_ADMIN_ROLES) },
       { path: 'notifications', element: wrapAdminRoute(SendNotificationPage, true, CORE_ADMIN_ROLES) },
       { path: 'announcements', element: wrapAdminRoute(AnnouncementsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'advertisements', element: wrapAdminRoute(AdvertisementsPage, true, CORE_ADMIN_ROLES) },
       { path: 'data-transfer', element: wrapAdminRoute(DataTransferPage, true, ['super_admin']) },
       { path: 'support', element: wrapAdminRoute(AdminSupportTicketsPage, true, ALL_ADMIN_ROLES) },
       { path: 'admins', element: wrapAdminRoute(AdminsManagementPage, true, CORE_ADMIN_ROLES) },

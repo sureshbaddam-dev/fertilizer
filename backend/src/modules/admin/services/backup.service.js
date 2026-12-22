@@ -129,6 +129,38 @@ export async function loadBackupSnapshotData(backupConn, backupId) {
   return snapshot.snapshotData;
 }
 
+/**
+ * Only the records `keep(collectionName, record)` accepts, read one chunk at a time, so a single shop can be
+ * taken out of a large full backup without holding every shop in memory. Older one-piece backups are read
+ * whole and then filtered.
+ */
+export async function loadBackupRecordsWhere(backupConn, backupId, keep) {
+  const { SnapshotModel, ChunkModel } = getBackupModels(backupConn);
+  const snapshot = await SnapshotModel.findOne({ backupId }).lean();
+  if (!snapshot || !snapshot.snapshotData) throw new Error('Backup payload not found');
+  const out = {};
+  const take = (part) => {
+    for (const [colName, records] of Object.entries(part || {})) {
+      if (!Array.isArray(records)) continue;
+      const kept = records.filter((r) => keep(colName, r));
+      if (kept.length) (out[colName] ||= []).push(...kept);
+    }
+  };
+  if (snapshot.snapshotData.__chunked !== true) {
+    take(snapshot.snapshotData);
+    return out;
+  }
+  let expected = 0;
+  const cursor = ChunkModel.find({ backupId }).sort({ chunkIndex: 1 }).lean().cursor();
+  for await (const chunk of cursor) {
+    if (chunk.chunkIndex !== expected) throw new Error('Backup chunk data is missing or corrupted');
+    expected += 1;
+    take(typeof chunk.payloadJson === 'string' ? EJSON.parse(chunk.payloadJson) : chunk.payloadJson);
+  }
+  if (expected === 0 || expected !== snapshot.snapshotData.totalChunks) throw new Error('Backup chunk data is missing or corrupted');
+  return out;
+}
+
 /** Throws when a stored snapshot does not hold the number of records recorded for it. */
 export function assertSnapshotMatchesStats(snapshotData, collectionStats) {
   for (const { collectionName, recordCount } of collectionStats || []) {
@@ -438,6 +470,47 @@ export const backupService = {
   createDatabaseBackup: ({ adminUser, req, isSafety = false }) => runBackup({ backupType: isSafety ? 'SAFETY' : 'MANUAL', adminUser, req }),
 
   createShopBackup: ({ shopId, adminUser, req, restoreLockJobId = null }) => runBackup({ backupType: 'SHOP', shopId, adminUser, req, restoreLockJobId }),
+
+  /**
+   * What a shop backup of this shop would hold right now, counted in the database with the same filters
+   * the backup itself uses. Reads counts only, never the records.
+   */
+  async previewShopBackup(shopId) {
+    const { shopDirectoryService } = await import('./shopDirectory.service.js');
+    const shop = await shopDirectoryService.get(shopId);
+    if (!shop) throw new AppError('Select an existing shop to back up.', HTTP_STATUS.BAD_REQUEST);
+    // Raw counts need the real ObjectId: a text ID matches nothing
+    const included = collectionsFor(new mongoose.Types.ObjectId(String(shop.shopId)));
+    const collections = [];
+    for (const c of included) {
+      const found = await c.model.collection.countDocuments(c.filter);
+      collections.push({
+        collection: c.name,
+        label: c.label || c.name,
+        found,
+        eligible: found,
+        excluded: 0,
+        note: c.name === 'users'
+          ? 'Sign-in sessions, refresh tokens and e-mail codes are never stored. Password hashes stay inside the backup database and are removed from downloads.'
+          : '',
+      });
+    }
+    const includedNames = new Set(included.map((c) => c.name));
+    const { BACKUP_COLLECTIONS } = await import('./backupCollections.js');
+    const notIncluded = BACKUP_COLLECTIONS.filter((c) => !includedNames.has(c.name)).map((c) => ({
+      collection: c.name,
+      label: c.label || c.name,
+      reason: c.scope === 'platform' ? 'Shared by all shops: kept in full backups only.' : 'Admin Panel records: kept in full backups only.',
+    }));
+    return {
+      shop,
+      collections,
+      totalRecords: collections.reduce((sum, c) => sum + c.eligible, 0),
+      totalExcluded: 0,
+      notIncluded,
+      countedAt: new Date(),
+    };
+  },
 
   createScheduledBackup: ({ scheduledDateKey }) => runBackup({ backupType: 'SCHEDULED', scheduledDateKey }),
 

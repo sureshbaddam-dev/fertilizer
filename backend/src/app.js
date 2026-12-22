@@ -167,6 +167,7 @@ import supportRoutes from './modules/support/support.routes.js';
 import subscriptionRoutes from './modules/subscription/subscription.routes.js';
 import adminRoutes from './modules/admin/admin.routes.js';
 import notificationRoutes from './modules/notifications/notification.routes.js';
+import promotionRoutes from './modules/promotions/promotion.routes.js';
 import { trackWebsiteVisitor, recordVisitorHit, validateAnalyticsPayload } from './modules/admin/middlewares/visitorTracking.middleware.js';
 import { analyticsIpLimiter, analyticsVisitorLimiter } from './middlewares/security.middleware.js';
 import { getClientIp } from './utils/ip.utils.js';
@@ -204,6 +205,8 @@ app.use(`${envConfig.apiPrefix}/admin`, adminRoutes);
 
 // Web Push & Notifications Routes
 app.use(`${envConfig.apiPrefix}/notifications`, notificationRoutes);
+// Advertisements for the signed-in shop (Dashboard popup, Promotions section)
+app.use(`${envConfig.apiPrefix}/promotions`, promotionRoutes);
 
 // 404 Not Found Handler
 app.use(notFoundHandler);

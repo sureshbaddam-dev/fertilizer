@@ -109,7 +109,8 @@ export const getOrCreateSubscriptionSettings = async () => {
   return settings;
 };
 
-const ADMIN_ROLES = ['admin', 'super_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
+// Every Admin Panel role, in both spellings the User model allows, so admins are never counted as shops
+const ADMIN_ROLES = ['admin', 'super_admin', 'finance_admin', 'support_admin', 'SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
 
 export const getMerchantUserFilter = () => {
   const envAdminPhone = (process.env.ADMIN_PHONE_NUMBER || '').trim();

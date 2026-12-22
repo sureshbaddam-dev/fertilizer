@@ -57,7 +57,8 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6 font-sans w-full max-w-full">
-      
+      {/* The advertisement popup is opened by the main layout (MainLayout), not by this page */}
+
       {/* 1. Available Products Section */}
       <MostSellingProducts
         onQuickAdd={onQuickAddProduct}

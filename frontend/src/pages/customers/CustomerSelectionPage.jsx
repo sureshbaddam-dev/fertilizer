@@ -9,6 +9,7 @@ import { useInactivityTimeout } from '../../hooks/useInactivityTimeout';
 import { useScreenWakeLock } from '../../hooks/useScreenWakeLock';
 import { useT } from '../../i18n';
 import SubscriptionRequiredModal from '../../components/common/SubscriptionRequiredModal';
+import DashboardPromotionPopup from '../../components/promotions/DashboardPromotionPopup';
 import {
   ACTION_ATTRIBUTE,
   DASHBOARD_PATH,
@@ -290,6 +291,8 @@ export default function CustomerSelectionPage() {
         onClose={() => setIsSubModalOpen(false)}
         featureName="Billing & Invoices"
       />
+      {/* The idle screen leads here, so a shop that leaves VEDIXA open still gets live advertisements */}
+      <DashboardPromotionPopup />
     </>
   );
 }

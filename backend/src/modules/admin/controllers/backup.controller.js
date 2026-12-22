@@ -44,6 +44,59 @@ const backupSettingsView = async () => {
 };
 
 export const backupController = {
+  /** Shops matching a name, owner, mobile, e-mail or shop ID (one page). */
+  searchShops: async (req, res, next) => {
+    try {
+      const { shopDirectoryService } = await import('../services/shopDirectory.service.js');
+      const data = await shopDirectoryService.search({ search: req.query.search, page: req.query.page, limit: req.query.limit });
+      return sendSuccess(res, 'Shops', data);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /** What a shop backup of this shop would hold, counted now. Reads only. */
+  previewShopBackup: async (req, res, next) => {
+    try {
+      const data = await backupService.previewShopBackup(req.query.shopId || req.body?.shopId);
+      return sendSuccess(res, 'Shop backup preview', data);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /** Compares one shop of a backup with a destination shop. Reads only. */
+  previewShopRestore: async (req, res, next) => {
+    try {
+      const { shopRestoreService } = await import('../services/shopRestore.service.js');
+      const data = await shopRestoreService.preview({
+        backupId: req.params.backupId,
+        sourceShopId: req.body?.sourceShopId,
+        destinationShopId: req.body?.destinationShopId,
+      });
+      return sendSuccess(res, 'Restore comparison', data);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /** Adds the destination's missing records from the backup, exactly as previewed. */
+  executeShopRestore: async (req, res, next) => {
+    try {
+      const { shopRestoreService } = await import('../services/shopRestore.service.js');
+      const data = await shopRestoreService.execute({
+        backupId: req.params.backupId,
+        sourceShopId: req.body?.sourceShopId,
+        destinationShopId: req.body?.destinationShopId,
+        confirmationText: req.body?.confirmationText,
+        planHash: req.body?.planHash,
+      }, req.adminUser, req);
+      return sendSuccess(res, 'Missing records restored', data);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   createShopBackup: async (req, res, next) => {
     try {
       const metadata = await backupService.createShopBackup({ shopId: req.body?.userId, adminUser: req.adminUser, req });

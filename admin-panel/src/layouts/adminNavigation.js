@@ -15,6 +15,7 @@ import {
   LifeBuoy,
   Bell,
   Megaphone,
+  BadgePercent,
   UserCog,
   History,
   Activity,
@@ -69,6 +70,7 @@ export const NAV_GROUPS = [
       { label: 'Support Center', path: '/admin/support', icon: LifeBuoy, roles: ALL_ADMIN_ROLES, badge: 'support' },
       { label: 'Notifications', path: '/admin/notifications', icon: Bell, roles: CORE_ADMIN_ROLES },
       { label: 'Announcements', path: '/admin/announcements', icon: Megaphone, roles: CORE_ADMIN_ROLES },
+      { label: 'Advertisements', path: '/admin/advertisements', icon: BadgePercent, roles: CORE_ADMIN_ROLES },
     ],
   },
   {

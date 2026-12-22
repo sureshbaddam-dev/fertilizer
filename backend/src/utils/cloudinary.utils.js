@@ -107,7 +107,8 @@ export const uploadToCloudinaryStream = (fileBuffer, folder = 'general', filenam
     const uploadOptions = {
       folder: `fertilizer_erp/${folder}`,
       public_id: cleanFilename,
-      resource_type: 'image',
+      // 'image' unless the caller uploads a video
+      resource_type: options.resourceType === 'video' ? 'video' : 'image',
     };
 
     if (options.context && typeof options.context === 'object' && Object.keys(options.context).length > 0) {

@@ -14,7 +14,9 @@ router.post('/', backupAdminAuth, backupController.createBackup);
 router.get('/overview', backupAdminAuth, backupController.getBackupOverview);
 router.get('/', backupAdminAuth, backupController.getBackupHistory);
 
-// One shop's data only (super_admin, admin)
+// One shop's data only (super_admin, admin): find the shop, see what its backup would hold, back it up
+router.get('/shops', backupAdminAuth, backupController.searchShops);
+router.get('/shop/preview', backupAdminAuth, backupController.previewShopBackup);
 router.post('/shop', backupAdminAuth, backupController.createShopBackup);
 
 // Storage, daily schedule and retention. Viewing: super_admin, admin. Changing: super_admin only.
@@ -42,5 +44,9 @@ router.post('/:backupId/restore/analyze', superAdminOnly, backupController.analy
 router.post('/:backupId/restore/preview', superAdminOnly, backupController.analyzeRestore);
 router.post('/:backupId/restore/execute', superAdminOnly, backupController.executeRestore);
 router.post('/:backupId/restore', superAdminOnly, backupController.executeRestore);
+
+// One shop of a backup into an existing shop, adding only what is missing: STRICTLY SUPER_ADMIN ONLY
+router.post('/:backupId/shop-restore/preview', superAdminOnly, backupController.previewShopRestore);
+router.post('/:backupId/shop-restore/execute', superAdminOnly, backupController.executeShopRestore);
 
 export default router;
