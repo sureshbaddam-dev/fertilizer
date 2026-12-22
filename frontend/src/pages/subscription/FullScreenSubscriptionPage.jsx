@@ -143,19 +143,18 @@ export default function FullScreenSubscriptionPage() {
   ];
 
   // Coupon Validation Mutation
+  // The server checks the coupon against the chosen plan and returns the price, discount and final amount
   const couponMutation = useMutation({
-    mutationFn: ({ code, price }) => subscriptionService.validateCoupon(code, price),
-    onSuccess: (res) => {
-      if (checkoutPlan) {
-        setAppliedCheckoutCoupon(res.data || res);
-      } else {
-        setAppliedHeaderCoupon(res.data || res);
-      }
+    mutationFn: ({ code, planCode }) => subscriptionService.validateCoupon(code, planCode),
+    onSuccess: (res, variables) => {
+      const quote = res?.data || res;
+      if (variables.target === 'checkout') setAppliedCheckoutCoupon(quote);
+      else setAppliedHeaderCoupon(quote);
       setCouponError('');
     },
-    onError: (err) => {
-      setCouponError(err?.message || 'Invalid coupon code');
-      if (checkoutPlan) setAppliedCheckoutCoupon(null);
+    onError: (err, variables) => {
+      setCouponError(err?.message || 'This coupon code is not valid.');
+      if (variables.target === 'checkout') setAppliedCheckoutCoupon(null);
       else setAppliedHeaderCoupon(null);
     },
   });
@@ -283,23 +282,47 @@ export default function FullScreenSubscriptionPage() {
     },
   });
 
+  // Amounts shown at checkout come from the server's coupon check for this exact plan.
+  // The payment amount itself is calculated again by the server when the order is created.
+  const activeCoupon = appliedCheckoutCoupon && appliedCheckoutCoupon.planCode === checkoutPlan?.code
+    ? appliedCheckoutCoupon
+    : null;
+  const originalPrice = activeCoupon ? activeCoupon.originalAmount : (checkoutPlan?.price || 0);
+  const discountAmount = activeCoupon ? activeCoupon.discountAmount : 0;
+  const finalPayableAmount = activeCoupon ? activeCoupon.finalAmount : originalPrice;
+
+  // A coupon applied from the header is checked again for the plan chosen at checkout
   const handleApplyHeaderCoupon = () => {
-    if (!headerCouponCode.trim()) return;
-    const basePrice = durationPlans[0]?.price || 199;
-    couponMutation.mutate({ code: headerCouponCode, price: basePrice });
+    const code = headerCouponCode.trim();
+    const firstPlan = durationPlans[0];
+    if (!code || !firstPlan) return;
+    couponMutation.mutate({ code, planCode: firstPlan.code, target: 'header' });
   };
 
   const handleApplyCheckoutCoupon = () => {
-    if (!checkoutCouponCode.trim() || !checkoutPlan) return;
-    couponMutation.mutate({ code: checkoutCouponCode, price: checkoutPlan.price });
+    const code = checkoutCouponCode.trim();
+    if (!code || !checkoutPlan) return;
+    couponMutation.mutate({ code, planCode: checkoutPlan.code, target: 'checkout' });
+  };
+
+  const handleRemoveCheckoutCoupon = () => {
+    setCheckoutCouponCode('');
+    setAppliedCheckoutCoupon(null);
+    setAppliedHeaderCoupon(null);
+    setHeaderCouponCode('');
+    setCouponError('');
   };
 
   const handleOpenCheckout = (plan) => {
     if (!isSystemActive) return;
     setCheckoutPlan(plan);
-    setCheckoutCouponCode('');
     setAppliedCheckoutCoupon(null);
     setCouponError('');
+    const headerCode = appliedHeaderCoupon?.coupon?.code || '';
+    setCheckoutCouponCode(headerCode);
+    if (headerCode) {
+      couponMutation.mutate({ code: headerCode, planCode: plan.code, target: 'checkout' });
+    }
     setErrorMessage('');
     setSuccessMessage('');
     isInitializingPaymentRef.current = false;
@@ -310,20 +333,19 @@ export default function FullScreenSubscriptionPage() {
     if (!checkoutPlan || createOrderMutation.isPending || verifyMutation.isPending || isInitializingPaymentRef.current) {
       return;
     }
+    if (checkoutCouponCode.trim() && !activeCoupon) {
+      setCouponError('Apply the coupon code, or remove it, before paying.');
+      return;
+    }
     isInitializingPaymentRef.current = true;
     setIsInitializingPayment(true);
     setErrorMessage('');
     createOrderMutation.mutate({
       planCode: checkoutPlan.code,
-      couponCode: appliedCheckoutCoupon?.coupon?.code || appliedHeaderCoupon?.coupon?.code || checkoutCouponCode,
+      couponCode: activeCoupon?.coupon?.code || undefined,
     });
   };
 
-  // Payable calculations for checkout modal
-  const originalPrice = checkoutPlan?.price || 0;
-  const activeCoupon = appliedCheckoutCoupon || appliedHeaderCoupon;
-  const discountAmount = activeCoupon?.discountAmount || 0;
-  const finalPayableAmount = Math.max(0, originalPrice - discountAmount);
 
   return (
     <div className="min-h-screen lg:h-screen lg:max-h-screen bg-slate-100/70 text-slate-800 flex flex-col justify-between overflow-y-auto lg:overflow-hidden font-sans antialiased p-3 sm:p-5 lg:p-6">
@@ -411,9 +433,12 @@ export default function FullScreenSubscriptionPage() {
               Apply
             </Button>
             {appliedHeaderCoupon && (
-              <span className="text-[11px] font-extrabold text-emerald-700 shrink-0">
-                -₹{appliedHeaderCoupon.discountAmount}
+              <span className="text-[11px] font-bold text-emerald-700 shrink-0">
+                ✓ Valid · discount shown at checkout
               </span>
+            )}
+            {!checkoutPlan && couponError && (
+              <span className="text-[11px] font-semibold text-red-600 shrink-0">{couponError}</span>
             )}
           </div>
         )}
@@ -619,8 +644,8 @@ export default function FullScreenSubscriptionPage() {
                 <span className="text-emerald-800">{checkoutPlan.billingPeriod || checkoutPlan.name}</span>
               </div>
               <div className="flex justify-between text-xs font-bold text-slate-800">
-                <span>Base Price:</span>
-                <span className="font-mono">₹{checkoutPlan.price}</span>
+                <span>Plan Price:</span>
+                <span className="font-mono">₹{originalPrice}</span>
               </div>
               {activeCoupon && (
                 <div className="flex justify-between text-xs font-bold text-emerald-700 border-t border-emerald-200/60 pt-1.5">
@@ -641,16 +666,35 @@ export default function FullScreenSubscriptionPage() {
                   type="text"
                   placeholder="ENTER CODE"
                   value={checkoutCouponCode}
-                  onChange={(e) => setCheckoutCouponCode(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    setCheckoutCouponCode(e.target.value.toUpperCase());
+                    setAppliedCheckoutCoupon(null);
+                    setCouponError('');
+                  }}
                   className="text-xs uppercase font-mono py-1.5"
                 />
-                <Button onClick={handleApplyCheckoutCoupon} className="btn-agri-primary text-xs py-1.5 shrink-0">
-                  Apply
+                <Button
+                  onClick={handleApplyCheckoutCoupon}
+                  disabled={couponMutation.isPending || !checkoutCouponCode.trim()}
+                  className="btn-agri-primary text-xs py-1.5 shrink-0"
+                >
+                  {couponMutation.isPending ? 'Checking...' : 'Apply'}
                 </Button>
+                {(activeCoupon || checkoutCouponCode) && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveCheckoutCoupon}
+                    className="px-2 text-xs font-semibold text-slate-500 hover:text-rose-600 cursor-pointer shrink-0"
+                  >
+                    Remove
+                  </button>
+                )}
               </div>
-              {couponError && <p className="text-[11px] text-red-600 font-semibold">{couponError}</p>}
+              {couponError && <p className="text-[11px] text-red-600 font-semibold" role="alert">{couponError}</p>}
               {activeCoupon && (
-                <p className="text-[11px] text-emerald-700 font-extrabold">✓ Discount Applied!</p>
+                <p className="text-[11px] text-emerald-700 font-extrabold">
+                  ✓ {activeCoupon.coupon?.code} applied: you save ₹{discountAmount}
+                </p>
               )}
             </div>
 
@@ -664,7 +708,7 @@ export default function FullScreenSubscriptionPage() {
               </button>
               <Button
                 onClick={handleConfirmPayment}
-                disabled={createOrderMutation.isPending || verifyMutation.isPending || isInitializingPayment}
+                disabled={createOrderMutation.isPending || verifyMutation.isPending || isInitializingPayment || couponMutation.isPending}
                 className="btn-agri-primary text-xs font-bold px-4 py-2 shadow-md cursor-pointer"
               >
                 {createOrderMutation.isPending ? 'Creating Order...' : `Proceed to Pay ₹${finalPayableAmount}`}

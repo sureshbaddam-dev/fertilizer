@@ -299,6 +299,29 @@ export const configureSecurityMiddlewares = (app) => {
     },
   });
 
+  // Rate Limiting Tier 3: heavy or sensitive Admin Panel data operations (create/verify/delete backups, restore,
+  // retention, settings, downloads). Reading lists and details is not counted.
+  const sensitiveAdminOpsLimiter = rateLimit({
+    windowMs: envConfig.rateLimit.windowMs,
+    max: Number(process.env.RATE_LIMIT_MAX_ADMIN_DATA_OPS) || 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    store: new RedisRateLimitStore('rl:admin-sensitive:'),
+    skip: (req) => {
+      if (req.method === 'OPTIONS') return true;
+      if (envConfig.env === 'development') return true;
+      if (req.method === 'GET') return !/\/download\/?$/.test(req.path);
+      return false;
+    },
+    handler: (_req, res) => {
+      return res.status(HTTP_STATUS.TOO_MANY_REQUESTS).json({
+        success: false,
+        message: 'Too many backup, restore or download requests. Please wait a few minutes and try again.',
+        statusCode: HTTP_STATUS.TOO_MANY_REQUESTS,
+      });
+    },
+  });
+
   // Apply Auth limiter to auth sensitive routes (both IP and Account-identifier protection)
   app.use(`${envConfig.apiPrefix}/auth/login`, authLimiter, authIdentifierLimiter);
   app.use(`${envConfig.apiPrefix}/auth/signup`, authLimiter, authIdentifierLimiter);
@@ -309,6 +332,8 @@ export const configureSecurityMiddlewares = (app) => {
   app.use(`${envConfig.apiPrefix}/auth/verify-signup-otp`, authLimiter, authIdentifierLimiter);
   app.use(`${envConfig.apiPrefix}/admin/auth/login`, authLimiter, authIdentifierLimiter);
   app.use(`${envConfig.apiPrefix}/admin/auth/change-password`, authLimiter);
+  app.use(`${envConfig.apiPrefix}/admin/backups`, sensitiveAdminOpsLimiter);
+  app.use(`${envConfig.apiPrefix}/admin/data-transfer`, sensitiveAdminOpsLimiter);
 
   // Apply General API limiter to all other API endpoints
   app.use(`${envConfig.apiPrefix}/`, generalApiLimiter);

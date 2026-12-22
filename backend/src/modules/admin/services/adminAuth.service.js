@@ -28,13 +28,13 @@ const passwordMatches = async (password, hash) => {
   }
 };
 
-const isConfiguredUsername = (name) => {
+export const isConfiguredUsername = (name) => {
   const expected = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
   return Boolean(expected) && typeof name === 'string' && name.trim().toLowerCase() === expected;
 };
 
 /** The configured super admin is the account with the configured phone number, else the super admin role. */
-const findConfiguredAdmin = async (fields = '') => {
+export const findConfiguredAdmin = async (fields = '') => {
   const envAdminPhone = (process.env.ADMIN_PHONE_NUMBER || '').trim();
   const last10 = envAdminPhone.replace(/\D/g, '').slice(-10);
   const adminQuery = {

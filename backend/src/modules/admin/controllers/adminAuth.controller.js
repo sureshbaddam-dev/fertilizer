@@ -2,6 +2,7 @@ import { asyncHandler } from '../../../utils/asyncHandler.js';
 import { sendSuccess } from '../../../common/apiResponse.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { adminAuthService } from '../services/adminAuth.service.js';
+import { adminActivityService } from '../services/adminActivity.service.js';
 import { generateSignedCsrfToken } from '../../../utils/csrf.utils.js';
 import { envConfig } from '../../../config/env.config.js';
 
@@ -38,8 +39,16 @@ const CSRF_COOKIE_OPTIONS = {
 };
 
 export const adminLogin = asyncHandler(async (req, res) => {
-  const { username, password } = req.body;
-  const result = await adminAuthService.loginAdmin({ username, password }, req);
+  const { username, password } = req.body || {};
+  let result;
+  try {
+    result = await adminAuthService.loginAdmin({ username, password }, req);
+  } catch (err) {
+    // Failed sign-ins are recorded for Admin Activity (never the password)
+    await adminActivityService.recordLogin({ outcome: 'FAILED', identifier: typeof username === 'string' ? username : '', error: err, req });
+    throw err;
+  }
+  await adminActivityService.recordLogin({ outcome: 'SUCCESS', identifier: username, user: result.user, req });
 
   clearLegacyAdminCookies(res);
   res.cookie('adminRefreshToken', result.refreshToken, REFRESH_COOKIE_OPTIONS);

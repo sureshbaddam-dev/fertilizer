@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { connectTestDb, closeTestDb, mongoose } from './helpers/testEnv.mjs';
 import { createShop } from './helpers/fixtures.mjs';
 
-const { backupService, serializeSnapshotToChunks } = await import('../src/modules/admin/services/backup.service.js');
+const { backupService, serializeSnapshotToChunks, loadBackupSnapshotData } = await import('../src/modules/admin/services/backup.service.js');
 const { restoreService, restoreTypes, arrayElementType } = await import('../src/modules/admin/services/restore.service.js');
 const { getBackupDbConnection } = await import('../src/config/backupDb.config.js');
 const { getBackupModels } = await import('../src/modules/admin/models/backupAtlas.model.js');
@@ -258,13 +258,16 @@ test('backup → restore into a separate empty database: records, types, referen
   // Two backups of the same data: one stored normally, one in the plain-text chunk format of older/large backups
   const typedId = (await backupService.createDatabaseBackup({ adminUser: null })).backupId;
   const plainId = (await backupService.createDatabaseBackup({ adminUser: null })).backupId;
-  const { SnapshotModel, ChunkModel } = getBackupModels(await getBackupDbConnection());
-  const { snapshotData } = await SnapshotModel.findOne({ backupId: plainId }).lean();
+  const backupConn = await getBackupDbConnection();
+  const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(backupConn);
+  const snapshotData = await loadBackupSnapshotData(backupConn, plainId);
+  await ChunkModel.deleteMany({ backupId: plainId });
   const chunks = serializeSnapshotToChunks(snapshotData, 4000).map((c) => ({ ...c, payloadJson: JSON.stringify(EJSON.parse(c.payloadJson)) }));
   assert.ok(chunks.length > 3);
   assert.match(chunks.find((c) => c.payloadJson.includes('applicableCategories')).payloadJson, /"applicableCategories":\["[0-9a-f]{24}"/);
   await ChunkModel.insertMany(chunks.map((c) => ({ ...c, backupId: plainId })));
   await SnapshotModel.updateOne({ backupId: plainId }, { snapshotData: { __chunked: true, totalChunks: chunks.length } });
+  await MetadataModel.updateOne({ backupId: plainId }, { formatVersion: 1, chunkCount: chunks.length, checksum: '' });
 
   for (const [label, backupId] of [['typed', typedId], ['plain text', plainId]]) {
     const target = `${SOURCE_DB}_restore_${label === 'typed' ? 't' : 'p'}`;

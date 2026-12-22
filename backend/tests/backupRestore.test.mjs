@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { connectTestDb, closeTestDb, mongoose } from './helpers/testEnv.mjs';
 import { createShop } from './helpers/fixtures.mjs';
 
-const { backupService, serializeSnapshotToChunks, reassembleChunksToSnapshot } = await import('../src/modules/admin/services/backup.service.js');
+const { backupService, serializeSnapshotToChunks, reassembleChunksToSnapshot, loadBackupSnapshotData } = await import('../src/modules/admin/services/backup.service.js');
 const { restoreService } = await import('../src/modules/admin/services/restore.service.js');
 const { getBackupDbConnection } = await import('../src/config/backupDb.config.js');
 const { getBackupModels } = await import('../src/modules/admin/models/backupAtlas.model.js');
@@ -31,6 +31,28 @@ const dump = async (ignore = []) => {
     }
   }
   return out;
+};
+/**
+ * Rewrites a new backup into a format of older backups (formatVersion 1), so those keep being tested:
+ * 'inline' (one snapshot document), 'chunked' (typed text chunks) or 'chunked-plain' (plain JSON chunks).
+ */
+const makeLegacy = async (backupId, mode) => {
+  const conn = await getBackupDbConnection();
+  const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(conn);
+  const snapshotData = await loadBackupSnapshotData(conn, backupId);
+  await ChunkModel.deleteMany({ backupId });
+  let chunks = [];
+  if (mode === 'inline') {
+    await SnapshotModel.updateOne({ backupId }, { snapshotData });
+  } else {
+    chunks = serializeSnapshotToChunks(snapshotData, 4000).map((c) => (
+      mode === 'chunked-plain' ? { ...c, payloadJson: JSON.stringify(EJSON.parse(c.payloadJson)) } : c
+    ));
+    await ChunkModel.insertMany(chunks.map((c) => ({ ...c, backupId })));
+    await SnapshotModel.updateOne({ backupId }, { snapshotData: { __chunked: true, totalChunks: chunks.length } });
+  }
+  await MetadataModel.updateOne({ backupId }, { formatVersion: 1, isChunked: mode !== 'inline', chunkCount: chunks.length, checksum: '' });
+  return { snapshotData, chunks };
 };
 const stockOf = async (product) => {
   const batches = await model('ProductBatch').find({ productId: product._id, isDeleted: { $ne: true } }).lean();
@@ -209,6 +231,7 @@ test('unsafe requests are refused before anything is written', async () => {
   await assert.rejects(restore(id, { confirmationText: 'restore' }), /must type RESTORE/);
 
   const { MetadataModel, SnapshotModel } = getBackupModels(await getBackupDbConnection());
+  await makeLegacy(id, 'inline');
   await SnapshotModel.collection.updateOne({ backupId: id }, { $pop: { 'snapshotData.salesInvoices': 1 } });
   await assert.rejects(restore(id, target), /incomplete: salesInvoices/);
   await MetadataModel.updateOne({ backupId: id }, { status: 'FAILED' });
@@ -216,24 +239,21 @@ test('unsafe requests are refused before anything is written', async () => {
   assert.deepEqual(await dump(), expected);
 });
 
-test('large (chunked) backups restore identically, including those made before the fix', async () => {
+test('chunked backups restore identically, in the current format and in those made before it', async () => {
   await wipe();
   const s = await busyShop('M');
   const expected = await dump();
-  const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(await getBackupDbConnection());
-  for (const isOldFormat of [false, true]) {
+  const { MetadataModel, ChunkModel } = getBackupModels(await getBackupDbConnection());
+  for (const mode of ['current', 'chunked', 'chunked-plain']) {
     const id = await backup();
-    const { snapshotData } = await SnapshotModel.findOne({ backupId: id }).lean();
-    const chunks = serializeSnapshotToChunks(snapshotData, 4000).map((c) => (
-      isOldFormat ? { ...c, payloadJson: JSON.stringify(EJSON.parse(c.payloadJson)) } : c
-    ));
-    assert.ok(chunks.length > 3);
-    if (!isOldFormat) assert.deepEqual(EJSON.stringify(reassembleChunksToSnapshot(chunks)), EJSON.stringify(snapshotData));
-    await ChunkModel.insertMany(chunks.map((c) => ({ ...c, backupId: id })));
-    await SnapshotModel.updateOne({ backupId: id }, { snapshotData: { __chunked: true, totalChunks: chunks.length } });
+    if (mode !== 'current') {
+      const { snapshotData, chunks } = await makeLegacy(id, mode);
+      assert.ok(chunks.length > 3);
+      if (mode === 'chunked') assert.deepEqual(EJSON.stringify(reassembleChunksToSnapshot(chunks)), EJSON.stringify(snapshotData));
+    }
     await wipe();
     await restore(id);
-    assert.deepEqual(await dump(), expected, `old format: ${isOldFormat}`);
+    assert.deepEqual(await dump(), expected, `format: ${mode}`);
     assert.equal(await model('Product').countDocuments({ userId: s.userId }), 2);
 
     await ChunkModel.deleteOne({ backupId: id, chunkIndex: 1 });
@@ -253,17 +273,23 @@ test('a bill saved while the backup runs is fully in it or not at all', async ()
   for (let i = 0; i < 5; i += 1) ids.push(await backup());
   isRunning = false;
   await billing;
-  const { SnapshotModel } = getBackupModels(await getBackupDbConnection());
+  const conn = await getBackupDbConnection();
   for (const backupId of ids) {
-    const { snapshotData: d } = await SnapshotModel.findOne({ backupId }).lean();
-    assert.equal(d.products[0].totalStock, 1000 - d.salesInvoices.length);
-    assert.equal(d.productBatches[0].currentStock, 1000 - d.salesInvoices.length);
+    const d = await loadBackupSnapshotData(conn, backupId);
+    const sold = (d.salesInvoices || []).length;
+    assert.equal(d.products[0].totalStock, 1000 - sold);
+    assert.equal(d.productBatches[0].currentStock, 1000 - sold);
   }
 });
 
-test('backups hold no password hash or session token', async () => {
+test('internal backups keep password hashes (so restored shops can sign in); downloads never hold them or session tokens', async () => {
   await wipe();
   await User.create({ ownerName: 'X', mobile: '9999999999', passwordHash: 'hash-value', currentRefreshToken: 'token-value' });
-  const payload = await backupService.downloadBackupPayload(await backup());
+  const id = await backup();
+  const internal = await loadBackupSnapshotData(await getBackupDbConnection(), id);
+  assert.equal(internal.users[0].passwordHash, 'hash-value');
+  assert.doesNotMatch(JSON.stringify(internal), /token-value/);
+  const payload = await backupService.downloadBackupPayload(id);
+  assert.equal(payload.snapshotData.users.length, 1);
   assert.doesNotMatch(JSON.stringify(payload), /hash-value|token-value/);
 });

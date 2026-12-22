@@ -20,3 +20,10 @@ export const unsubscribePush = asyncHandler(async (req, res) => {
   await pushNotificationService.removeSubscription(req.user._id, endpoint);
   return sendSuccess(res, 'Push subscription removed successfully', null, HTTP_STATUS.OK);
 });
+
+// The shop opened admin notifications in its bell (ids may carry the "admin-" prefix the bell uses)
+export const markAdminNotificationsRead = asyncHandler(async (req, res) => {
+  const { announcementService } = await import('../admin/services/announcement.service.js');
+  const result = await announcementService.markRead(req.user._id, req.body?.ids);
+  return sendSuccess(res, 'Read status saved.', result, HTTP_STATUS.OK);
+});

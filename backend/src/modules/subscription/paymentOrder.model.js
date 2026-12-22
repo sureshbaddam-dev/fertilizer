@@ -41,6 +41,25 @@ const paymentOrderSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    couponId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Coupon',
+      default: null,
+    },
+    // true while this order holds one of the shop's per-coupon uses
+    couponUserReserved: {
+      type: Boolean,
+      default: false,
+    },
+    // Plan price before the coupon, and the discount the server calculated
+    originalAmount: {
+      type: Number,
+      default: null,
+    },
+    discountAmount: {
+      type: Number,
+      default: 0,
+    },
     status: {
       type: String,
       enum: ['CREATED', 'PAID', 'FAILED', 'CANCELLED'],
@@ -78,6 +97,7 @@ const paymentOrderSchema = new mongoose.Schema(
 );
 
 paymentOrderSchema.index({ userId: 1, createdAt: -1 });
+paymentOrderSchema.index({ couponCode: 1, createdAt: -1 });
 // One Razorpay payment can pay for one order only
 paymentOrderSchema.index(
   { razorpayPaymentId: 1 },

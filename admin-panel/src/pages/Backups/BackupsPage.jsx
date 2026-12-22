@@ -23,11 +23,37 @@ import {
   Search,
   Copy,
   Fingerprint,
+  DatabaseBackup,
+  Store,
+  CalendarClock,
+  Scissors,
+  BellRing,
 } from 'lucide-react';
 import { adminApiService } from '../../services/adminApiService';
 import StatusBadge from '../../components/StatusBadge';
 import DataTable from '../../components/DataTable';
 import { formatISTDateTime } from '../../utils/adminDateUtils';
+import { useAdminAuth } from '../../routes/AdminProtectedRoute';
+import PageHeader from '../../components/ui/PageHeader';
+import Card from '../../components/ui/Card';
+import Badge from '../../components/ui/Badge';
+import Button from '../../components/ui/Button';
+import StatCard from '../../components/ui/StatCard';
+import Table from '../../components/ui/Table';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import ErrorState from '../../components/ui/ErrorState';
+import { Skeleton } from '../../components/ui/Skeleton';
+import {
+  BACKUP_TYPES, backupTypeOf, statusView, verificationView, storageLevel, percentWidth, describeRetention, isSuperAdmin,
+} from './backupView';
+
+const formatBytesUi = (bytes) => {
+  if (!bytes) return '0 KB';
+  const units = ['bytes', 'KB', 'MB', 'GB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${parseFloat((bytes / 1024 ** i).toFixed(1))} ${units[i]}`;
+};
+const errorText = (err, fallback) => err?.response?.data?.message || err?.message || fallback;
 
 // Robust Normalization Helper: Extracts a plain Array safely from any API response structure
 const normalizeArrayData = (res, preferredKey = null) => {
@@ -46,7 +72,25 @@ const normalizeArrayData = (res, preferredKey = null) => {
 export default function BackupsPage() {
   const [activeTab, setActiveTab] = useState('backups'); // 'backups' | 'restore-history'
   const [overview, setOverview] = useState(null);
-  const [backups, setBackups] = useState([]);
+  const { adminUser } = useAdminAuth();
+  const superAdmin = isSuperAdmin(adminUser?.role);
+  const [settings, setSettings] = useState(null);
+  const [settingsError, setSettingsError] = useState('');
+  const [alerts, setAlerts] = useState({ items: [], unreadCount: 0 });
+  const [notice, setNotice] = useState(null);
+  const [historyQuery, setHistoryQuery] = useState({ page: 1, type: '', status: '' });
+  const [historyPage, setHistoryPage] = useState({ items: [], total: 0, page: 1, limit: 10 });
+  const [isHistoryLoading, setIsHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState('');
+  const [verifyingId, setVerifyingId] = useState(null);
+  const [isShopBackupOpen, setIsShopBackupOpen] = useState(false);
+  const [shopQuery, setShopQuery] = useState('');
+  const [shopResults, setShopResults] = useState([]);
+  const [selectedShop, setSelectedShop] = useState(null);
+  const [scheduleTarget, setScheduleTarget] = useState(null);
+  const [retentionPreview, setRetentionPreview] = useState(null);
+  const [quotaInput, setQuotaInput] = useState('');
+  const shopSearchRef = useRef({ timer: null, reqId: 0 });
   const [restoreHistory, setRestoreHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -92,27 +136,132 @@ export default function BackupsPage() {
     else setIsRefreshing(true);
 
     try {
-      const [overviewData, historyData, restoreData] = await Promise.all([
+      const [overviewData, restoreData, settingsData, alertData] = await Promise.all([
         adminApiService.getBackupOverview().catch(() => null),
-        adminApiService.getBackupHistory().catch(() => []),
         adminApiService.getRestoreHistory().catch(() => []),
+        adminApiService.getBackupSettings().then((d) => { setSettingsError(''); return d; }).catch((err) => { setSettingsError(errorText(err, 'Storage figures are not available.')); return null; }),
+        adminApiService.getAdminAlerts({ unreadOnly: true, limit: 5 }).catch(() => null),
       ]);
+      setSettings(settingsData);
+      if (settingsData?.storageSettings) setQuotaInput(String(settingsData.storageSettings.quotaMB));
+      if (alertData) setAlerts(alertData);
+      setHistoryQuery((q) => ({ ...q }));
 
       const safeOverview = overviewData?.data || overviewData || null;
       setOverview(safeOverview);
-
-      const safeBackups = normalizeArrayData(historyData, 'backups');
-      setBackups(safeBackups);
 
       const safeRestoreHistory = normalizeArrayData(restoreData, 'history');
       setRestoreHistory(safeRestoreHistory);
     } catch (err) {
       console.error('Failed to load backup data:', err);
-      setBackups([]);
       setRestoreHistory([]);
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
+    }
+  };
+
+  // Backup list: one page at a time from the server, re-read whenever the page or a filter changes
+  useEffect(() => {
+    let isCurrent = true;
+    setIsHistoryLoading(true);
+    adminApiService.getBackupHistoryPage({ page: historyQuery.page, limit: 10, type: historyQuery.type || undefined, status: historyQuery.status || undefined })
+      .then((data) => {
+        if (!isCurrent) return;
+        setHistoryPage({ items: data?.items || [], total: data?.total || 0, page: data?.page || 1, limit: data?.limit || 10 });
+        setHistoryError('');
+      })
+      .catch((err) => { if (isCurrent) setHistoryError(errorText(err, 'The backup list could not be loaded.')); })
+      .finally(() => { if (isCurrent) setIsHistoryLoading(false); });
+    return () => { isCurrent = false; };
+  }, [historyQuery]);
+
+  const schedule = settings?.schedule || null;
+  const storage = settings?.storage || null;
+  const isJobRunning = Boolean(overview?.isBackupRunning || overview?.isRestoreRunning);
+
+  const handleVerify = async (backup) => {
+    setVerifyingId(backup.backupId);
+    try {
+      const result = await adminApiService.verifyBackup(backup.backupId);
+      const passed = result?.verification?.status === 'PASSED';
+      setNotice({ tone: passed ? 'success' : 'danger', text: `${backup.backupId}: ${passed ? 'verified' : 'FAILED verification'}. ${result?.verification?.message || ''}` });
+      fetchBackupsData(false);
+    } catch (err) {
+      setNotice({ tone: 'danger', text: errorText(err, 'Verification could not run.') });
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const openShopBackup = () => {
+    setSelectedShop(null);
+    setShopQuery('');
+    setShopResults([]);
+    setIsShopBackupOpen(true);
+  };
+
+  const searchShops = (query) => {
+    setShopQuery(query);
+    const ref = shopSearchRef.current;
+    if (ref.timer) clearTimeout(ref.timer);
+    const reqId = ++ref.reqId;
+    if (!query.trim()) { setShopResults([]); return; }
+    ref.timer = setTimeout(async () => {
+      try {
+        const res = await adminApiService.getUsersList({ search: query.trim(), limit: 8 });
+        if (reqId === ref.reqId) setShopResults(normalizeArrayData(res, 'users'));
+      } catch {
+        if (reqId === ref.reqId) setShopResults([]);
+      }
+    }, 300);
+  };
+
+  const runShopBackup = async () => {
+    const meta = await adminApiService.createShopBackup(selectedShop._id);
+    setIsShopBackupOpen(false);
+    setNotice({ tone: 'success', text: `Shop backup ${meta?.backupId} created and verified (${meta?.sizeFormatted || '0 KB'}, ${meta?.totalRecordsCount || 0} records).` });
+    fetchBackupsData(false);
+  };
+
+  const saveSchedule = async () => {
+    const data = await adminApiService.updateBackupSchedule(scheduleTarget);
+    setSettings(data);
+    setScheduleTarget(null);
+    setNotice({ tone: 'success', text: `Daily backup switched ${data?.schedule?.enabled ? 'on' : 'off'}.` });
+  };
+
+  const saveQuota = async (e) => {
+    e.preventDefault();
+    try {
+      const data = await adminApiService.updateBackupStorageQuota(Number(quotaInput));
+      setSettings(data);
+      setNotice({ tone: 'success', text: `Storage size set to ${data?.storageSettings?.quotaMB} MB.` });
+    } catch (err) {
+      setNotice({ tone: 'danger', text: errorText(err, 'The storage size could not be saved.') });
+    }
+  };
+
+  const openRetentionPreview = async () => {
+    try {
+      setRetentionPreview(await adminApiService.previewBackupRetention());
+    } catch (err) {
+      setNotice({ tone: 'danger', text: errorText(err, 'The clean-up preview could not be made.') });
+    }
+  };
+
+  const applyRetention = async () => {
+    const result = await adminApiService.applyBackupRetention('APPLY RETENTION');
+    setRetentionPreview(null);
+    setNotice({ tone: 'success', text: result?.summary || 'Retention policy applied.' });
+    fetchBackupsData(false);
+  };
+
+  const markAlertRead = async (id) => {
+    try {
+      await adminApiService.markAdminAlertRead(id);
+    } finally {
+      setAlerts((a) => ({ items: a.items.filter((x) => x._id !== id), unreadCount: Math.max(0, (a.unreadCount || 1) - 1) }));
     }
   };
 
@@ -181,7 +330,7 @@ export default function BackupsPage() {
       setSelectedBackupDetails(details);
       setIsDetailsModalOpen(true);
     } catch (err) {
-      alert('Failed to load backup details: ' + err.message);
+      setNotice({ tone: 'danger', text: 'Failed to load backup details: ' + errorText(err, 'unknown error') });
     }
   };
 
@@ -189,7 +338,7 @@ export default function BackupsPage() {
     try {
       await adminApiService.downloadBackup(backup.backupId, `${backup.backupId}_FULL_SNAPSHOT.json`);
     } catch (err) {
-      alert('Failed to download backup snapshot: ' + err.message);
+      setNotice({ tone: 'danger', text: 'Failed to download backup snapshot: ' + errorText(err, 'unknown error') });
     }
   };
 
@@ -203,7 +352,7 @@ export default function BackupsPage() {
       setDeleteConfirmText('');
       fetchBackupsData(false);
     } catch (err) {
-      alert('Failed to delete backup: ' + err.message);
+      setNotice({ tone: 'danger', text: 'Failed to delete backup: ' + errorText(err, 'unknown error') });
     } finally {
       setIsDeleting(false);
     }
@@ -264,7 +413,7 @@ export default function BackupsPage() {
         .map((c) => c.collectionName);
       setSelectedCollections(missingCols);
     } catch (err) {
-      alert('Restore comparison failed: ' + (err.response?.data?.message || err.message));
+      setNotice({ tone: 'danger', text: 'Restore comparison failed: ' + errorText(err, 'unknown error') });
     } finally {
       setIsAnalyzing(false);
     }
@@ -288,7 +437,7 @@ export default function BackupsPage() {
       setRestoreStep(3);
       fetchBackupsData(false);
     } catch (err) {
-      alert('Restore execution failed: ' + (err.response?.data?.message || err.message));
+      setNotice({ tone: 'danger', text: 'Restore execution failed: ' + errorText(err, 'unknown error') });
       setRestoreStep(1);
     } finally {
       setIsExecutingRestore(false);
@@ -297,93 +446,98 @@ export default function BackupsPage() {
 
   const columns = [
     {
-      header: 'BACKUP ID',
+      header: 'Backup',
       key: 'backupId',
-      render: (row) => (
-        <div>
-          <span className="font-mono font-bold text-slate-900 block">{row.backupId}</span>
-          <span className="text-[10px] text-slate-400 font-medium">{row.sourceDatabase || 'MAIN'} → {row.destinationDatabase || 'BACKUP'}</span>
-        </div>
-      ),
+      render: (row) => {
+        const type = BACKUP_TYPES[backupTypeOf(row)] || BACKUP_TYPES.MANUAL;
+        return (
+          <div className="min-w-0">
+            <span className="block font-mono text-xs font-semibold text-slate-900">{row.backupId}</span>
+            <span className="mt-1 flex flex-wrap items-center gap-1.5">
+              <Badge tone={type.tone}>{type.label}</Badge>
+              {row.targetShopName && <span className="truncate text-[11px] text-slate-500">{row.targetShopName}</span>}
+            </span>
+          </div>
+        );
+      },
     },
     {
-      header: 'CREATED DATE',
+      header: 'Created',
       key: 'createdAt',
       render: (row) => (
-        <span className="font-mono text-slate-700 text-xs font-semibold">
-          {formatISTDateTime(row.createdAt)}
-        </span>
-      ),
-    },
-    {
-      header: 'CREATED BY',
-      key: 'createdByAdminName',
-      render: (row) => (
-        <span className="font-bold text-slate-800 text-xs">{row.createdByAdminName || 'System Admin'}</span>
-      ),
-    },
-    {
-      header: 'SIZE',
-      key: 'sizeFormatted',
-      render: (row) => (
-        <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-          {row.sizeFormatted || '0 KB'}
-        </span>
-      ),
-    },
-    {
-      header: 'RECORDS',
-      key: 'totalRecordsCount',
-      render: (row) => (
-        <span className="font-extrabold text-slate-900 text-xs">{(row.totalRecordsCount || 0).toLocaleString('en-IN')} docs</span>
-      ),
-    },
-    {
-      header: 'STATUS',
-      key: 'status',
-      render: (row) => <StatusBadge status={row.status} />,
-    },
-    {
-      header: 'ACTIONS',
-      key: 'actions',
-      render: (row) => (
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => handleViewDetails(row)}
-            title="View Backup Snapshot Details"
-            className="p-1.5 bg-slate-100 hover:bg-slate-200 text-blue-600 rounded-lg transition-colors cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5" />
-          </button>
-          {row.status === 'COMPLETED' && (
-            <button
-              onClick={() => openRestoreWizard(row)}
-              title="Restore Missing Records Only"
-              className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold px-2"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore</span>
-            </button>
-          )}
-          <button
-            onClick={() => handleDownloadPayload(row)}
-            title="Download JSON Snapshot Payload"
-            className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => {
-              setSelectedBackupToDelete(row);
-              setDeleteConfirmText('');
-            }}
-            title="Delete Backup Snapshot"
-            className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+        <div className="text-xs">
+          <span className="block font-medium text-slate-800">{formatISTDateTime(row.createdAt)}</span>
+          <span className="text-slate-500">{row.createdByAdminName || 'System'}</span>
         </div>
       ),
+    },
+    {
+      header: 'Size',
+      key: 'sizeFormatted',
+      align: 'right',
+      render: (row) => (
+        <div className="text-xs">
+          <span className="block font-semibold text-slate-800">{row.sizeFormatted || '0 KB'}</span>
+          <span className="text-slate-500">{(row.totalRecordsCount || 0).toLocaleString('en-IN')} records</span>
+        </div>
+      ),
+    },
+    {
+      header: 'Status',
+      key: 'status',
+      render: (row) => {
+        const v = statusView(row.status);
+        return <span title={row.errorMessage || undefined}><Badge tone={v.tone} dot>{v.label}</Badge></span>;
+      },
+    },
+    {
+      header: 'Integrity',
+      key: 'verification',
+      render: (row) => {
+        const v = verificationView(row);
+        return <Badge tone={v.tone} title={v.title}>{v.label}</Badge>;
+      },
+    },
+    {
+      header: 'Actions',
+      key: 'actions',
+      align: 'right',
+      render: (row) => {
+        const isDone = row.status === 'COMPLETED';
+        const iconBtn = 'rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40';
+        return (
+          <div className="flex items-center justify-end gap-1">
+            <button onClick={() => handleViewDetails(row)} title="Details" aria-label={`Details of ${row.backupId}`} className={iconBtn}>
+              <Eye className="h-4 w-4" />
+            </button>
+            {isDone && (
+              <button onClick={() => handleVerify(row)} disabled={verifyingId === row.backupId} title="Verify checksums" aria-label={`Verify ${row.backupId}`} className={iconBtn}>
+                <ShieldCheck className={`h-4 w-4 ${verifyingId === row.backupId ? 'animate-pulse text-teal-600' : ''}`} />
+              </button>
+            )}
+            {superAdmin && isDone && row.verification?.status !== 'FAILED' && (
+              <button onClick={() => openRestoreWizard(row)} title="Restore missing records" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+                <RotateCcw className="h-3.5 w-3.5" /> Restore
+              </button>
+            )}
+            {superAdmin && isDone && (
+              <button onClick={() => handleDownloadPayload(row)} title="Download (without password hashes)" aria-label={`Download ${row.backupId}`} className={iconBtn}>
+                <Download className="h-4 w-4" />
+              </button>
+            )}
+            {superAdmin && row.status !== 'IN_PROGRESS' && (
+              <button
+                onClick={() => { setSelectedBackupToDelete(row); setDeleteConfirmText(''); }}
+                title="Delete"
+                aria-label={`Delete ${row.backupId}`}
+                className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -495,147 +649,300 @@ export default function BackupsPage() {
         </div>
       )}
 
-      {/* 1. PAGE HEADER WITH TABS & CREATE BACKUP ACTION */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-            <Database className="w-5 h-5 text-blue-600" />
-            <span>Backups &amp; Recovery Console</span>
-          </h1>
-          <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Manual database snapshots &amp; safe missing-records-only restore engine.
-          </p>
-        </div>
-
-        <div className="flex items-center space-x-3">
-          {/* TABS */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
-            <button
-              onClick={() => setActiveTab('backups')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
-                activeTab === 'backups' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-700'
-              }`}
-            >
-              Backups History ({Array.isArray(backups) ? backups.length : 0})
-            </button>
-            <button
-              onClick={() => setActiveTab('restore-history')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
-                activeTab === 'restore-history' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-700'
-              }`}
-            >
-              Restore Logs ({Array.isArray(restoreHistory) ? restoreHistory.length : 0})
-            </button>
-          </div>
-
-          <button
-            onClick={() => fetchBackupsData(false)}
-            className="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs cursor-pointer transition"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            disabled={overview?.isBackupRunning}
-            onClick={() => setIsCreateModalOpen(true)}
-            className={`px-4 py-2.5 font-bold text-xs rounded-xl shadow-2xs flex items-center gap-2 transition cursor-pointer ${
-              overview?.isBackupRunning
-                ? 'bg-slate-200 text-slate-400 cursor-not-allowed border border-slate-300'
-                : 'bg-blue-600 hover:bg-blue-700 text-white'
-            }`}
-          >
-            <Plus className="w-4 h-4" />
-            <span>{overview?.isBackupRunning ? 'Backup currently in progress...' : 'Create Backup'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2. COMPACT KPI OVERVIEW ROW (4 CARDS) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Last Backup</span>
-          <div className="flex items-center gap-1.5 pt-0.5">
-            <Clock className="w-4 h-4 text-blue-600 shrink-0" />
-            <span className="text-sm font-extrabold text-slate-900">
-              {overview?.lastBackupTime
-                ? formatISTDateTime(overview.lastBackupTime)
-                : 'No backups yet'}
-            </span>
-          </div>
-          <span className="text-[10px] text-slate-400 font-medium block">Timestamp of latest snapshot</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Backup Status</span>
-          <div className="pt-0.5">
-            <StatusBadge status={overview?.lastBackupStatus || 'NO_BACKUPS'} />
-          </div>
-          <span className="text-[10px] text-slate-400 font-medium block">Health of latest operation</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Total Backups</span>
-          <div className="flex items-baseline justify-between pt-0.5">
-            <span className="text-2xl font-black text-slate-900">{overview?.totalBackups || 0}</span>
-            <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
-              Atlas Store
-            </span>
-          </div>
-          <span className="text-[10px] text-slate-400 font-medium block">Historical database snapshots</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Latest Size</span>
-          <div className="flex items-baseline justify-between pt-0.5">
-            <span className="text-2xl font-black text-emerald-700 font-mono">{overview?.latestBackupSize || '0 KB'}</span>
-            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-              Full Snapshot
-            </span>
-          </div>
-          <span className="text-[10px] text-slate-400 font-medium block">Compressed JSON payload size</span>
-        </div>
-      </div>
-
-      {/* TAB CONTENT 1: BACKUPS HISTORY */}
-      {activeTab === 'backups' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">Database Backup History</h2>
-              <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Historical database snapshots stored in Backup MongoDB Atlas.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 px-3 py-1 bg-slate-50 border border-slate-200 rounded-full text-xs font-bold text-slate-700">
-              <Server className="w-3.5 h-3.5 text-blue-600" />
-              <span>Separate Atlas Environment Connected</span>
-            </div>
-          </div>
-
-          <DataTable columns={columns} data={Array.isArray(backups) ? backups : []} searchPlaceholder="Search backup ID, date, status, admin..." />
+      {notice && (
+        <div role="status" className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${notice.tone === 'danger' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+          <span className="flex items-start gap-2">
+            {notice.tone === 'danger' ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> : <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />}
+            <span>{notice.text}</span>
+          </span>
+          <button onClick={() => setNotice(null)} aria-label="Dismiss" className="opacity-70 hover:opacity-100"><X className="h-4 w-4" /></button>
         </div>
       )}
 
-      {/* TAB CONTENT 2: RESTORE LOGS */}
-      {activeTab === 'restore-history' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">Restore Audit Logs</h2>
-              <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Audit history of all missing-records-only restore operations executed by administrators.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 rounded-full text-xs font-bold text-emerald-800">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Zero Overwrite Guarantee Active</span>
-            </div>
-          </div>
+      <PageHeader
+        icon={DatabaseBackup}
+        title="Backup & Recovery"
+        description="Checksummed backups in the separate backup database, and restores that only add what is missing."
+        actions={(
+          <>
+            <Button icon={RefreshCw} onClick={() => fetchBackupsData(false)} loading={isRefreshing}>Refresh</Button>
+            <Button icon={Store} onClick={openShopBackup} disabled={isJobRunning}>Back up one shop</Button>
+            <Button variant="primary" icon={Plus} onClick={() => setIsCreateModalOpen(true)} disabled={isJobRunning}>
+              {overview?.isBackupRunning ? 'Backup running…' : overview?.isRestoreRunning ? 'Restore running…' : 'Full backup'}
+            </Button>
+          </>
+        )}
+      />
 
-          <DataTable columns={restoreHistoryColumns} data={Array.isArray(restoreHistory) ? restoreHistory : []} searchPlaceholder="Search restore ID, user, ticket, backup..." />
-        </div>
+      {alerts.items.length > 0 && (
+        <Card title="Alerts" description="Problems with backups. They are also e-mailed when ADMIN_ALERT_EMAIL is set." bodyClassName="divide-y divide-slate-100">
+          {alerts.items.map((a) => (
+            <div key={a._id} className="flex items-start gap-3 px-5 py-3">
+              <BellRing className={`mt-0.5 h-4 w-4 shrink-0 ${a.severity === 'CRITICAL' ? 'text-rose-600' : 'text-amber-600'}`} />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-slate-800">{a.title}</p>
+                <p className="text-xs text-slate-500">{a.message}</p>
+                <p className="mt-0.5 text-[11px] text-slate-400">{formatISTDateTime(a.createdAt)}</p>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => markAlertRead(a._id)}>Mark read</Button>
+            </div>
+          ))}
+        </Card>
       )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Last backup"
+          icon={Clock}
+          tone="blue"
+          value={overview?.lastBackupTime ? formatISTDateTime(overview.lastBackupTime) : 'None yet'}
+          footer={overview?.lastBackupStatus && overview.lastBackupStatus !== 'NO_BACKUPS'
+            ? <Badge tone={statusView(overview.lastBackupStatus).tone} dot>{statusView(overview.lastBackupStatus).label}</Badge>
+            : null}
+        />
+        <StatCard
+          label="Last verified full backup"
+          icon={ShieldCheck}
+          tone={overview?.lastVerifiedBackupId ? 'teal' : 'amber'}
+          value={overview?.lastVerifiedBackupAt ? formatISTDateTime(overview.lastVerifiedBackupAt) : 'None'}
+          hint={overview?.lastVerifiedBackupId || 'Create a full backup'}
+        />
+        <StatCard
+          label="Storage used"
+          icon={HardDrive}
+          tone={storageLevel(storage).tone === 'danger' ? 'rose' : storageLevel(storage).tone === 'warning' ? 'amber' : 'teal'}
+          value={storage ? `${storage.usedPercent}%` : '—'}
+          hint={storage ? `of ${storage.limits.quotaMB} MB · ${storageLevel(storage).label}` : 'Not available'}
+        />
+        <StatCard
+          label="Daily backup (02:30 IST)"
+          icon={CalendarClock}
+          tone={schedule?.enabled ? 'teal' : 'slate'}
+          value={schedule ? (schedule.enabled ? 'On' : 'Off') : '—'}
+          hint={schedule?.enabled && schedule.nextRunAt ? `Next: ${formatISTDateTime(schedule.nextRunAt)}` : 'Manual backups only'}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card
+          className="lg:col-span-2"
+          title="Storage and daily backup"
+          description={storage ? `Measured on the ${storage.sameCluster ? 'cluster that holds both databases' : 'backup database'} (${storage.source}).` : undefined}
+        >
+          {!settings ? (
+            settingsError ? <ErrorState message={settingsError} onRetry={() => fetchBackupsData(false)} /> : <Skeleton className="h-24 w-full" />
+          ) : (
+            <div className="space-y-5">
+              <div>
+                <div className="relative h-2.5 overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`Storage ${storage.usedPercent}% used, about ${storage.projectedPercent}% after the next backup`}>
+                  <div className="absolute inset-y-0 left-0 bg-teal-200" style={{ width: percentWidth(storage.projectedPercent) }} />
+                  <div className={`absolute inset-y-0 left-0 ${storageLevel(storage).tone === 'danger' ? 'bg-rose-500' : storageLevel(storage).tone === 'warning' ? 'bg-amber-500' : 'bg-teal-600'}`} style={{ width: percentWidth(storage.usedPercent) }} />
+                  <div className="absolute inset-y-0 w-px bg-amber-600" style={{ left: percentWidth(storage.limits.scheduledMaxPercent) }} title="Daily backups stop here" />
+                  <div className="absolute inset-y-0 w-px bg-rose-600" style={{ left: percentWidth(storage.limits.manualMaxPercent) }} title="All backups stop here" />
+                </div>
+                <dl className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                  <div><dt className="text-slate-500">Used</dt><dd className="font-semibold text-slate-800">{formatBytesUi(storage.usedBytes)}</dd></div>
+                  <div><dt className="text-slate-500">Next backup (estimate)</dt><dd className="font-semibold text-slate-800">{formatBytesUi(storage.estimateNextBackupBytes)}</dd></div>
+                  <div><dt className="text-slate-500">After next backup</dt><dd className="font-semibold text-slate-800">{storage.projectedPercent}%</dd></div>
+                  <div><dt className="text-slate-500">Limits</dt><dd className="font-semibold text-slate-800">Daily {storage.limits.scheduledMaxPercent}% · Any {storage.limits.manualMaxPercent}%</dd></div>
+                </dl>
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-lg bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-sm">
+                  <p className="flex items-center gap-2 font-semibold text-slate-800">
+                    Daily backup at {schedule.timeIST} IST
+                    <Badge tone={schedule.enabled ? 'success' : 'neutral'} dot>{schedule.enabled ? 'On' : 'Off'}</Badge>
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {settings.lastScheduled
+                      ? `Last run ${settings.lastScheduled.scheduledDateKey || ''}: ${statusView(settings.lastScheduled.status).label}${settings.lastScheduled.errorMessage ? ` (${settings.lastScheduled.errorMessage})` : ''}`
+                      : 'Has not run yet. When storage is short the day is skipped and an alert is raised.'}
+                  </p>
+                </div>
+                {superAdmin ? (
+                  <Button variant={schedule.enabled ? 'secondary' : 'primary'} size="sm" onClick={() => setScheduleTarget(!schedule.enabled)}>
+                    {schedule.enabled ? 'Switch off' : 'Switch on'}
+                  </Button>
+                ) : (
+                  <span className="text-xs text-slate-400">Only the super admin can change this</span>
+                )}
+              </div>
+
+              {superAdmin && (
+                <form onSubmit={saveQuota} className="flex flex-wrap items-end gap-2 text-sm">
+                  <label className="block">
+                    <span className="text-xs text-slate-500">Cluster storage size (MB)</span>
+                    <input
+                      type="number"
+                      min="100"
+                      value={quotaInput}
+                      onChange={(e) => setQuotaInput(e.target.value)}
+                      className="mt-1 block w-36 rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                    />
+                  </label>
+                  <Button type="submit" size="sm" disabled={String(quotaInput) === String(storage.limits.quotaMB)}>Save</Button>
+                  <span className="text-xs text-slate-400">512 MB on the Atlas free tier. Change it only after moving to a larger plan.</span>
+                </form>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card title="Retention" description="Old backups are removed by this policy after each daily backup.">
+          <ul className="space-y-2 text-xs text-slate-600">
+            {describeRetention(settings?.retentionPolicy).map((line) => (
+              <li key={line} className="flex gap-2"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600" />{line}</li>
+            ))}
+          </ul>
+          <Button className="mt-4 w-full" icon={Scissors} onClick={openRetentionPreview}>Preview clean-up</Button>
+        </Card>
+      </div>
+
+      <Card
+        bodyClassName=""
+        title={(
+          <span className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {[['backups', `Backups (${historyPage.total})`], ['restore-history', `Restores (${Array.isArray(restoreHistory) ? restoreHistory.length : 0})`]].map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => setActiveTab(id)}
+                className={`rounded-md px-3 py-1 text-xs font-semibold ${activeTab === id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </span>
+        )}
+        actions={activeTab === 'backups' && (
+          <>
+            <select aria-label="Backup type" value={historyQuery.type} onChange={(e) => setHistoryQuery({ ...historyQuery, page: 1, type: e.target.value })} className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs">
+              <option value="">All types</option>
+              {Object.entries(BACKUP_TYPES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            <select aria-label="Backup status" value={historyQuery.status} onChange={(e) => setHistoryQuery({ ...historyQuery, page: 1, status: e.target.value })} className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs">
+              <option value="">All statuses</option>
+              {['COMPLETED', 'IN_PROGRESS', 'FAILED', 'SKIPPED'].map((s) => <option key={s} value={s}>{statusView(s).label}</option>)}
+            </select>
+          </>
+        )}
+      >
+        {activeTab === 'backups' ? (
+          <Table
+            columns={columns}
+            rows={historyPage.items}
+            rowKey={(row) => row.backupId}
+            loading={isHistoryLoading}
+            error={historyError}
+            onRetry={() => setHistoryQuery({ ...historyQuery })}
+            emptyTitle="No backups match"
+            emptyDescription="Create a full backup to start."
+            page={historyPage.page}
+            pageSize={historyPage.limit}
+            total={historyPage.total}
+            onPageChange={(page) => setHistoryQuery({ ...historyQuery, page })}
+          />
+        ) : (
+          <div className="p-4">
+            <DataTable columns={restoreHistoryColumns} data={Array.isArray(restoreHistory) ? restoreHistory : []} searchPlaceholder="Search restore ID, user, ticket, backup..." />
+          </div>
+        )}
+      </Card>
+
+      <ConfirmDialog
+        isOpen={isShopBackupOpen}
+        onClose={() => setIsShopBackupOpen(false)}
+        onConfirm={runShopBackup}
+        title="Back up one shop"
+        description="Copies only this shop's records into the backup database. Nothing in the live database changes."
+        confirmLabel="Back up this shop"
+        isConfirmDisabled={!selectedShop}
+      >
+        {selectedShop ? (
+          <div className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-3 py-2">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">{selectedShop.ownerName || selectedShop.shopName || 'Shop'}</p>
+              <p className="text-xs text-slate-500">{selectedShop.mobile || selectedShop.email || ''} · <span className="font-mono">{selectedShop._id}</span></p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => setSelectedShop(null)}>Change</Button>
+          </div>
+        ) : (
+          <div>
+            <label className="block text-xs text-slate-600">
+              Find the shop by name, mobile or e-mail
+              <input
+                autoFocus
+                value={shopQuery}
+                onChange={(e) => searchShops(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                placeholder="Start typing…"
+              />
+            </label>
+            <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+              {shopResults.length === 0 ? (
+                <li className="px-3 py-3 text-center text-xs text-slate-400">{shopQuery ? 'No matching shops' : 'Results appear here'}</li>
+              ) : (
+                shopResults.map((u) => (
+                  <li key={u._id}>
+                    <button type="button" onClick={() => setSelectedShop(u)} className="w-full px-3 py-2 text-left hover:bg-slate-50">
+                      <span className="block text-sm font-medium text-slate-800">{u.ownerName || u.shopName || 'Shop'}</span>
+                      <span className="block text-xs text-slate-500">{u.mobile || u.email || ''}</span>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          </div>
+        )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        isOpen={scheduleTarget !== null}
+        onClose={() => setScheduleTarget(null)}
+        onConfirm={saveSchedule}
+        title={scheduleTarget ? 'Switch on the daily backup?' : 'Switch off the daily backup?'}
+        description={scheduleTarget
+          ? 'A full backup runs every day after 02:30 IST, followed by the retention clean-up. A day is skipped, with an alert, when storage is short.'
+          : 'No backups run automatically until it is switched on again. Manual backups stay available.'}
+        confirmLabel={scheduleTarget ? 'Switch on' : 'Switch off'}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(retentionPreview)}
+        onClose={() => setRetentionPreview(null)}
+        onConfirm={applyRetention}
+        title="Retention clean-up"
+        description={retentionPreview
+          ? `${retentionPreview.delete.length} backup(s) would be deleted, freeing about ${retentionPreview.freedFormatted}. ${retentionPreview.keep.length} are kept.`
+          : ''}
+        confirmLabel={superAdmin ? `Delete ${retentionPreview?.delete.length || 0} backup(s)` : 'Only the super admin can apply'}
+        requiredText={superAdmin && retentionPreview?.delete.length ? 'APPLY RETENTION' : ''}
+        tone="danger"
+        isConfirmDisabled={!superAdmin || !retentionPreview?.delete.length}
+      >
+        {retentionPreview && (
+          <div className="space-y-3">
+            {retentionPreview.delete.length === 0 ? (
+              <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">Nothing to delete: every backup is within the policy.</p>
+            ) : (
+              <ul className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 text-xs">
+                {retentionPreview.delete.map((b) => (
+                  <li key={b.backupId} className="flex items-center justify-between gap-2 px-3 py-2">
+                    <span className="font-mono text-slate-800">{b.backupId}</span>
+                    <span className="text-slate-500">{b.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <details className="text-xs text-slate-500">
+              <summary className="cursor-pointer font-medium text-slate-600">Kept ({retentionPreview.keep.length})</summary>
+              <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+                {retentionPreview.keep.map((b) => <li key={b.backupId}><span className="font-mono">{b.backupId}</span> — {b.reason}</li>)}
+              </ul>
+            </details>
+          </div>
+        )}
+      </ConfirmDialog>
 
       {/* MODAL 1: CREATE BACKUP CONFIRMATION */}
       {isCreateModalOpen && (

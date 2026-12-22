@@ -4,6 +4,8 @@ import { logger } from './config/logger.config.js';
 import { connectDatabase, disconnectDatabase } from './config/database.config.js';
 import { connectRedis, disconnectRedis } from './config/redis.config.js';
 import { startRetentionCleanupScheduler, stopRetentionCleanupScheduler } from './jobs/retentionCleanup.job.js';
+import { startBackupScheduler, stopBackupScheduler } from './jobs/backupScheduler.job.js';
+import { startAnnouncementScheduler, stopAnnouncementScheduler } from './jobs/announcementScheduler.job.js';
 
 // VEDIXA ERP Server Instance
 
@@ -29,6 +31,10 @@ const startServer = async () => {
 
     // 4. Start 90-Day Retention Cleanup Scheduler
     startRetentionCleanupScheduler();
+
+    // 5. Daily backup check (backs up only when switched on in the Admin Panel; off by default)
+    startBackupScheduler();
+    startAnnouncementScheduler();
   } catch (error) {
     // Include the reason: without it the log shows only that startup failed, not why.
     // The logger keeps it on one line and redacts secrets; validateEnv names variables, never their values.
@@ -42,6 +48,8 @@ const gracefulShutdown = async (signal) => {
 
   // Stop background jobs & schedulers
   stopRetentionCleanupScheduler();
+  stopBackupScheduler();
+  stopAnnouncementScheduler();
 
   if (server) {
     server.close(async () => {

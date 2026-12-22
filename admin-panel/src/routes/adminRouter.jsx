@@ -27,6 +27,12 @@ const AdminsManagementPage = lazy(() => import('../pages/Admins/AdminsManagement
 const AuditLogsPage = lazy(() => import('../pages/AuditLogs/AuditLogsPage'));
 const SystemSettingsPage = lazy(() => import('../pages/Settings/SystemSettingsPage'));
 const AccountSecurityPage = lazy(() => import('../pages/Account/AccountSecurityPage'));
+const CouponsPage = lazy(() => import('../pages/Coupons/CouponsPage'));
+const DemoRequestsPage = lazy(() => import('../pages/DemoRequests/DemoRequestsPage'));
+const AdminActivityPage = lazy(() => import('../pages/AdminActivity/AdminActivityPage'));
+const SystemHealthPage = lazy(() => import('../pages/SystemHealth/SystemHealthPage'));
+const AnnouncementsPage = lazy(() => import('../pages/Announcements/AnnouncementsPage'));
+const DataTransferPage = lazy(() => import('../pages/DataTransfer/DataTransferPage'));
 
 const AdminRouteFallback = () => (
   <div className="min-h-[60vh] flex items-center justify-center">
@@ -84,13 +90,19 @@ export const adminRouter = createBrowserRouter([
       { path: 'subscriptions/history', element: wrapAdminRoute(SubscriptionHistoryPage, true, FINANCE_ROLES) },
       { path: 'payments', element: wrapAdminRoute(TransactionsPage, true, FINANCE_ROLES) },
       { path: 'revenue', element: wrapAdminRoute(RevenueAnalyticsPage, true, FINANCE_ROLES) },
+      { path: 'coupons', element: wrapAdminRoute(CouponsPage, true, FINANCE_ROLES) },
+      { path: 'demo-requests', element: wrapAdminRoute(DemoRequestsPage, true, FINANCE_ROLES) },
       { path: 'analytics/visitors', element: wrapAdminRoute(WebsiteAnalyticsPage, true, ALL_ADMIN_ROLES) },
       { path: 'backups', element: wrapAdminRoute(BackupsPage, true, CORE_ADMIN_ROLES) },
       { path: 'reports', element: wrapAdminRoute(AdminReportsPage, true, ALL_ADMIN_ROLES) },
       { path: 'notifications', element: wrapAdminRoute(SendNotificationPage, true, CORE_ADMIN_ROLES) },
+      { path: 'announcements', element: wrapAdminRoute(AnnouncementsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'data-transfer', element: wrapAdminRoute(DataTransferPage, true, ['super_admin']) },
       { path: 'support', element: wrapAdminRoute(AdminSupportTicketsPage, true, ALL_ADMIN_ROLES) },
       { path: 'admins', element: wrapAdminRoute(AdminsManagementPage, true, CORE_ADMIN_ROLES) },
       { path: 'audit-logs', element: wrapAdminRoute(AuditLogsPage, true, CORE_ADMIN_ROLES) },
+      { path: 'admin-activity', element: wrapAdminRoute(AdminActivityPage, true, CORE_ADMIN_ROLES) },
+      { path: 'system-health', element: wrapAdminRoute(SystemHealthPage, true, CORE_ADMIN_ROLES) },
       { path: 'settings', element: wrapAdminRoute(SystemSettingsPage, true, CORE_ADMIN_ROLES) },
       { path: 'account/security', element: wrapAdminRoute(AccountSecurityPage, true, ALL_ADMIN_ROLES) },
     ],

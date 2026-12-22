@@ -1,8 +1,126 @@
 import { backupService } from '../services/backup.service.js';
 import { restoreService } from '../services/restore.service.js';
 import { sendSuccess } from '../../../common/apiResponse.js';
+import { AppError } from '../../../utils/appError.js';
+import { HTTP_STATUS } from '../../../common/httpStatuses.js';
+import { backupRetentionService } from '../services/backupRetention.service.js';
+import {
+  getStorageStatus, readSetting, updateSetting,
+  STORAGE_SETTINGS_KEY, SCHEDULE_SETTINGS_KEY, DEFAULT_STORAGE_SETTINGS, DEFAULT_SCHEDULE_SETTINGS,
+} from '../services/backupStorage.service.js';
+import { getBackupDbConnection } from '../../../config/backupDb.config.js';
+import { getBackupModels } from '../models/backupAtlas.model.js';
+import { nextScheduledRun } from '../../../jobs/backupScheduler.job.js';
+import { logAdminAuditAction } from '../services/admin.service.js';
+
+const auditSetting = (req, action, details) => logAdminAuditAction({
+  adminId: req.adminUser._id,
+  adminName: req.adminUser.ownerName,
+  adminRole: req.adminUser.role,
+  action,
+  targetType: 'BACKUP',
+  targetId: 'SETTINGS',
+  targetName: 'Backup settings',
+  details,
+  req,
+});
+
+const backupSettingsView = async () => {
+  const [schedule, storageSettings, storage] = await Promise.all([
+    readSetting(SCHEDULE_SETTINGS_KEY, DEFAULT_SCHEDULE_SETTINGS),
+    readSetting(STORAGE_SETTINGS_KEY, DEFAULT_STORAGE_SETTINGS),
+    getStorageStatus(),
+  ]);
+  const { MetadataModel } = getBackupModels(await getBackupDbConnection());
+  const lastScheduled = await MetadataModel.findOne({ backupType: 'SCHEDULED' }).sort({ createdAt: -1 })
+    .select('backupId status scheduledDateKey createdAt errorMessage').lean();
+  return {
+    schedule: { ...schedule, nextRunAt: schedule.enabled ? nextScheduledRun(new Date(), schedule.timeIST) : null },
+    storageSettings,
+    storage,
+    retentionPolicy: backupRetentionService.policy,
+    lastScheduled,
+  };
+};
 
 export const backupController = {
+  createShopBackup: async (req, res, next) => {
+    try {
+      const metadata = await backupService.createShopBackup({ shopId: req.body?.userId, adminUser: req.adminUser, req });
+      return sendSuccess(res, 'Shop backup created and verified', metadata);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  verifyBackup: async (req, res, next) => {
+    try {
+      const result = await backupService.verifyBackup(req.params.backupId, req.adminUser, req);
+      return sendSuccess(res, result.verification.status === 'PASSED' ? 'Backup verified' : 'Backup failed verification', result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  getSettings: async (req, res, next) => {
+    try {
+      return sendSuccess(res, 'Backup settings fetched successfully', await backupSettingsView());
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  updateSchedule: async (req, res, next) => {
+    try {
+      const { enabled } = req.body || {};
+      if (typeof enabled !== 'boolean') throw new AppError('Send enabled: true or false.', HTTP_STATUS.BAD_REQUEST);
+      if (enabled) {
+        const storage = await getStorageStatus();
+        if (!storage.canRunScheduled) {
+          throw new AppError(`Daily backups cannot be switched on: storage would reach about ${storage.projectedPercent}% (limit ${storage.limits.scheduledMaxPercent}%). Free space first.`, HTTP_STATUS.CONFLICT);
+        }
+      }
+      await updateSetting(SCHEDULE_SETTINGS_KEY, DEFAULT_SCHEDULE_SETTINGS, { enabled });
+      await auditSetting(req, 'BACKUP_SCHEDULE_UPDATED', `Daily backup at 02:30 IST switched ${enabled ? 'ON' : 'OFF'}.`);
+      return sendSuccess(res, `Daily backups switched ${enabled ? 'on' : 'off'}`, await backupSettingsView());
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  updateStorage: async (req, res, next) => {
+    try {
+      const quotaMB = Number(req.body?.quotaMB);
+      if (!Number.isInteger(quotaMB) || quotaMB < 100 || quotaMB > 1024 * 1024) {
+        throw new AppError('Storage quota must be a whole number of MB between 100 and 1048576.', HTTP_STATUS.BAD_REQUEST);
+      }
+      await updateSetting(STORAGE_SETTINGS_KEY, DEFAULT_STORAGE_SETTINGS, { quotaMB });
+      await auditSetting(req, 'BACKUP_STORAGE_UPDATED', `Backup storage quota set to ${quotaMB} MB.`);
+      return sendSuccess(res, 'Storage quota saved', await backupSettingsView());
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  previewRetention: async (req, res, next) => {
+    try {
+      return sendSuccess(res, 'Retention preview generated', await backupRetentionService.preview());
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  applyRetention: async (req, res, next) => {
+    try {
+      if (req.body?.confirmationText !== 'APPLY RETENTION') {
+        throw new AppError('Type APPLY RETENTION to confirm.', HTTP_STATUS.BAD_REQUEST);
+      }
+      return sendSuccess(res, 'Retention policy applied', await backupRetentionService.apply({ adminUser: req.adminUser, req }));
+    } catch (err) {
+      next(err);
+    }
+  },
+
   createBackup: async (req, res, next) => {
     try {
       const metadata = await backupService.createDatabaseBackup({
@@ -26,7 +144,8 @@ export const backupController = {
 
   getBackupHistory: async (req, res, next) => {
     try {
-      const history = await backupService.getBackupHistory();
+      const { page, limit, type, status } = req.query;
+      const history = await backupService.getBackupHistory({ page, limit, type, status });
       return sendSuccess(res, 'Backup history fetched successfully', history);
     } catch (err) {
       next(err);
@@ -43,18 +162,32 @@ export const backupController = {
     }
   },
 
+  // Streamed one chunk at a time so a large backup is never held in memory whole.
+  // Password hashes and other credentials are removed from every record (see backup.service.js).
   downloadBackup: async (req, res, next) => {
+    const backupId = String(req.params.backupId);
+    if (!/^[A-Z]+-[0-9A-Z-]+$/.test(backupId)) return next(new AppError('Backup not found.', HTTP_STATUS.NOT_FOUND));
+    const parts = backupService.downloadParts(backupId);
+    let started = false;
     try {
-      const { backupId } = req.params;
-      const { metadata, snapshotData } = await backupService.downloadBackupPayload(backupId, req.adminUser, req);
-
-      const fileName = `${backupId}_FULL_SNAPSHOT.json`;
-      res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-
-      return res.send(JSON.stringify({ metadata, snapshotData }, null, 2));
+      for await (const part of parts) {
+        if (!started) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="${backupId}_FULL_SNAPSHOT.json"`);
+          res.setHeader('Cache-Control', 'no-store');
+          started = true;
+        }
+        if (!res.write(part)) await new Promise((resolve) => res.once('drain', resolve));
+        if (res.destroyed) return undefined;
+      }
+      res.end();
+      await backupService.recordDownload(backupId, req.adminUser, req);
+      return undefined;
     } catch (err) {
-      next(err);
+      if (!started) return next(err);
+      // Headers are already sent: cut the response so the file is visibly incomplete instead of silently wrong
+      res.destroy(err);
+      return undefined;
     }
   },
 

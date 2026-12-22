@@ -1,61 +1,40 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { getBackupDbConnection } from '../../../config/backupDb.config.js';
 import { getBackupModels } from '../models/backupAtlas.model.js';
+import { getRestoreHistoryModel } from '../models/restoreAtlas.model.js';
 import { logAdminAuditAction } from './admin.service.js';
 import { logger } from '../../../config/logger.config.js';
 import { isTransactionUnsupportedError } from '../../../utils/transaction.utils.js';
-
-// Live Production Models from Main DB (READ-ONLY FOR BACKUP)
+import { AppError } from '../../../utils/appError.js';
+import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { User } from '../../auth/user.model.js';
-import { ShopSettings } from '../../settings/models/shopSettings.model.js';
-import { ShopDiscount } from '../../settings/models/shopDiscount.model.js';
-import { Brand } from '../../masters/models/brand.model.js';
-import { Category } from '../../masters/models/category.model.js';
-import { Company } from '../../masters/models/company.model.js';
-import { Unit } from '../../masters/models/unit.model.js';
-import { Customer } from '../../customers/models/customer.model.js';
-import { CustomerPayment } from '../../customers/models/customerPayment.model.js';
-import { Supplier } from '../../suppliers/models/supplier.model.js';
-import { SupplierLedger } from '../../suppliers/models/supplierLedger.model.js';
-import { Product } from '../../products/models/product.model.js';
-import { ProductBatch } from '../../products/models/productBatch.model.js';
-import { Purchase } from '../../purchases/models/purchase.model.js';
-import { PurchaseItem } from '../../purchases/models/purchaseItem.model.js';
-import { PurchaseReturn } from '../../purchases/models/purchaseReturn.model.js';
-import { StockLedger } from '../../purchases/models/stockLedger.model.js';
-import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
-import { InvoiceCounter } from '../../sales/models/invoiceCounter.model.js';
-import { SalesReturn } from '../../sales/models/salesReturn.model.js';
-import { UserSubscription } from '../../subscription/userSubscription.model.js';
-import { SubscriptionPlan } from '../../subscription/subscriptionPlan.model.js';
-import { Coupon } from '../../subscription/coupon.model.js';
-import { PaymentOrder } from '../../subscription/paymentOrder.model.js';
-import { DemoRequest } from '../../subscription/demoRequest.model.js';
-import { SupportTicket } from '../../support/supportTicket.model.js';
-import { PushSubscription } from '../../notifications/models/pushSubscription.model.js';
-import { SystemSetting } from '../models/systemSetting.model.js';
-import { SubscriptionSettings } from '../models/subscriptionSettings.model.js';
-import { SubscriptionHistory } from '../models/subscriptionHistory.model.js';
+import { collectionsFor, DOWNLOAD_SECRET_FIELDS } from './backupCollections.js';
+import { acquireJobLock, readJobLock, recoverInterruptedJobs, BACKUP_LOCK, RESTORE_LOCK } from './backupJobLock.service.js';
+import { assertStorageAllows, formatBytes } from './backupStorage.service.js';
+import { adminAlertService } from './adminAlert.service.js';
 
-export const SINGLE_SNAPSHOT_LIMIT_BYTES = 12 * 1024 * 1024; // Leave headroom under MongoDB 16 MB BSON limit
-export const CHUNK_TARGET_BYTES = 8 * 1024 * 1024;
+export const SINGLE_SNAPSHOT_LIMIT_BYTES = 12 * 1024 * 1024; // older backups: one document up to this size
+export const CHUNK_TARGET_BYTES = 4 * 1024 * 1024; // the most backup text held in memory at once
+const MIRROR_BATCH_SIZE = 500;
+const ADMIN_ROLES = ['super_admin', 'admin', 'finance_admin', 'support_admin'];
 
 // Extended JSON keeps ObjectId and Date values intact; plain JSON turns them into text
 const { EJSON } = mongoose.mongo.BSON;
 
-let isBackupInProgress = false;
+const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const ID_PREFIX = { MANUAL: 'BACKUP', SCHEDULED: 'AUTO', SAFETY: 'SAFETY', SHOP: 'SHOP' };
+const makeBackupId = (backupType) => {
+  const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+  return `${ID_PREFIX[backupType]}-${stamp}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+};
 
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 KB';
-  const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-}
+/** Backups made before backup types existed: safety backups are recognised by their id. */
+export const backupTypeOf = (meta) => meta?.backupType || (String(meta?.backupId || '').startsWith('SAFETY-') ? 'SAFETY' : 'MANUAL');
 
 /**
  * Splits snapshotData into BSON-safe JSON chunk strings <= chunkTargetBytes,
- * including splitting large individual collections across multiple chunks.
+ * including splitting large individual collections across multiple chunks. (Older backup format.)
  */
 export function serializeSnapshotToChunks(snapshotMap, chunkTargetBytes = CHUNK_TARGET_BYTES) {
   const chunks = [];
@@ -161,285 +140,347 @@ export function assertSnapshotMatchesStats(snapshotData, collectionStats) {
 }
 
 /**
- * Reads all queries as of one moment, so a bill saved during the backup is either fully in it or not at all.
- * Standalone MongoDB has no snapshot reads; there the queries simply run one after another.
+ * Checks a stored backup without changing anything.
+ * Format 2: every chunk against its SHA-256, the records in it, each collection's checksum and count, and the
+ * backup's overall checksum, reading one chunk at a time. Older backups: record counts only.
+ * Throws with the first problem found; returns how it was checked.
  */
-async function readAtOnePointInTime(queries) {
-  const readAll = async (session) => {
-    const results = [];
-    for (const query of queries) {
-      results.push(await query().session(session).lean());
-    }
-    return results;
-  };
+export async function verifyBackupData(backupConn, metadata) {
+  const { ChunkModel } = getBackupModels(backupConn);
+  if ((metadata.formatVersion || 1) < 2) {
+    assertSnapshotMatchesStats(await loadBackupSnapshotData(backupConn, metadata.backupId), metadata.collectionStats);
+    return { method: 'Record counts (older backup without checksums)', message: 'Every collection holds the recorded number of records.' };
+  }
 
+  const perCollection = new Map();
+  let expectedIndex = 0;
+  const cursor = ChunkModel.find({ backupId: metadata.backupId }).sort({ chunkIndex: 1 }).lean().cursor();
+  for await (const chunk of cursor) {
+    if (chunk.chunkIndex !== expectedIndex) {
+      throw new Error(`Backup chunk data is missing or corrupted: chunk ${expectedIndex} is missing`);
+    }
+    expectedIndex += 1;
+    if (sha256(chunk.payloadJson) !== chunk.sha256) {
+      throw new Error(`Backup chunk data is missing or corrupted: chunk ${chunk.chunkIndex} (${chunk.collectionName}) does not match its checksum`);
+    }
+    const records = EJSON.parse(chunk.payloadJson)?.[chunk.collectionName];
+    if (!Array.isArray(records) || records.length !== chunk.recordCount) {
+      throw new Error(`Backup chunk data is missing or corrupted: chunk ${chunk.chunkIndex} does not hold its ${chunk.recordCount} records`);
+    }
+    const entry = perCollection.get(chunk.collectionName) || { hash: crypto.createHash('sha256'), count: 0 };
+    entry.hash.update(chunk.sha256);
+    entry.count += records.length;
+    perCollection.set(chunk.collectionName, entry);
+  }
+  if (expectedIndex !== metadata.chunkCount) {
+    throw new Error(`Backup chunk data is missing or corrupted: ${expectedIndex} of ${metadata.chunkCount} chunks found`);
+  }
+
+  const lines = [];
+  for (const stat of metadata.collectionStats || []) {
+    const entry = perCollection.get(stat.collectionName);
+    const hash = entry ? entry.hash.digest('hex') : sha256('');
+    perCollection.delete(stat.collectionName);
+    if ((entry?.count || 0) !== stat.recordCount) {
+      throw new Error(`Backup is incomplete: ${stat.collectionName} holds ${entry?.count || 0} of ${stat.recordCount} records`);
+    }
+    if (hash !== stat.sha256) throw new Error(`Backup checksum mismatch in ${stat.collectionName}`);
+    lines.push(`${stat.collectionName}:${stat.recordCount}:${stat.sha256}`);
+  }
+  if (perCollection.size) throw new Error(`Backup holds unexpected data: ${[...perCollection.keys()].join(', ')}`);
+  if (sha256(lines.join('\n')) !== metadata.checksum) throw new Error('Backup checksum mismatch (overall)');
+
+  return {
+    method: 'SHA-256 checksums and record counts',
+    message: `${metadata.chunkCount} chunks and ${lines.length} collections match their checksums.`,
+  };
+}
+
+/** Runs `read(session)` on one point-in-time snapshot; without snapshot support (standalone MongoDB), plainly. */
+async function readAtOnePointInTime(read, onRetry) {
   const session = await mongoose.startSession({ snapshot: true });
   try {
-    return await readAll(session);
+    return await read(session);
   } catch (err) {
     const isUnsupported = isTransactionUnsupportedError(err) || /snapshot/i.test(String(err?.message));
     if (!isUnsupported) throw err;
     logger.warn(`Backup without point-in-time reads: ${err.message}`);
-    return await readAll(null);
+    await onRetry();
+    return await read(null);
   } finally {
     await session.endSession();
   }
 }
 
-export const backupService = {
-  isBackupRunning: () => isBackupInProgress,
-  loadSnapshotData: loadBackupSnapshotData,
+/**
+ * Streams each collection into checksummed chunks of at most ~4 MB, so the server never holds a whole
+ * collection. The live data is only read. Each record is also kept, by its original _id, in a collection of
+ * the same name in the backup database (one current copy, no duplicates).
+ */
+async function streamCollections({ backupConn, backupId, collections, lock }) {
+  const { ChunkModel } = getBackupModels(backupConn);
+  const run = async (session) => {
+    let chunkIndex = 0;
+    const stats = [];
+    for (const spec of collections) {
+      lock.assertHeld();
+      const collectionHash = crypto.createHash('sha256');
+      let parts = [];
+      let partBytes = 0;
+      let mirror = [];
+      const stat = { collectionName: spec.name, recordCount: 0, sizeBytes: 0, chunkCount: 0 };
 
-  createDatabaseBackup: async ({ adminUser, req, isSafety = false }) => {
-    if (isBackupInProgress) {
-      throw new Error('Backup is currently in progress. Please wait for the current backup to finish.');
-    }
-
-    isBackupInProgress = true;
-    let createdMetadata = null;
-    let backupConn = null;
-
-    try {
-      const now = new Date();
-      const dateStr = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14);
-      const randSuffix = String(Math.floor(100 + Math.random() * 900));
-      const backupId = isSafety ? `SAFETY-${dateStr}-${randSuffix}` : `BACKUP-${dateStr}-${randSuffix}`;
-
-      backupConn = await getBackupDbConnection();
-      const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(backupConn);
-
-      // Create initial IN_PROGRESS record in Backup DB
-      createdMetadata = await MetadataModel.create({
-        backupId,
-        sourceDatabase: 'MAIN',
-        destinationDatabase: 'BACKUP',
-        status: 'IN_PROGRESS',
-        createdByAdminId: adminUser?._id ? String(adminUser._id) : 'SYSTEM',
-        createdByAdminName: adminUser?.ownerName || adminUser?.name || 'System Admin',
-      });
-
-      // 1. READ ALL LIVE ERP DATA FROM MAIN DB (READ-ONLY)
-      const [
-        users,
-        shopSettings,
-        shopDiscounts,
-        brands,
-        categories,
-        companies,
-        units,
-        customers,
-        customerPayments,
-        suppliers,
-        supplierLedgers,
-        products,
-        productBatches,
-        purchases,
-        purchaseItems,
-        purchaseReturns,
-        stockLedgers,
-        salesInvoices,
-        salesReturns,
-        invoiceCounters,
-        userSubscriptions,
-        subscriptionPlans,
-        subscriptionSettings,
-        subscriptionHistories,
-        coupons,
-        paymentOrders,
-        demoRequests,
-        supportTickets,
-        pushSubscriptions,
-        systemSettings,
-      ] = await readAtOnePointInTime([
-        () => User.find().select('-passwordHash'),
-        () => ShopSettings.find(),
-        () => ShopDiscount.find(),
-        () => Brand.find(),
-        () => Category.find(),
-        () => Company.find(),
-        () => Unit.find(),
-        () => Customer.find(),
-        () => CustomerPayment.find(),
-        () => Supplier.find(),
-        () => SupplierLedger.find(),
-        () => Product.find(),
-        () => ProductBatch.find(),
-        () => Purchase.find(),
-        () => PurchaseItem.find(),
-        () => PurchaseReturn.find(),
-        () => StockLedger.find(),
-        () => SalesInvoice.find(),
-        () => SalesReturn.find(),
-        () => InvoiceCounter.find(),
-        () => UserSubscription.find(),
-        () => SubscriptionPlan.find(),
-        () => SubscriptionSettings.find(),
-        () => SubscriptionHistory.find(),
-        () => Coupon.find(),
-        () => PaymentOrder.find(),
-        () => DemoRequest.find(),
-        () => SupportTicket.find(),
-        () => PushSubscription.find(),
-        () => SystemSetting.find(),
-      ]);
-
-      const snapshotMap = {
-        users,
-        shopSettings,
-        shopDiscounts,
-        brands,
-        categories,
-        companies,
-        units,
-        customers,
-        customerPayments,
-        suppliers,
-        supplierLedgers,
-        products,
-        productBatches,
-        purchases,
-        purchaseItems,
-        purchaseReturns,
-        stockLedgers,
-        salesInvoices,
-        salesReturns,
-        invoiceCounters,
-        userSubscriptions,
-        subscriptionPlans,
-        subscriptionSettings,
-        subscriptionHistories,
-        coupons,
-        paymentOrders,
-        demoRequests,
-        supportTickets,
-        pushSubscriptions,
-        systemSettings,
+      const flushChunk = async () => {
+        if (!parts.length) return;
+        const payloadJson = `{${JSON.stringify(spec.name)}:[${parts.join(',')}]}`;
+        const hash = sha256(payloadJson);
+        const sizeBytes = Buffer.byteLength(payloadJson);
+        await ChunkModel.create({
+          backupId, chunkIndex, totalChunks: 0, payloadJson, sizeBytes,
+          collectionName: spec.name, recordCount: parts.length, sha256: hash,
+        });
+        chunkIndex += 1;
+        stat.chunkCount += 1;
+        stat.sizeBytes += sizeBytes;
+        collectionHash.update(hash);
+        parts = [];
+        partBytes = 0;
+        lock.assertHeld();
+      };
+      const flushMirror = async () => {
+        if (!mirror.length) return;
+        const ops = mirror.map((doc) => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } }));
+        mirror = [];
+        try {
+          await backupConn.collection(spec.name).bulkWrite(ops, { ordered: false });
+        } catch (err) {
+          logger.warn({ err: err.message, collection: spec.name }, '[backup] Could not update the copy in the backup database');
+        }
       };
 
-      // 2. CALCULATE COLLECTION STATS AND TOTAL RECORDS
-      let totalRecords = 0;
-      let totalSizeBytes = 0;
-      const collectionStats = [];
-
-      for (const [colName, records] of Object.entries(snapshotMap)) {
-        const count = records.length;
-        totalRecords += count;
-        const colSizeBytes = Buffer.byteLength(JSON.stringify(records));
-        totalSizeBytes += colSizeBytes;
-        collectionStats.push({
-          collectionName: colName,
-          recordCount: count,
-          sizeBytes: colSizeBytes,
-        });
+      let query = spec.model.find(spec.filter);
+      if (spec.select) query = query.select(spec.select);
+      if (session) query = query.session(session);
+      for await (const doc of query.lean().cursor({ batchSize: 500 })) {
+        const json = EJSON.stringify(doc);
+        parts.push(json);
+        partBytes += Buffer.byteLength(json) + 1;
+        stat.recordCount += 1;
+        mirror.push(doc);
+        if (mirror.length >= MIRROR_BATCH_SIZE) await flushMirror();
+        if (partBytes >= CHUNK_TARGET_BYTES) await flushChunk();
       }
+      await flushChunk();
+      await flushMirror();
+      stat.sha256 = collectionHash.digest('hex');
+      stats.push(stat);
+    }
+    return { stats, chunkCount: chunkIndex };
+  };
+  return readAtOnePointInTime(run, () => ChunkModel.deleteMany({ backupId }));
+}
 
-      const sizeFormatted = formatBytes(totalSizeBytes);
+const auditAs = (adminUser, req, action, backupId, details) => adminUser && logAdminAuditAction({
+  adminId: adminUser._id,
+  adminName: adminUser.ownerName,
+  adminRole: adminUser.role,
+  action,
+  targetType: 'BACKUP',
+  targetId: backupId,
+  targetName: backupId,
+  details,
+  req,
+});
 
-      // 3. STORE SNAPSHOT IN SEPARATE BACKUP DB (single doc under 12MB, chunked above)
-      let isChunked = false;
-      let chunkCount = 0;
-      if (totalSizeBytes <= SINGLE_SNAPSHOT_LIMIT_BYTES) {
-        await SnapshotModel.create({
-          backupId,
-          snapshotData: snapshotMap,
-        });
-      } else {
-        const chunks = serializeSnapshotToChunks(snapshotMap);
-        isChunked = true;
-        chunkCount = chunks.length;
-        if (chunks.length > 0) {
-          await ChunkModel.insertMany(
-            chunks.map((c) => ({
-              backupId,
-              chunkIndex: c.chunkIndex,
-              totalChunks: c.totalChunks,
-              payloadJson: c.payloadJson,
-              sizeBytes: c.sizeBytes,
-            }))
-          );
-        }
-        await SnapshotModel.create({
-          backupId,
-          snapshotData: {
-            __chunked: true,
-            totalChunks: chunkCount,
-          },
-        });
-      }
+const typeLabel = { MANUAL: 'Manual backup', SCHEDULED: 'Scheduled backup', SAFETY: 'Safety backup', SHOP: 'Shop backup' };
 
-      // 3a. READ THE STORED SNAPSHOT BACK: a backup counts as completed only if it can be loaded again
-      assertSnapshotMatchesStats(await loadBackupSnapshotData(backupConn, backupId), collectionStats);
+/**
+ * Makes one backup. Only one backup runs at a time across all servers (lock in the backup database); a backup
+ * is refused while a restore runs (except the safety backup the restore itself takes) and when storage is short.
+ * The backup is checked right after it is written; a backup that fails its check is removed and reported.
+ */
+async function runBackup({ backupType, shopId = null, scheduledDateKey, adminUser = null, req = null, restoreLockJobId = null }) {
+  const backupConn = await getBackupDbConnection();
+  const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(backupConn);
+  await recoverInterruptedJobs();
 
-      // 3b. UPSERT RAW COLLECTION DOCUMENTS IN VEDIXA_BACKUPS (PRESERVE _id, NO DUPLICATES)
-      const BULK_BATCH_SIZE = 1000;
-      for (const [colName, records] of Object.entries(snapshotMap)) {
-        if (records && records.length > 0) {
-          try {
-            const rawCollection = backupConn.collection(colName);
-            for (let i = 0; i < records.length; i += BULK_BATCH_SIZE) {
-              const batch = records.slice(i, i + BULK_BATCH_SIZE);
-              const bulkOps = batch.map((doc) => ({
-                replaceOne: {
-                  filter: { _id: doc._id },
-                  replacement: doc,
-                  upsert: true,
-                },
-              }));
-              await rawCollection.bulkWrite(bulkOps);
-            }
-          } catch (colErr) {
-            console.error(`Warning: Failed to sync raw collection ${colName} into backup DB:`, colErr.message);
-          }
-        }
-      }
+  // A job holding the restore lock (a shop copy) may take its own recovery backup
+  const restoreLock = backupType === 'SAFETY' ? null : await readJobLock(RESTORE_LOCK);
+  if (restoreLock && !(restoreLockJobId && restoreLock.jobId === restoreLockJobId)) {
+    throw new AppError('A restore is running. Start the backup after it has finished.', HTTP_STATUS.CONFLICT);
+  }
 
-      // 4. MARK METADATA COMPLETED
-      createdMetadata.status = 'COMPLETED';
-      createdMetadata.collectionsCount = Object.keys(snapshotMap).length;
-      createdMetadata.totalRecordsCount = totalRecords;
-      createdMetadata.sizeBytes = totalSizeBytes;
-      createdMetadata.sizeFormatted = sizeFormatted;
-      createdMetadata.isChunked = isChunked;
-      createdMetadata.chunkCount = chunkCount;
-      createdMetadata.collectionStats = collectionStats;
-      createdMetadata.completedAt = new Date();
-      await createdMetadata.save();
+  let shop = null;
+  if (backupType === 'SHOP') {
+    if (!mongoose.isValidObjectId(shopId)) throw new AppError('Select a valid shop to back up.', HTTP_STATUS.BAD_REQUEST);
+    shop = await User.findById(shopId).select('ownerName mobile role').lean();
+    if (!shop) throw new AppError('Shop not found.', HTTP_STATUS.NOT_FOUND);
+    if (ADMIN_ROLES.includes(String(shop.role || '').toLowerCase())) {
+      throw new AppError('Admin accounts are not shops; use a full backup.', HTTP_STATUS.BAD_REQUEST);
+    }
+  }
 
-      // 5. AUDIT LOG
-      if (adminUser) {
-        await logAdminAuditAction({
-          adminId: adminUser._id,
-          adminName: adminUser.ownerName,
-          adminRole: adminUser.role,
-          action: 'DATABASE_BACKUP_CREATED',
-          targetType: 'BACKUP',
-          targetId: backupId,
-          targetName: backupId,
-          details: `Created full database snapshot ${backupId} (${sizeFormatted}, ${totalRecords} records) in Backup MongoDB Atlas.`,
-          req,
-        });
-      }
+  await assertStorageAllows(backupType === 'SCHEDULED' ? 'SCHEDULED' : 'MANUAL');
 
-      return createdMetadata;
+  const backupId = makeBackupId(backupType);
+  const lock = await acquireJobLock(BACKUP_LOCK, backupId, {
+    onHeartbeat: (at) => MetadataModel.updateOne({ backupId }, { $set: { heartbeatAt: at } }),
+  });
+  if (!lock) throw new AppError('Another backup is running. Please wait for it to finish.', HTTP_STATUS.CONFLICT);
+
+  let metadata = null;
+  try {
+    try {
+      metadata = await MetadataModel.create({
+        backupId,
+        status: 'IN_PROGRESS',
+        backupType,
+        scope: backupType === 'SHOP' ? 'SHOP' : 'FULL',
+        targetUserId: shop ? String(shop._id) : null,
+        targetShopName: shop ? `${shop.ownerName || 'Shop'} (${shop.mobile || 'no mobile'})` : '',
+        scheduledDateKey,
+        formatVersion: 2,
+        heartbeatAt: new Date(),
+        createdByAdminId: adminUser?._id ? String(adminUser._id) : 'SYSTEM',
+        createdByAdminName: adminUser?.ownerName || adminUser?.name || (backupType === 'SCHEDULED' ? 'System (daily schedule)' : 'System Admin'),
+      });
     } catch (err) {
-      if (createdMetadata) {
-        createdMetadata.status = 'FAILED';
-        createdMetadata.errorMessage = err.message || 'Backup execution failed';
-        await createdMetadata.save().catch(() => {});
+      if (err?.code === 11000 && scheduledDateKey) {
+        throw new AppError(`The scheduled backup for ${scheduledDateKey} already exists.`, HTTP_STATUS.CONFLICT);
       }
       throw err;
-    } finally {
-      isBackupInProgress = false;
     }
+
+    const { stats, chunkCount } = await streamCollections({
+      backupConn, backupId, collections: collectionsFor(shop ? shop._id : null), lock,
+    });
+    lock.assertHeld();
+    await ChunkModel.updateMany({ backupId }, { $set: { totalChunks: chunkCount } });
+    await SnapshotModel.create({ backupId, snapshotData: { __chunked: true, totalChunks: chunkCount, formatVersion: 2 } });
+
+    const totalRecords = stats.reduce((sum, s) => sum + s.recordCount, 0);
+    const sizeBytes = stats.reduce((sum, s) => sum + s.sizeBytes, 0);
+    Object.assign(metadata, {
+      collectionsCount: stats.length,
+      totalRecordsCount: totalRecords,
+      sizeBytes,
+      sizeFormatted: formatBytes(sizeBytes),
+      isChunked: true,
+      chunkCount,
+      collectionStats: stats,
+      checksum: sha256(stats.map((s) => `${s.collectionName}:${s.recordCount}:${s.sha256}`).join('\n')),
+    });
+
+    // A backup counts as completed only once it has been read back and matches its checksums
+    const check = await verifyBackupData(backupConn, metadata);
+    metadata.status = 'COMPLETED';
+    metadata.completedAt = new Date();
+    metadata.verification = { status: 'PASSED', method: check.method, verifiedAt: new Date(), message: check.message };
+    await metadata.save();
+
+    await auditAs(
+      adminUser, req,
+      backupType === 'SHOP' ? 'SHOP_BACKUP_CREATED' : 'DATABASE_BACKUP_CREATED',
+      backupId,
+      `${typeLabel[backupType]} ${backupId}${shop ? ` of ${metadata.targetShopName}` : ''} created and verified (${metadata.sizeFormatted}, ${totalRecords} records, ${chunkCount} chunks).`
+    );
+    return metadata;
+  } catch (err) {
+    const isDuplicateDay = err instanceof AppError && /already exists/.test(err.message);
+    if (metadata && !isDuplicateDay) {
+      await MetadataModel.updateOne(
+        { backupId },
+        { $set: { status: 'FAILED', errorMessage: String(err.message || 'Backup failed').slice(0, 1000) } }
+      ).catch(() => {});
+      await Promise.all([SnapshotModel.deleteOne({ backupId }), ChunkModel.deleteMany({ backupId })]).catch(() => {});
+      await adminAlertService.raise({
+        type: 'BACKUP_FAILED',
+        severity: 'CRITICAL',
+        title: `${typeLabel[backupType]} failed`,
+        message: `${backupId} did not complete: ${String(err.message || 'unknown error').slice(0, 300)}`,
+        relatedId: backupId,
+      });
+      await auditAs(adminUser, req, 'DATABASE_BACKUP_FAILED', backupId, `${typeLabel[backupType]} ${backupId} failed: ${String(err.message).slice(0, 300)}`);
+    }
+    throw err;
+  } finally {
+    await lock.release();
+  }
+}
+
+/** Safe fields of a backup record for lists and downloads. */
+const publicMetadata = (meta) => {
+  if (!meta) return meta;
+  const { __v, ...rest } = meta;
+  return { ...rest, backupType: backupTypeOf(meta) };
+};
+
+/** Backups that must not be deleted now: the newest verified full backup, and those a running restore uses. */
+export async function protectedBackupIds(backupConn) {
+  const { MetadataModel } = getBackupModels(backupConn);
+  const RestoreHistoryModel = getRestoreHistoryModel(backupConn);
+  const [lastVerified, runningRestores] = await Promise.all([
+    MetadataModel.findOne({ status: 'COMPLETED', scope: { $ne: 'SHOP' }, 'verification.status': 'PASSED' })
+      .sort({ createdAt: -1 }).select('backupId').lean(),
+    RestoreHistoryModel.find({ status: 'IN_PROGRESS' }).select('sourceBackupId safetyBackupId').lean(),
+  ]);
+  const ids = new Map();
+  if (lastVerified) ids.set(lastVerified.backupId, 'the newest verified full backup');
+  for (const r of runningRestores) {
+    if (r.sourceBackupId) ids.set(r.sourceBackupId, 'used by a running restore');
+    if (r.safetyBackupId) ids.set(r.safetyBackupId, 'safety backup of a running restore');
+  }
+  return ids;
+}
+
+export const backupService = {
+  /** Full backup (MANUAL), or SAFETY when a restore asks for one. */
+  createDatabaseBackup: ({ adminUser, req, isSafety = false }) => runBackup({ backupType: isSafety ? 'SAFETY' : 'MANUAL', adminUser, req }),
+
+  createShopBackup: ({ shopId, adminUser, req, restoreLockJobId = null }) => runBackup({ backupType: 'SHOP', shopId, adminUser, req, restoreLockJobId }),
+
+  createScheduledBackup: ({ scheduledDateKey }) => runBackup({ backupType: 'SCHEDULED', scheduledDateKey }),
+
+  loadSnapshotData: loadBackupSnapshotData,
+
+  async verifyBackup(backupId, adminUser, req) {
+    const backupConn = await getBackupDbConnection();
+    const { MetadataModel } = getBackupModels(backupConn);
+    const metadata = await MetadataModel.findOne({ backupId: String(backupId) });
+    if (!metadata) throw new AppError('Backup not found.', HTTP_STATUS.NOT_FOUND);
+    if (metadata.status !== 'COMPLETED') {
+      throw new AppError(`Only completed backups can be verified (this one is ${metadata.status}).`, HTTP_STATUS.BAD_REQUEST);
+    }
+    let verification;
+    try {
+      const check = await verifyBackupData(backupConn, metadata.toObject());
+      verification = { status: 'PASSED', method: check.method, verifiedAt: new Date(), message: check.message };
+    } catch (err) {
+      verification = { status: 'FAILED', method: 'SHA-256 checksums and record counts', verifiedAt: new Date(), message: String(err.message).slice(0, 500) };
+      await adminAlertService.raise({
+        type: 'BACKUP_VERIFY_FAILED',
+        severity: 'CRITICAL',
+        title: 'A backup failed its integrity check',
+        message: `${backupId}: ${verification.message}. Do not restore from it.`,
+        relatedId: backupId,
+      });
+    }
+    await MetadataModel.updateOne({ backupId: metadata.backupId }, { $set: { verification } });
+    await auditAs(adminUser, req, 'DATABASE_BACKUP_VERIFIED', metadata.backupId, `Verified ${metadata.backupId}: ${verification.status}. ${verification.message}`);
+    return { backupId: metadata.backupId, verification };
   },
 
   getBackupOverview: async () => {
     const backupConn = await getBackupDbConnection();
     const { MetadataModel } = getBackupModels(backupConn);
+    await recoverInterruptedJobs();
 
-    const [totalBackups, latestBackup] = await Promise.all([
+    const [totalBackups, latestBackup, lastVerified, runningBackup, runningRestore] = await Promise.all([
       MetadataModel.countDocuments(),
       MetadataModel.findOne().sort({ createdAt: -1 }).lean(),
+      MetadataModel.findOne({ status: 'COMPLETED', scope: { $ne: 'SHOP' }, 'verification.status': 'PASSED' }).sort({ createdAt: -1 }).select('backupId createdAt').lean(),
+      readJobLock(BACKUP_LOCK),
+      readJobLock(RESTORE_LOCK),
     ]);
 
     return {
@@ -447,84 +488,115 @@ export const backupService = {
       lastBackupStatus: latestBackup ? latestBackup.status : 'NO_BACKUPS',
       totalBackups: totalBackups || 0,
       latestBackupSize: latestBackup ? latestBackup.sizeFormatted : '0 KB',
-      isBackupRunning: isBackupInProgress,
+      isBackupRunning: Boolean(runningBackup),
+      runningBackupId: runningBackup?.jobId || null,
+      isRestoreRunning: Boolean(runningRestore),
+      lastVerifiedBackupId: lastVerified?.backupId || null,
+      lastVerifiedBackupAt: lastVerified?.createdAt || null,
     };
   },
 
-  getBackupHistory: async () => {
+  /** Without `page`: the whole list (as before). With `page`: one page, newest first, optionally filtered. */
+  getBackupHistory: async ({ page, limit, type, status } = {}) => {
     const backupConn = await getBackupDbConnection();
     const { MetadataModel } = getBackupModels(backupConn);
-    return await MetadataModel.find().sort({ createdAt: -1 }).lean();
+    const filter = {};
+    if (status && ['IN_PROGRESS', 'COMPLETED', 'FAILED', 'SKIPPED'].includes(String(status))) filter.status = String(status);
+    if (type && ID_PREFIX[String(type)]) {
+      filter.$or = String(type) === 'MANUAL'
+        ? [{ backupType: 'MANUAL' }, { backupType: { $exists: false }, backupId: { $not: /^SAFETY-/ } }]
+        : String(type) === 'SAFETY'
+          ? [{ backupType: 'SAFETY' }, { backupType: { $exists: false }, backupId: /^SAFETY-/ }]
+          : [{ backupType: String(type) }];
+    }
+    const query = MetadataModel.find(filter).sort({ createdAt: -1 });
+    if (page === undefined) return (await query.lean()).map(publicMetadata);
+
+    const p = Math.max(1, parseInt(page, 10) || 1);
+    const l = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const [items, total] = await Promise.all([query.skip((p - 1) * l).limit(l).lean(), MetadataModel.countDocuments(filter)]);
+    return { items: items.map(publicMetadata), total, page: p, limit: l, pages: Math.max(1, Math.ceil(total / l)) };
   },
 
   getBackupDetails: async (backupId) => {
     const backupConn = await getBackupDbConnection();
     const { MetadataModel } = getBackupModels(backupConn);
-    const metadata = await MetadataModel.findOne({ backupId }).lean();
-    if (!metadata) throw new Error('Backup metadata not found');
-    return metadata;
+    const metadata = await MetadataModel.findOne({ backupId: String(backupId) }).lean();
+    if (!metadata) throw new AppError('Backup not found.', HTTP_STATUS.NOT_FOUND);
+    return publicMetadata(metadata);
   },
 
-  downloadBackupPayload: async (backupId, adminUser, req) => {
+  /**
+   * The download as a series of JSON text parts, one chunk at a time. Password hashes and every other
+   * credential field are removed from every record; they never leave the backup database.
+   */
+  async *downloadParts(backupId) {
     const backupConn = await getBackupDbConnection();
-    const { MetadataModel } = getBackupModels(backupConn);
+    const { MetadataModel, ChunkModel } = getBackupModels(backupConn);
+    const metadata = await MetadataModel.findOne({ backupId: String(backupId) }).lean();
+    if (!metadata) throw new AppError('Backup not found.', HTTP_STATUS.NOT_FOUND);
+    if (metadata.status !== 'COMPLETED') throw new AppError('Only completed backups can be downloaded.', HTTP_STATUS.BAD_REQUEST);
 
-    const metadata = await MetadataModel.findOne({ backupId }).lean();
-    if (!metadata) throw new Error('Backup payload not found');
-
-    const snapshotData = await loadBackupSnapshotData(backupConn, backupId);
-
-    if (adminUser) {
-      await logAdminAuditAction({
-        adminId: adminUser._id,
-        adminName: adminUser.ownerName,
-        adminRole: adminUser.role,
-        action: 'DATABASE_BACKUP_DOWNLOADED',
-        targetType: 'BACKUP',
-        targetId: backupId,
-        targetName: backupId,
-        details: `Downloaded database snapshot ${backupId}.`,
-        req,
-      });
-    }
-
-    return {
-      metadata,
-      snapshotData,
+    const clean = (record) => {
+      for (const field of DOWNLOAD_SECRET_FIELDS) delete record[field];
+      return JSON.stringify(record);
     };
+    yield `{"metadata":${JSON.stringify(publicMetadata(metadata))},"snapshotData":{`;
+    if ((metadata.formatVersion || 1) >= 2) {
+      let firstCollection = true;
+      for (const stat of metadata.collectionStats || []) {
+        yield `${firstCollection ? '' : ','}${JSON.stringify(stat.collectionName)}:[`;
+        firstCollection = false;
+        let firstRecord = true;
+        const chunks = ChunkModel.find({ backupId: metadata.backupId, collectionName: stat.collectionName }).sort({ chunkIndex: 1 }).lean().cursor();
+        for await (const chunk of chunks) {
+          const records = EJSON.parse(chunk.payloadJson)[stat.collectionName] || [];
+          if (!records.length) continue;
+          yield `${firstRecord ? '' : ','}${records.map(clean).join(',')}`;
+          firstRecord = false;
+        }
+        yield ']';
+      }
+    } else {
+      const data = await loadBackupSnapshotData(backupConn, metadata.backupId);
+      yield Object.entries(data).map(([name, records]) => `${JSON.stringify(name)}:[${(records || []).map((r) => clean({ ...r })).join(',')}]`).join(',');
+    }
+    yield '}}';
+  },
+
+  async recordDownload(backupId, adminUser, req) {
+    await auditAs(adminUser, req, 'DATABASE_BACKUP_DOWNLOADED', backupId, `Downloaded backup ${backupId} (password hashes and credentials removed).`);
+  },
+
+  /** The whole download as one object (small backups and tests). */
+  downloadBackupPayload: async (backupId, adminUser, req) => {
+    let text = '';
+    for await (const part of backupService.downloadParts(backupId)) text += part;
+    if (adminUser) await backupService.recordDownload(backupId, adminUser, req);
+    return JSON.parse(text);
   },
 
   deleteBackup: async (backupId, confirmationText, adminUser, req) => {
     if (confirmationText !== 'DELETE') {
-      throw new Error('Deletion cancelled. You must type DELETE to confirm removal.');
+      throw new AppError('Deletion cancelled. You must type DELETE to confirm removal.', HTTP_STATUS.BAD_REQUEST);
     }
 
     const backupConn = await getBackupDbConnection();
     const { MetadataModel, SnapshotModel, ChunkModel } = getBackupModels(backupConn);
 
-    const metadata = await MetadataModel.findOne({ backupId });
-    if (!metadata) throw new Error('Backup record not found');
+    const metadata = await MetadataModel.findOne({ backupId: String(backupId) });
+    if (!metadata) throw new AppError('Backup record not found.', HTTP_STATUS.NOT_FOUND);
+    if (metadata.status === 'IN_PROGRESS') throw new AppError('This backup is still running.', HTTP_STATUS.CONFLICT);
+    const keep = (await protectedBackupIds(backupConn)).get(metadata.backupId);
+    if (keep) throw new AppError(`This backup cannot be deleted: it is ${keep}.`, HTTP_STATUS.CONFLICT);
 
     await Promise.all([
-      MetadataModel.deleteOne({ backupId }),
-      SnapshotModel.deleteOne({ backupId }),
-      ChunkModel.deleteMany({ backupId }),
+      MetadataModel.deleteOne({ backupId: metadata.backupId }),
+      SnapshotModel.deleteOne({ backupId: metadata.backupId }),
+      ChunkModel.deleteMany({ backupId: metadata.backupId }),
     ]);
 
-    if (adminUser) {
-      await logAdminAuditAction({
-        adminId: adminUser._id,
-        adminName: adminUser.ownerName,
-        adminRole: adminUser.role,
-        action: 'DATABASE_BACKUP_DELETED',
-        targetType: 'BACKUP',
-        targetId: backupId,
-        targetName: backupId,
-        details: `Permanently deleted database backup snapshot ${backupId} from Backup MongoDB Atlas.`,
-        req,
-      });
-    }
-
-    return { message: `Backup ${backupId} permanently deleted.` };
+    await auditAs(adminUser, req, 'DATABASE_BACKUP_DELETED', metadata.backupId, `Permanently deleted backup ${metadata.backupId} (${backupTypeOf(metadata)}).`);
+    return { message: `Backup ${metadata.backupId} permanently deleted.` };
   },
 };

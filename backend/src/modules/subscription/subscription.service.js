@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { SubscriptionPlan } from './subscriptionPlan.model.js';
 import { UserSubscription } from './userSubscription.model.js';
 import { PaymentOrder } from './paymentOrder.model.js';
-import { Coupon } from './coupon.model.js';
+import { couponService } from './coupon.service.js';
 import { User } from '../auth/user.model.js';
 import { AppError } from '../../utils/appError.js';
 import { HTTP_STATUS } from '../../common/httpStatuses.js';
@@ -282,31 +282,32 @@ export const subscriptionService = {
     return evaluated;
   },
 
-  async validateCoupon(couponCode, planPrice) {
-    if (!couponCode) return { finalAmount: planPrice, discountAmount: 0, coupon: null };
-
-    const coupon = await Coupon.findOne({ code: couponCode.trim().toUpperCase(), isActive: true });
-    if (!coupon) {
-      throw new AppError('Invalid or expired coupon code', HTTP_STATUS.BAD_REQUEST);
+  /**
+   * Price a plan with a coupon for the signed-in shop. The plan price always comes from
+   * the server's plan list; the browser only names the plan. Reserves nothing.
+   * Older callers that send only a price get the enabled plan with that exact price.
+   */
+  async validateCoupon(userId, { code, planCode, price } = {}) {
+    const config = await this.getSubscriptionConfig();
+    let plan = null;
+    if (typeof planCode === 'string' && planCode.trim()) {
+      plan = config.plans.find((p) => p.code.toUpperCase() === planCode.trim().toUpperCase());
+      if (!plan) throw new AppError('Select a valid subscription plan.', HTTP_STATUS.BAD_REQUEST);
+    } else if (price !== undefined && price !== null && price !== '') {
+      plan = config.plans.find((p) => Number(p.price) === Number(price));
     }
+    if (!plan) throw new AppError('Select a subscription plan first.', HTTP_STATUS.BAD_REQUEST);
 
-    if (coupon.validUntil && new Date(coupon.validUntil) < new Date()) {
-      throw new AppError('Coupon code has expired', HTTP_STATUS.BAD_REQUEST);
-    }
-
-    if (coupon.maxUses && coupon.usedCount >= coupon.maxUses) {
-      throw new AppError('Coupon code limit reached', HTTP_STATUS.BAD_REQUEST);
-    }
-
-    let discountAmount = 0;
-    if (coupon.discountType === 'PERCENTAGE') {
-      discountAmount = Math.round((planPrice * coupon.discountValue) / 100);
-    } else {
-      discountAmount = coupon.discountValue;
-    }
-
-    const finalAmount = Math.max(0, planPrice - discountAmount);
-    return { finalAmount, discountAmount, coupon };
+    const quoted = await couponService.quote({ userId, code, plan });
+    return {
+      valid: true,
+      planCode: plan.code,
+      planName: plan.name,
+      originalAmount: quoted.originalAmount,
+      discountAmount: quoted.discountAmount,
+      finalAmount: quoted.finalAmount,
+      coupon: couponService.publicView(quoted.coupon),
+    };
   },
 
   /**
@@ -332,30 +333,23 @@ export const subscriptionService = {
       throw new AppError(`Invalid subscription plan code: '${planCode}'. Please select a valid plan.`, HTTP_STATUS.BAD_REQUEST);
     }
 
-    const basePrice = plan.price;
-    const { finalAmount, discountAmount, coupon } = await this.validateCoupon(couponCode, basePrice);
-
-    let couponReserved = false;
-    let reservedCouponCode = null;
-    // Atomic coupon slot reservation if maxUses is defined
-    if (coupon && coupon.maxUses !== null && coupon.maxUses !== undefined) {
-      const reserved = await Coupon.findOneAndUpdate(
-        {
-          code: coupon.code,
-          isActive: true,
-          $or: [{ maxUses: null }, { $expr: { $lt: ['$usedCount', '$maxUses'] } }],
-        },
-        { $inc: { usedCount: 1 } },
-        { returnDocument: 'after' }
-      );
-
-      if (!reserved) {
-        throw new AppError('Coupon code limit reached', HTTP_STATUS.BAD_REQUEST);
-      }
-      couponReserved = true;
-      reservedCouponCode = coupon.code;
+    const basePrice = Number(plan.price);
+    const hasCoupon = typeof couponCode === 'string' && couponCode.trim() !== '';
+    if (couponCode !== undefined && couponCode !== null && typeof couponCode !== 'string') {
+      throw new AppError('Coupon code must be text.', HTTP_STATUS.BAD_REQUEST);
     }
 
+    // The amount is calculated here from the plan and the coupon rules; nothing the browser
+    // sends about prices or discounts is used. Coupon uses are reserved atomically.
+    let reservation = null;
+    if (hasCoupon) {
+      reservation = await couponService.reserveForCheckout({ userId, code: couponCode, plan });
+    }
+    const coupon = reservation?.coupon || null;
+    const finalAmount = reservation ? reservation.finalAmount : basePrice;
+    const discountAmount = reservation ? reservation.discountAmount : 0;
+    const couponReserved = Boolean(reservation?.couponReserved);
+    const couponUserReserved = Boolean(reservation?.couponUserReserved);
     let orderData;
     let paymentOrder;
     try {
@@ -384,21 +378,18 @@ export const subscriptionService = {
         amount: finalAmount,
         currency: orderData.currency || 'INR',
         couponCode: coupon ? coupon.code : null,
+        couponId: coupon ? coupon._id : null,
         couponReserved,
+        couponUserReserved,
+        originalAmount: basePrice,
+        discountAmount,
         status: 'CREATED',
       });
     } catch (orderErr) {
       if (paymentOrder && paymentOrder._id) {
         await this.releaseOrderCouponReservation({ _id: paymentOrder._id });
-      } else if (couponReserved && reservedCouponCode) {
-        try {
-          await Coupon.updateOne(
-            { code: reservedCouponCode, usedCount: { $gt: 0 } },
-            { $inc: { usedCount: -1 } }
-          );
-        } catch (_rollErr) {
-          logger.error(`Failed to rollback coupon reservation for ${reservedCouponCode}: ${_rollErr.message}`);
-        }
+      } else if (reservation) {
+        await couponService.undoCheckoutReservation({ coupon, userId, couponReserved, couponUserReserved });
       }
       throw orderErr;
     }
@@ -413,6 +404,7 @@ export const subscriptionService = {
       originalPrice: plan.originalPrice || plan.amount,
       offerPrice: plan.offerPrice,
       price: plan.price,
+      originalAmount: basePrice,
       discountAmount,
       finalAmount,
       couponCode: coupon ? coupon.code : null,
@@ -427,34 +419,7 @@ export const subscriptionService = {
    * 3. Decrements Coupon.usedCount only if the atomic transition succeeded.
    */
   async releaseOrderCouponReservation(orderQuery) {
-    if (!orderQuery) return false;
-
-    const filter = {
-      ...(typeof orderQuery === 'string' ? { razorpayOrderId: orderQuery } : orderQuery),
-      couponReserved: true,
-      status: { $nin: ['PAID', 'SUCCESS'] },
-    };
-
-    // Atomic conditional transition: couponReserved true -> false
-    const transitionedOrder = await PaymentOrder.findOneAndUpdate(
-      filter,
-      { $set: { couponReserved: false } },
-      { returnDocument: 'before' } // returns document BEFORE update
-    );
-
-    if (transitionedOrder && transitionedOrder.couponCode) {
-      try {
-        await Coupon.updateOne(
-          { code: transitionedOrder.couponCode, usedCount: { $gt: 0 } },
-          { $inc: { usedCount: -1 } }
-        );
-        logger.info(`🎟️ Successfully released coupon reservation for ${transitionedOrder.couponCode} on order ${transitionedOrder.razorpayOrderId || transitionedOrder._id}`);
-        return true;
-      } catch (err) {
-        logger.error(`Failed to decrement coupon usedCount on release: ${err.message}`);
-      }
-    }
-    return false;
+    return couponService.releaseOrder(orderQuery);
   },
 
   /**
@@ -665,16 +630,9 @@ export const subscriptionService = {
         { ...sessOpt, returnDocument: 'after' }
       );
 
-      // 5. Increment Coupon usedCount if applicable and not pre-reserved
-      if (closedOrder?.couponCode && !closedOrder.couponReserved) {
-        await Coupon.updateOne(
-          {
-            code: closedOrder.couponCode,
-            $or: [{ maxUses: null }, { $expr: { $lt: ['$usedCount', '$maxUses'] } }],
-          },
-          { $inc: { usedCount: 1 } },
-          sessOpt
-        );
+      // 5. Record the coupon redemption, and count uses that were released before payment
+      if (closedOrder?.couponCode) {
+        await couponService.recordPaidOrder(closedOrder, sub, sessOpt);
       }
 
       return sub;
@@ -967,26 +925,12 @@ export const subscriptionService = {
     return sub;
   },
 
-  async createCoupon({ code, discountType, discountValue, validUntil, maxUses }) {
-    const existing = await Coupon.findOne({ code: code.trim().toUpperCase() });
-    if (existing) {
-      throw new AppError('Coupon code already exists', HTTP_STATUS.CONFLICT);
-    }
-
-    const coupon = await Coupon.create({
-      code: code.trim().toUpperCase(),
-      discountType,
-      discountValue: Number(discountValue),
-      validUntil: validUntil ? new Date(validUntil) : null,
-      maxUses: maxUses ? Number(maxUses) : null,
-      isActive: true,
-    });
-
-    return coupon;
+  async createCoupon(input, adminUser = null, req = null) {
+    return couponService.createCoupon(input, adminUser, req);
   },
 
-  async getAllCoupons() {
-    return await Coupon.find().sort({ createdAt: -1 });
+  async getAllCoupons(query = {}) {
+    return couponService.listCoupons(query);
   },
 
   // Free Demo Request Flow
@@ -1002,17 +946,23 @@ export const subscriptionService = {
     const validPlans = ['1_MONTH', '3_MONTHS', '6_MONTHS'];
     const normPlan = validPlans.includes(requestedPlan) ? requestedPlan : '1_MONTH';
 
-    let existingPending = await DemoRequest.findOne({ userId, status: 'PENDING' });
+    // One open request per shop: New, Contacted and Scheduled requests are still being handled
+    let existingPending = await DemoRequest.findOne({ userId, status: { $in: ['PENDING', 'CONTACTED', 'SCHEDULED'] } });
     if (existingPending) {
       return existingPending;
     }
 
+    const { ShopSettings } = await import('../settings/models/shopSettings.model.js');
+    const shop = await ShopSettings.findOne({ userId: user._id }, 'shopName').lean();
     const demoReq = await DemoRequest.create({
       userId: user._id,
       userName: user.ownerName,
       userMobile: user.mobile,
+      userEmail: user.email || '',
+      shopName: shop?.shopName || '',
       requestedPlan: normPlan,
       status: 'PENDING',
+      statusHistory: [{ from: null, to: 'PENDING', note: 'Requested by the shop', adminName: '', at: new Date() }],
     });
 
     try {
@@ -1031,13 +981,12 @@ export const subscriptionService = {
     return demoReq;
   },
 
-  async getDemoRequests(statusFilter) {
-    const { DemoRequest } = await import('./demoRequest.model.js');
-    const query = statusFilter ? { status: statusFilter } : {};
-    return await DemoRequest.find(query).sort({ createdAt: -1 });
+  async getDemoRequests(query = {}, adminUser = null) {
+    const { demoRequestService } = await import('./demoRequest.service.js');
+    return demoRequestService.list(typeof query === 'string' ? { status: query } : query, adminUser);
   },
 
-  async approveDemoRequest(adminUser, requestId, { adminNotes = '' }) {
+  async approveDemoRequest(adminUser, requestId, { adminNotes = '' } = {}, req = null) {
     const { DemoRequest } = await import('./demoRequest.model.js');
     const { adminService } = await import('../admin/services/admin.service.js');
 
@@ -1046,44 +995,78 @@ export const subscriptionService = {
       throw new AppError('Demo request not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    if (demoReq.status !== 'PENDING') {
-      throw new AppError(`Demo request is already ${demoReq.status}`, HTTP_STATUS.BAD_REQUEST);
+    const previousStatus = demoReq.status;
+    if (!['PENDING', 'CONTACTED', 'SCHEDULED', 'COMPLETED'].includes(previousStatus)) {
+      throw new AppError(`Demo request is already ${previousStatus}`, HTTP_STATUS.BAD_REQUEST);
+    }
+    // Claim the request first so two admins cannot both grant a demo for it
+    const claimed = await DemoRequest.findOneAndUpdate(
+      { _id: demoReq._id, status: previousStatus },
+      { $set: { status: 'APPROVED' } },
+      { returnDocument: 'after' }
+    );
+    if (!claimed) {
+      throw new AppError('Someone else changed this request. Reload and try again.', HTTP_STATUS.CONFLICT);
     }
 
     const subSettings = await getOrCreateSubscriptionSettings();
     const demoDays = Math.max(1, parseInt(subSettings?.demoSettings?.defaultDemoDays, 10) || 7);
-    await adminService.grantCustomDemoSubscription({
-      userId: demoReq.userId,
-      demoDays,
-      reason: `Approved Free Demo Request (${demoReq.requestedPlan})`,
-      adminUser,
-    });
+    try {
+      await adminService.grantCustomDemoSubscription({
+        userId: demoReq.userId,
+        demoDays,
+        reason: `Approved Free Demo Request (${demoReq.requestedPlan})`,
+        adminUser,
+      });
+    } catch (grantErr) {
+      // Nothing was granted: put the request back as it was
+      await DemoRequest.updateOne({ _id: demoReq._id, status: 'APPROVED' }, { $set: { status: previousStatus } });
+      throw grantErr;
+    }
 
-    demoReq.status = 'APPROVED';
-    demoReq.grantedByAdminId = adminUser.id || adminUser._id;
-    demoReq.grantedByAdminName = adminUser.ownerName || 'Admin';
-    demoReq.grantedAt = new Date();
-    demoReq.adminNotes = adminNotes;
-    await demoReq.save();
+    const note = typeof adminNotes === 'string' ? adminNotes.trim().slice(0, 1000) : '';
+    await DemoRequest.updateOne(
+      { _id: demoReq._id },
+      {
+        $set: {
+          grantedByAdminId: adminUser.id || adminUser._id,
+          grantedByAdminName: adminUser.ownerName || 'Admin',
+          grantedAt: new Date(),
+          adminNotes: note,
+        },
+        $push: {
+          statusHistory: {
+            from: previousStatus, to: 'APPROVED', note: `Demo subscription granted for ${demoDays} days`,
+            adminId: adminUser._id, adminName: adminUser.ownerName || 'Admin', at: new Date(),
+          },
+        },
+      }
+    );
 
     await this.invalidateSubscriptionCache(demoReq.userId);
+    const { logAdminAuditAction } = await import('../admin/services/admin.service.js');
+    await logAdminAuditAction({
+      adminId: adminUser._id, adminName: adminUser.ownerName, adminRole: adminUser.role,
+      action: 'DEMO_REQUEST_APPROVED', targetType: 'DEMO_REQUEST', targetId: demoReq._id,
+      targetName: demoReq.shopName || demoReq.userName,
+      details: `Demo request approved: ${demoDays}-day demo subscription granted.`,
+      oldValue: { status: previousStatus }, newValue: { status: 'APPROVED' }, req,
+    });
 
-    return demoReq;
+    return DemoRequest.findById(demoReq._id);
   },
 
-  async rejectDemoRequest(adminUser, requestId, { adminNotes = '' }) {
+  async rejectDemoRequest(adminUser, requestId, { adminNotes = '' } = {}, req = null) {
     const { DemoRequest } = await import('./demoRequest.model.js');
     const demoReq = await DemoRequest.findById(requestId);
     if (!demoReq) {
       throw new AppError('Demo request not found', HTTP_STATUS.NOT_FOUND);
     }
 
-    demoReq.status = 'REJECTED';
-    demoReq.grantedByAdminId = adminUser.id || adminUser._id;
-    demoReq.grantedByAdminName = adminUser.ownerName || 'Admin';
-    demoReq.adminNotes = adminNotes;
-    await demoReq.save();
-
-    return demoReq;
+    if (demoReq.status === 'APPROVED' || demoReq.status === 'REJECTED') {
+      throw new AppError(`Demo request is already ${demoReq.status}`, HTTP_STATUS.BAD_REQUEST);
+    }
+    const { demoRequestService } = await import('./demoRequest.service.js');
+    return demoRequestService.setStatus(requestId, { status: 'REJECTED', note: adminNotes }, adminUser, req);
   },
 };
