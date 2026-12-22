@@ -30,7 +30,6 @@ import {
   BellRing,
 } from 'lucide-react';
 import { adminApiService } from '../../services/adminApiService';
-import StatusBadge from '../../components/StatusBadge';
 import DataTable from '../../components/DataTable';
 import { formatISTDateTime } from '../../utils/adminDateUtils';
 import { useAdminAuth } from '../../routes/AdminProtectedRoute';
@@ -43,6 +42,8 @@ import Table from '../../components/ui/Table';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import ErrorState from '../../components/ui/ErrorState';
 import { Skeleton } from '../../components/ui/Skeleton';
+import ShopBackupWizard from './ShopBackupWizard';
+import ShopRestoreWizard from './ShopRestoreWizard';
 import {
   BACKUP_TYPES, backupTypeOf, statusView, verificationView, storageLevel, percentWidth, describeRetention, isSuperAdmin,
 } from './backupView';
@@ -84,13 +85,10 @@ export default function BackupsPage() {
   const [historyError, setHistoryError] = useState('');
   const [verifyingId, setVerifyingId] = useState(null);
   const [isShopBackupOpen, setIsShopBackupOpen] = useState(false);
-  const [shopQuery, setShopQuery] = useState('');
-  const [shopResults, setShopResults] = useState([]);
-  const [selectedShop, setSelectedShop] = useState(null);
+  const [shopRestoreBackup, setShopRestoreBackup] = useState(null);
   const [scheduleTarget, setScheduleTarget] = useState(null);
   const [retentionPreview, setRetentionPreview] = useState(null);
   const [quotaInput, setQuotaInput] = useState('');
-  const shopSearchRef = useRef({ timer: null, reqId: 0 });
   const [restoreHistory, setRestoreHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -194,33 +192,18 @@ export default function BackupsPage() {
     }
   };
 
-  const openShopBackup = () => {
-    setSelectedShop(null);
-    setShopQuery('');
-    setShopResults([]);
-    setIsShopBackupOpen(true);
-  };
+  const openShopBackup = () => setIsShopBackupOpen(true);
 
-  const searchShops = (query) => {
-    setShopQuery(query);
-    const ref = shopSearchRef.current;
-    if (ref.timer) clearTimeout(ref.timer);
-    const reqId = ++ref.reqId;
-    if (!query.trim()) { setShopResults([]); return; }
-    ref.timer = setTimeout(async () => {
-      try {
-        const res = await adminApiService.getUsersList({ search: query.trim(), limit: 8 });
-        if (reqId === ref.reqId) setShopResults(normalizeArrayData(res, 'users'));
-      } catch {
-        if (reqId === ref.reqId) setShopResults([]);
-      }
-    }, 300);
-  };
-
-  const runShopBackup = async () => {
-    const meta = await adminApiService.createShopBackup(selectedShop._id);
-    setIsShopBackupOpen(false);
+  const onShopBackupCreated = (meta) => {
     setNotice({ tone: 'success', text: `Shop backup ${meta?.backupId} created and verified (${meta?.sizeFormatted || '0 KB'}, ${meta?.totalRecordsCount || 0} records).` });
+    fetchBackupsData(false);
+  };
+
+  const onShopRestoreDone = (result) => {
+    setNotice({
+      tone: result?.warning ? 'danger' : 'success',
+      text: `Restore ${result?.restoreId}: ${result?.totals?.toAdd || 0} missing records added to ${result?.destination?.shopName || result?.destination?.ownerName || 'the shop'}; ${result?.totals?.existing || 0} already present, ${(result?.totals?.conflicts || 0) + (result?.totals?.unresolved || 0)} skipped as conflicts or unresolved links.${result?.warning ? ` ${result.warning}` : ''}`,
+    });
     fetchBackupsData(false);
   };
 
@@ -515,11 +498,20 @@ export default function BackupsPage() {
                 <ShieldCheck className={`h-4 w-4 ${verifyingId === row.backupId ? 'animate-pulse text-teal-600' : ''}`} />
               </button>
             )}
-            {superAdmin && isDone && row.verification?.status !== 'FAILED' && (
-              <button onClick={() => openRestoreWizard(row)} title="Restore missing records" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+            {superAdmin && isDone && row.verification?.status !== 'FAILED' && (row.scope === 'SHOP' ? (
+              <button onClick={() => setShopRestoreBackup(row)} title="Compare with a shop and add only its missing records" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
                 <RotateCcw className="h-3.5 w-3.5" /> Restore
               </button>
-            )}
+            ) : (
+              <>
+                <button onClick={() => openRestoreWizard(row)} title="Restore missing records by ID (all shops or one)" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+                  <RotateCcw className="h-3.5 w-3.5" /> Restore
+                </button>
+                <button onClick={() => setShopRestoreBackup(row)} title="Compare one shop of this backup with a shop and add only its missing records" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+                  <Store className="h-3.5 w-3.5" /> One shop
+                </button>
+              </>
+            ))}
             {superAdmin && isDone && (
               <button onClick={() => handleDownloadPayload(row)} title="Download (without password hashes)" aria-label={`Download ${row.backupId}`} className={iconBtn}>
                 <Download className="h-4 w-4" />
@@ -546,7 +538,10 @@ export default function BackupsPage() {
       header: 'RESTORE ID',
       key: 'restoreId',
       render: (row) => (
-        <span className="font-mono font-bold text-slate-900 block">{row.restoreId}</span>
+        <div>
+          <span className="font-mono font-bold text-slate-900 block">{row.restoreId}</span>
+          <span className="text-[10px] font-semibold text-slate-500">{row.mode === 'SHOP_MERGE' ? 'Shop: missing records only' : 'By record ID'}</span>
+        </div>
       ),
     },
     {
@@ -571,6 +566,9 @@ export default function BackupsPage() {
       render: (row) => (
         <div>
           <span className="font-bold text-slate-900 text-xs block">{row.targetUserName}</span>
+          {row.mode === 'SHOP_MERGE' && row.sourceUserName && row.sourceUserId !== row.targetUserId && (
+            <span className="text-[10px] text-amber-700 font-semibold block">From shop {row.sourceUserName}</span>
+          )}
           {row.targetUserId && row.targetUserId !== 'ALL' && (
             <span className="text-[10px] font-mono text-blue-700 font-bold block">User ID: {row.targetUserId}</span>
           )}
@@ -599,9 +597,17 @@ export default function BackupsPage() {
       ),
     },
     {
+      header: 'CONFLICTS',
+      key: 'summaryConflicts',
+      render: (row) => (row.mode === 'SHOP_MERGE' ? (
+        <span className="text-xs font-mono text-slate-600">{row.summary?.totalConflicts || 0} conflicts · {row.summary?.totalUnresolved || 0} unresolved</span>
+      ) : <span className="text-xs text-slate-400">—</span>
+      ),
+    },
+    {
       header: 'STATUS',
       key: 'status',
-      render: (row) => <StatusBadge status={row.status} />,
+      render: (row) => <Badge tone={statusView(row.status).tone} dot>{statusView(row.status).label}</Badge>,
     },
     {
       header: 'DATE',
@@ -849,52 +855,9 @@ export default function BackupsPage() {
         )}
       </Card>
 
-      <ConfirmDialog
-        isOpen={isShopBackupOpen}
-        onClose={() => setIsShopBackupOpen(false)}
-        onConfirm={runShopBackup}
-        title="Back up one shop"
-        description="Copies only this shop's records into the backup database. Nothing in the live database changes."
-        confirmLabel="Back up this shop"
-        isConfirmDisabled={!selectedShop}
-      >
-        {selectedShop ? (
-          <div className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-3 py-2">
-            <div>
-              <p className="text-sm font-semibold text-slate-900">{selectedShop.ownerName || selectedShop.shopName || 'Shop'}</p>
-              <p className="text-xs text-slate-500">{selectedShop.mobile || selectedShop.email || ''} · <span className="font-mono">{selectedShop._id}</span></p>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => setSelectedShop(null)}>Change</Button>
-          </div>
-        ) : (
-          <div>
-            <label className="block text-xs text-slate-600">
-              Find the shop by name, mobile or e-mail
-              <input
-                autoFocus
-                value={shopQuery}
-                onChange={(e) => searchShops(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-                placeholder="Start typing…"
-              />
-            </label>
-            <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
-              {shopResults.length === 0 ? (
-                <li className="px-3 py-3 text-center text-xs text-slate-400">{shopQuery ? 'No matching shops' : 'Results appear here'}</li>
-              ) : (
-                shopResults.map((u) => (
-                  <li key={u._id}>
-                    <button type="button" onClick={() => setSelectedShop(u)} className="w-full px-3 py-2 text-left hover:bg-slate-50">
-                      <span className="block text-sm font-medium text-slate-800">{u.ownerName || u.shopName || 'Shop'}</span>
-                      <span className="block text-xs text-slate-500">{u.mobile || u.email || ''}</span>
-                    </button>
-                  </li>
-                ))
-              )}
-            </ul>
-          </div>
-        )}
-      </ConfirmDialog>
+      <ShopBackupWizard isOpen={isShopBackupOpen} onClose={() => setIsShopBackupOpen(false)} onCreated={onShopBackupCreated} />
+
+      <ShopRestoreWizard backup={shopRestoreBackup} onClose={() => setShopRestoreBackup(null)} onDone={onShopRestoreDone} />
 
       <ConfirmDialog
         isOpen={scheduleTarget !== null}

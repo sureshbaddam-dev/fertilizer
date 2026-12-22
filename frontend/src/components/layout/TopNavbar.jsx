@@ -17,6 +17,7 @@ import { formatRelativeTimeIST, formatISTDate, calculateRemainingDays, getTrialC
 import { useT } from '../../i18n';
 import { getSalePrice } from '../../utils/productPrice';
 import { formatAmount } from '../../utils/money';
+import { getImageUrl } from '../../utils/imageUtils';
 
 const NOTIF_CATEGORIES = ['All', 'Support Tickets', 'Admin Announcements'];
 
@@ -510,6 +511,16 @@ export default function TopNavbar({ onToggleSidebar, onOpenNewBill, onQuickAddPr
                               <p className="text-[10px] text-slate-600 leading-tight mt-0.5 font-medium">
                                 {notif.message}
                               </p>
+                              {Array.isArray(notif.attachments) && notif.attachments.length > 0 && (
+                                // Promotional image/video; using the player does not open the notification
+                                <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                  {notif.attachments.map((a) => (a.kind === 'video' ? (
+                                    <video key={a.url} src={getImageUrl(a.url)} controls preload="metadata" playsInline className="w-full max-h-40 rounded-lg bg-slate-900" />
+                                  ) : (
+                                    <img key={a.url} src={getImageUrl(a.url)} alt="" loading="lazy" className="w-full max-h-36 rounded-lg object-cover border border-slate-100" />
+                                  )))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         );

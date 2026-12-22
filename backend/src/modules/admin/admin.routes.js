@@ -9,6 +9,8 @@ import { adminActivityController } from './controllers/adminActivity.controller.
 import { systemHealthController } from './controllers/systemHealth.controller.js';
 import { announcementController } from './controllers/announcement.controller.js';
 import { dataTransferController } from './controllers/dataTransfer.controller.js';
+import { adminNotificationController } from './controllers/adminNotification.controller.js';
+import { parseNotificationMedia } from './middlewares/notificationMedia.middleware.js';
 
 const router = express.Router();
 
@@ -68,8 +70,10 @@ router.delete('/admins/:adminId', superAdminOnly, adminController.deleteAdminUse
 // Notifications
 router.post('/notifications/user', supportAdminAuth, adminController.sendSingleUserNotification);
 router.post('/notifications/users', supportAdminAuth, adminController.sendSingleUserNotification);
-router.post('/notifications/send', adminOnly, adminController.sendAdminNotification);
-router.get('/notifications/history', adminController.getNotificationsHistory);
+// Broadcast or one shop; a promotional notification may carry one image and one video (super_admin, admin)
+router.post('/notifications/send', adminOnly, parseNotificationMedia, adminNotificationController.send);
+router.get('/notifications/recipients', adminOnly, adminNotificationController.recipients);
+router.get('/notifications/history', adminNotificationController.history);
 
 // Audit Logs (Restricted to super_admin and admin)
 router.get('/audit-logs', adminOnly, adminController.getAuditLogs);

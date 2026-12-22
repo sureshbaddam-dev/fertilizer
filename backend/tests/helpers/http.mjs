@@ -10,10 +10,12 @@ export const startServer = async () => {
   const base = `http://127.0.0.1:${server.address().port}/api/v1`;
 
   const request = async (method, path, { body, headers = {}, ...rest } = {}) => {
+    // FormData (file uploads) is sent as multipart; fetch sets its content type and boundary
+    const isForm = body instanceof FormData;
     const res = await fetch(base + path, {
       method,
-      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { ...(body && !isForm ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
       ...rest,
     });
     const text = await res.text();
