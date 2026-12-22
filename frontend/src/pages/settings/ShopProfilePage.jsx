@@ -51,6 +51,9 @@ export default function ShopProfilePage() {
     whatsappNumber: hasSettings ? s.whatsappNumber || s.mobile || '' : '',
     email: hasSettings ? s.email || '' : '',
     address: hasSettings ? s.address || '' : '',
+    district: hasSettings ? s.district || '' : '',
+    mandal: hasSettings ? s.mandal || '' : '',
+    village: hasSettings ? s.village || '' : '',
     gstNumber: hasSettings ? s.gstNumber || '' : '',
     panNumber: hasSettings ? s.panNumber || '' : '',
     fertilizerLicense: hasSettings ? s.fertilizerLicense || '' : '',
@@ -466,6 +469,52 @@ export default function ShopProfilePage() {
               onChange={handleChange}
               className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#047857]/20 focus:border-[#047857]"
             />
+          </div>
+
+          {/* Location: used to show this shop the promotions meant for its area */}
+          <div className="space-y-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="shop-district" className="font-bold text-gray-700 block">District</label>
+              <input
+                id="shop-district"
+                type="text"
+                name="district"
+                value={formData.district}
+                onChange={handleChange}
+                maxLength={80}
+                placeholder="e.g. Guntur"
+                className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#047857]/20 focus:border-[#047857]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="shop-mandal" className="font-bold text-gray-700 block">Mandal</label>
+              <input
+                id="shop-mandal"
+                type="text"
+                name="mandal"
+                value={formData.mandal}
+                onChange={handleChange}
+                maxLength={80}
+                placeholder="e.g. Tenali"
+                className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#047857]/20 focus:border-[#047857]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="shop-village" className="font-bold text-gray-700 block">Village / Town</label>
+              <input
+                id="shop-village"
+                type="text"
+                name="village"
+                value={formData.village}
+                onChange={handleChange}
+                maxLength={80}
+                placeholder="e.g. Kollipara"
+                className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#047857]/20 focus:border-[#047857]"
+              />
+            </div>
+            </div>
+            <p className="text-[11px] text-gray-500">Optional. Used only to show you offers and promotions meant for your area.</p>
           </div>
 
           {/* GSTIN & PAN */}

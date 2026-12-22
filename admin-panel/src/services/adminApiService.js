@@ -550,6 +550,61 @@ export const adminApiService = {
     return res.data?.data;
   },
 
+  // Paid advertisements (shown to shops as a Dashboard popup and in the bell's Promotions tab)
+  /** One page of advertisements, newest first. params: { page, limit, status } -> { items, total, page, limit } */
+  getAdvertisements: async (params = {}) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements`, { ...getAuthHeaders(), params: { page: 1, limit: 20, ...params } });
+    return res.data?.data;
+  },
+
+  getAdvertisement: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** formData: from buildAdFormData. Saved as a draft. */
+  createAdvertisement: async (formData) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements`, formData, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  updateAdvertisement: async (id, formData) => {
+    const res = await axios.patch(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}`, formData, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  activateAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/activate`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  pauseAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/pause`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  endAdvertisement: async (id) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/end`, {}, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** Districts, mandals and villages/towns that shops have saved, with shop counts. */
+  getAdvertisementPlaces: async () => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/places`, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  /** How many shops a targeting reaches now. body: { targetMode, targets?, targetShopIds? } */
+  getAdvertisementAudience: async (body) => {
+    const res = await axios.post(`${API_BASE_URL}/advertisements/audience`, body, getAuthHeaders());
+    return res.data?.data;
+  },
+
+  getAdvertisementAnalytics: async (id) => {
+    const res = await axios.get(`${API_BASE_URL}/advertisements/${encodeURIComponent(id)}/analytics`, getAuthHeaders());
+    return res.data?.data;
+  },
+
   /** Absolute address of a file the server stored locally (development); Cloudinary addresses pass through. */
   mediaUrl: (url) => (url && url.startsWith('/') ? `${BACKEND_BASE}${url}` : url || ''),
 

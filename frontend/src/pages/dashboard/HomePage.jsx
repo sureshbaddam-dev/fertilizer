@@ -12,6 +12,7 @@ import LowStockProducts from '../../components/dashboard/LowStockProducts';
 import ShopDiscountModal from '../../components/settings/ShopDiscountModal';
 import { isShopDiscountActive } from '../../utils/pricing';
 import StockAlertsModal from '../../components/dashboard/StockAlertsModal';
+import DashboardPromotionPopup from '../../components/promotions/DashboardPromotionPopup';
 import { dashboardService } from '../../services/dashboardService';
 import { subscriptionService } from '../../services/subscriptionService';
 import { useT } from '../../i18n';
@@ -57,6 +58,8 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6 font-sans w-full max-w-full">
+      {/* At most one advertisement per visit; never while billing is open */}
+      {!isBillingOpen && <DashboardPromotionPopup />}
       
       {/* 1. Available Products Section */}
       <MostSellingProducts
