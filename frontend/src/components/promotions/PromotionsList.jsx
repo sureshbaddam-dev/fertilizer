@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Tag, Film } from 'lucide-react';
 import { promotionService } from '../../services/promotionService';
-import { getImageUrl } from '../../utils/imageUtils';
+import { posterUrl } from '../../utils/promotionPoster';
 
 /** The Promotions section of the notification bell: every advertisement running for this shop. */
 export default function PromotionsList({ onOpen }) {
@@ -27,7 +27,7 @@ export default function PromotionsList({ onOpen }) {
       data-testid="promotion-item"
     >
       {ad.imageUrl ? (
-        <img src={getImageUrl(ad.imageUrl)} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-lg object-cover border border-slate-100" />
+        <img src={posterUrl(ad.imageUrl, 48, 2)} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-lg object-cover border border-slate-100" />
       ) : (
         <span className="h-12 w-12 shrink-0 rounded-lg bg-slate-900 text-white inline-flex items-center justify-center">
           {ad.videoUrl ? <Film className="h-5 w-5" /> : <Tag className="h-5 w-5" />}

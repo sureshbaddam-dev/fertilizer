@@ -8,6 +8,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import VedixaWorkspaceLoader from '../components/common/VedixaWorkspaceLoader';
 import UnsavedBillPrompt from '../components/billing/UnsavedBillPrompt';
+import DashboardPromotionPopup from '../components/promotions/DashboardPromotionPopup';
 import { useInactivityTimeout } from '../hooks/useInactivityTimeout';
 import { hasUnsavedBill } from '../utils/unsavedBill';
 import { billDraft } from '../utils/billDraft';
@@ -182,6 +183,9 @@ export default function MainLayout() {
       onStay={handleStayOnBill}
       onLeave={handleLeaveBill}
     />
+    {/* At most one advertisement per visit, opened on the Dashboard (never while billing is open). Here in the
+        layout so nothing on the page (billing, a page change) can remove it while it cannot be closed yet. */}
+    <DashboardPromotionPopup active={isDashboardRoute && !effectiveIsBillingOpen && !leavePrompt} />
     </>
   );
 }
