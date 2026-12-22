@@ -13,6 +13,113 @@ export const TARGET_MODES = [
   { value: 'SHOPS', label: 'Chosen shops', hint: 'Only the shops you pick (up to 50).' },
 ];
 
+// ---- Delivery: once per shop, or popping up at set daily times. The server checks the same rules (adSchedule.js).
+export const DELIVERY_MODES = [
+  { value: 'ONCE', label: 'Once per shop', hint: 'Each shop gets the popup once while the campaign runs.' },
+  { value: 'SCHEDULED', label: 'At set times every day', hint: 'Pops up at the times you choose, on the days you choose.' },
+];
+export const POPUP_GAP_MINUTES = 30;
+export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+export const DEFAULT_WINDOW_MINUTES = 60;
+export const MIN_WINDOW_MINUTES = 15;
+export const MAX_WINDOW_MINUTES = 180;
+export const MAX_SLOTS = 12;
+export const WEEKDAYS = [
+  { value: 1, label: 'Mon' }, { value: 2, label: 'Tue' }, { value: 3, label: 'Wed' }, { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' }, { value: 6, label: 'Sat' }, { value: 7, label: 'Sun' },
+];
+export const TIMEZONES = [
+  { value: 'Asia/Kolkata', label: 'India (IST, UTC+5:30)' },
+  { value: 'Asia/Dubai', label: 'Dubai (UTC+4)' },
+  { value: 'Asia/Kathmandu', label: 'Nepal (UTC+5:45)' },
+  { value: 'Asia/Dhaka', label: 'Bangladesh (UTC+6)' },
+  { value: 'Asia/Colombo', label: 'Sri Lanka (UTC+5:30)' },
+  { value: 'Asia/Singapore', label: 'Singapore (UTC+8)' },
+  { value: 'Europe/London', label: 'London (UK time)' },
+  { value: 'America/New_York', label: 'New York (US Eastern)' },
+  { value: 'UTC', label: 'UTC' },
+];
+/** The time zone list, with a saved zone that is not in it kept as a choice. */
+export const timezoneOptions = (current) => (
+  current && !TIMEZONES.some((t) => t.value === current) ? [...TIMEZONES, { value: current, label: current }] : TIMEZONES
+);
+
+/** What the missed scheduled times were missed for (the server's reasons), in plain words for the analytics. */
+export const MISSED_REASONS = {
+  GAP: 'Another advertisement was shown to this shop less than 30 minutes earlier, and this time\'s window closed first',
+  SHOP_BUSY: 'The shop was busy for the whole window (billing open, unsaved work, a payment page or another dialog)',
+  DAILY_LIMIT: 'The shop had already reached this campaign\'s daily limit',
+};
+
+const SLOT = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const slotMinutes = (slot) => Number(slot.slice(0, 2)) * 60 + Number(slot.slice(3, 5));
+
+/** The closest two consecutive times (counting from the last to the first next day), or null for one time. */
+export const closestSlots = (slots) => {
+  const sorted = [...slots].sort();
+  if (sorted.length < 2) return null;
+  let best = null;
+  sorted.forEach((a, i) => {
+    const b = sorted[(i + 1) % sorted.length];
+    const gap = (slotMinutes(b) - slotMinutes(a) + 1440) % 1440;
+    if (!best || gap < best.gap) best = { a, b, gap };
+  });
+  return best;
+};
+
+/** What is wrong with the schedule part of the form, or '' when it can be saved. */
+export const scheduleProblem = (form) => {
+  if (form.deliveryMode !== 'SCHEDULED') return '';
+  const slots = (form.slots || []).map((x) => String(x || '').trim());
+  if (!slots.length) return 'Add at least one time.';
+  if (slots.length > MAX_SLOTS) return `Add at most ${MAX_SLOTS} times.`;
+  const bad = slots.find((x) => !SLOT.test(x));
+  if (bad !== undefined) return `"${bad || '(empty)'}" is not a time. Use the 24-hour form, for example 09:00 or 18:30.`;
+  const twice = slots.find((x, i) => slots.indexOf(x) !== i);
+  if (twice) return `The time ${twice} is listed twice.`;
+  const pair = closestSlots(slots);
+  if (pair && pair.gap < POPUP_GAP_MINUTES) {
+    return `Times must be at least ${POPUP_GAP_MINUTES} minutes apart (a shop never gets two popups closer than that): ${pair.a} and ${pair.b} are ${pair.gap} minutes apart.`;
+  }
+  const w = Number(form.windowMinutes);
+  if (!Number.isInteger(w) || w < MIN_WINDOW_MINUTES || w > MAX_WINDOW_MINUTES) {
+    return `How long each time stays open must be a whole number of minutes from ${MIN_WINDOW_MINUTES} to ${MAX_WINDOW_MINUTES}.`;
+  }
+  if (pair && w > pair.gap) {
+    return `Each time must close before the next one starts: ${pair.a} and ${pair.b} are ${pair.gap} minutes apart, so a time can stay open at most ${pair.gap} minutes.`;
+  }
+  const limit = Number(form.dailyLimit);
+  if (!Number.isInteger(limit) || limit < 1) return 'The daily limit must be a whole number, at least 1.';
+  if (limit > slots.length) return `The daily limit (${limit}) cannot be more than the number of times (${slots.length}): each time pops up at most once a day.`;
+  if (!form.weekdays?.length) return 'Choose at least one day of the week.';
+  if (!form.timezone) return 'Choose a valid time zone.';
+  return '';
+};
+
+/** The schedule as the server reads it (JSON in the multipart body). */
+export const scheduleField = (form) => JSON.stringify({
+  timezone: form.timezone || DEFAULT_TIMEZONE,
+  slots: [...(form.slots || [])].map((x) => String(x).trim()).sort(),
+  windowMinutes: Number(form.windowMinutes),
+  dailyLimit: Number(form.dailyLimit),
+  weekdays: [...(form.weekdays || [])].map(Number).sort((a, b) => a - b),
+});
+
+/** "09:00, 13:00 and 18:30 · Mon-Sat · up to 2 a day · open 60 min · Asia/Kolkata" */
+export const describeSchedule = (schedule) => {
+  if (!schedule?.slots?.length) return '';
+  const times = schedule.slots.length === 1 ? schedule.slots[0] : `${schedule.slots.slice(0, -1).join(', ')} and ${schedule.slots.at(-1)}`;
+  const days = schedule.weekdays?.length === 7 || !schedule.weekdays?.length
+    ? 'every day'
+    : WEEKDAYS.filter((d) => schedule.weekdays.includes(d.value)).map((d) => d.label).join(', ');
+  return `${times} · ${days} · up to ${schedule.dailyLimit} a day · each open ${schedule.windowMinutes} min · ${schedule.timezone}`;
+};
+
+const scheduleDefaults = () => ({
+  deliveryMode: 'ONCE', slots: ['10:00'], windowMinutes: String(DEFAULT_WINDOW_MINUTES), dailyLimit: '1',
+  weekdays: WEEKDAYS.map((d) => d.value), timezone: DEFAULT_TIMEZONE,
+});
+
 /** What the advertisement is doing now, as the server reports it (displayStatus). */
 export const STATUS_VIEW = {
   DRAFT: { label: 'Draft', tone: 'neutral' },
@@ -88,6 +195,7 @@ export const emptyAdForm = (now = new Date()) => {
     priority: '5', maxShops: '0',
     targetMode: 'ALL_SHOPS', targets: [], shops: [],
     image: null, video: null, removeImage: false, removeVideo: false,
+    ...scheduleDefaults(),
   };
 };
 
@@ -101,6 +209,16 @@ export const formFromAd = (ad) => ({
   targets: (ad.targets || []).map((t) => ({ district: t.district, mandal: t.mandal || '', town: t.town || '', label: t.label || placeLabel(t) })),
   shops: ad.targetShops || [],
   image: null, video: null, removeImage: false, removeVideo: false,
+  ...scheduleDefaults(),
+  // Campaigns saved before scheduling existed have no delivery mode: they are once per shop
+  ...(ad.deliveryMode === 'SCHEDULED' && ad.schedule ? {
+    deliveryMode: 'SCHEDULED',
+    slots: [...(ad.schedule.slots || [])],
+    windowMinutes: String(ad.schedule.windowMinutes ?? DEFAULT_WINDOW_MINUTES),
+    dailyLimit: String(ad.schedule.dailyLimit ?? 1),
+    weekdays: [...(ad.schedule.weekdays || WEEKDAYS.map((d) => d.value))],
+    timezone: ad.schedule.timezone || DEFAULT_TIMEZONE,
+  } : {}),
 });
 
 const isHttps = (v) => { try { return new URL(v).protocol === 'https:'; } catch { return false; } };
@@ -139,6 +257,9 @@ export const adFormProblems = (form) => {
     else if (form.shops.length > MAX_SHOPS) p.targeting = `Choose at most ${MAX_SHOPS} shops; use places for larger groups.`;
   }
 
+  if (!DELIVERY_MODES.some((m) => m.value === (form.deliveryMode || 'ONCE'))) p.schedule = 'Choose how the advertisement is delivered.';
+  else { const why = scheduleProblem(form); if (why) p.schedule = why; }
+
   if (form.image) { const why = checkMediaFile('image', form.image); if (why) p.image = why; }
   if (form.video) { const why = checkMediaFile('video', form.video); if (why) p.video = why; }
   return p;
@@ -170,6 +291,9 @@ export const buildAdFormData = (form, { saved = null, FormDataImpl = globalThis.
   body.append('priority', String(Number(form.priority)));
   body.append('maxShops', String(Number(form.maxShops || 0)));
   for (const [k, v] of Object.entries(targetingFields(form))) body.append(k, v);
+  const mode = form.deliveryMode === 'SCHEDULED' ? 'SCHEDULED' : 'ONCE';
+  body.append('deliveryMode', mode);
+  if (mode === 'SCHEDULED') body.append('schedule', scheduleField(form));
   if (form.image) body.append('image', form.image);
   if (form.video) body.append('video', form.video);
   if (saved) {

@@ -76,3 +76,51 @@ export const safeAdvertiserLink = (url) => {
     return '';
   }
 };
+
+// ---- Live delivery: the website asks again while it is open, so a campaign started (or a scheduled time
+// reached) while the shop already has VEDIXA open arrives without signing in again or reloading.
+
+/** Checks run about every 45 seconds (35 to 55, so many shops never ask at the same moment). */
+export const POLL_BASE_MS = 45_000;
+export const POLL_JITTER_MS = 10_000;
+/** Never check twice within this time (for example the tab is hidden and shown again quickly). */
+export const POLL_MIN_GAP_MS = 5_000;
+/** While an advertisement is waiting for the shop to finish its work, how often to look again. */
+export const HOLD_CHECK_MS = 1_000;
+
+/** Milliseconds until the next check: 45 seconds, give or take 10. */
+export const nextPollDelay = (random = Math.random) => {
+  const r = Number(random());
+  const unit = Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0.5;
+  return Math.round(POLL_BASE_MS - POLL_JITTER_MS + unit * 2 * POLL_JITTER_MS);
+};
+
+/** Pages where a popup must never appear: paying for the subscription. */
+export const BUSY_PATHS = ['/subscription'];
+export const isBusyPath = (pathname = '') =>
+  BUSY_PATHS.some((p) => pathname === p || String(pathname).startsWith(`${p}/`));
+
+const DIALOG_SELECTOR = '[aria-modal="true"], [role="dialog"], [role="alertdialog"], .app-modal-backdrop';
+
+/** True while some other dialog (not this popup) is open on the page. */
+export const otherDialogOpen = (doc = globalThis.document) => {
+  if (!doc?.querySelectorAll) return false;
+  for (const el of doc.querySelectorAll(DIALOG_SELECTOR)) {
+    if (el.closest?.('[data-promotion-popup]')) continue;
+    if (el.isConnected === false) continue;
+    return true;
+  }
+  return false;
+};
+
+/**
+ * The moment (on the page's own clock, performance.now()) after which a scheduled advertisement must not be
+ * shown, because its time window has closed. Once-per-shop advertisements have no window: Infinity.
+ */
+export const showDeadline = (ad, receivedAt) => {
+  const left = Number(ad?.msLeftInWindow);
+  return ad?.occurrenceKey && Number.isFinite(left) ? receivedAt + Math.max(0, left) : Infinity;
+};
+
+/** True while an advertisement popup (not the bell's details view) is open on the page. */
+export const isPromotionPopupOpen = (doc = globalThis.document) => Boolean(doc?.querySelector?.('[data-promotion-popup]'));

@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
-import { closeGate, getVisitId, safeAdvertiserLink, POPUP_CLOSE_DELAY_MS, MEDIA_WAIT_MS, popupKeyAction, nextFocusIndex } from '../src/utils/promotionPopup.js';
+import {
+  closeGate, getVisitId, safeAdvertiserLink, POPUP_CLOSE_DELAY_MS, MEDIA_WAIT_MS, popupKeyAction, nextFocusIndex,
+  nextPollDelay, POLL_BASE_MS, POLL_JITTER_MS, isBusyPath, otherDialogOpen, showDeadline, isPromotionPopupOpen,
+} from '../src/utils/promotionPopup.js';
 import { posterUrl, posterWidthFor, posterUrlForScreen, preloadPoster, POSTER_WIDTHS } from '../src/utils/promotionPoster.js';
 
 const memoryStorage = () => {
@@ -174,8 +177,76 @@ test('the popup: page behind made inert, focus kept inside, nothing recorded bef
 test('the popup lives in the main layout, so billing (F2) or a page change cannot remove it', () => {
   const layout = readFileSync(new URL('../src/layouts/MainLayout.jsx', import.meta.url), 'utf8');
   const home = readFileSync(new URL('../src/pages/dashboard/HomePage.jsx', import.meta.url), 'utf8');
-  assert.match(layout, /<DashboardPromotionPopup active=\{isDashboardRoute && !effectiveIsBillingOpen && !leavePrompt\} \/>/);
+  assert.match(layout, /<DashboardPromotionPopup busy=\{promotionBusy\} hasUnsavedWork=\{hasUnsavedWork\} \/>/);
+  assert.match(layout, /const promotionBusy = effectiveIsBillingOpen \|\| Boolean\(leavePrompt\) \|\| isBusyPath\(location\.pathname\);/);
+  assert.match(layout, /hasUnsavedBill\(\) \|\| editTracker\.hasUnsavedEdits\(\)/);
   assert.doesNotMatch(home, /<DashboardPromotionPopup/);
+});
+
+test('live delivery: checks about every 45 seconds (35 to 55), never two within 5 seconds', () => {
+  assert.equal(POLL_BASE_MS, 45_000);
+  assert.equal(POLL_JITTER_MS, 10_000);
+  assert.equal(nextPollDelay(() => 0), 35_000);
+  assert.equal(nextPollDelay(() => 0.5), 45_000);
+  assert.equal(nextPollDelay(() => 0.999999), 55_000);
+  assert.equal(nextPollDelay(() => 7), 55_000, 'a bad random value stays inside the range');
+  assert.equal(nextPollDelay(() => NaN), 45_000);
+  for (let i = 0; i < 200; i += 1) {
+    const d = nextPollDelay();
+    assert.ok(d >= 35_000 && d <= 55_000);
+  }
+});
+
+test('busy pages and other dialogs hold the popup', () => {
+  assert.equal(isBusyPath('/subscription'), true);
+  assert.equal(isBusyPath('/subscription/plans'), true);
+  assert.equal(isBusyPath('/subscriptions-report'), false);
+  assert.equal(isBusyPath('/dashboard'), false);
+  assert.equal(isBusyPath('/products'), false);
+  const el = (insidePopup) => ({ isConnected: true, closest: (sel) => (insidePopup && sel === '[data-promotion-popup]' ? {} : null) });
+  const doc = (els) => ({ querySelectorAll: () => els });
+  assert.equal(otherDialogOpen(doc([])), false);
+  assert.equal(otherDialogOpen(doc([el(true)])), false, 'the popup itself does not count');
+  assert.equal(otherDialogOpen(doc([el(true), el(false)])), true);
+  assert.equal(otherDialogOpen(undefined), false);
+});
+
+test('a scheduled advertisement is never shown after its time window closes; once-per-shop ones have no window', () => {
+  assert.equal(showDeadline({ occurrenceKey: '2026-12-22@10:00', msLeftInWindow: 60_000 }, 1000), 61_000);
+  assert.equal(showDeadline({ occurrenceKey: '2026-12-22@10:00', msLeftInWindow: -5 }, 1000), 1000);
+  assert.equal(showDeadline({ id: 'a' }, 1000), Infinity);
+  assert.equal(showDeadline({ occurrenceKey: '2026-12-22@10:00' }, 1000), Infinity);
+});
+
+test('the live popup: busy shops are told to the server, checks pause while hidden, late ones are dropped', () => {
   const popup = readFileSync(new URL('../src/components/promotions/DashboardPromotionPopup.jsx', import.meta.url), 'utf8');
-  assert.match(popup, /if \(pending && active && !shown\) setShown\(pending\);/, 'opens only on the Dashboard, then stays until closed');
+  assert.match(popup, /promotionService\.popup\(getVisitId\(\), canShowNow\(\)\)/);
+  assert.match(popup, /!busyRef\.current && !unsavedRef\.current\(\) && !otherDialogOpen\(\) && pageVisible\(\)/);
+  assert.match(popup, /timer = pageVisible\(\) \? setTimeout\(/, 'no timer while the tab is hidden');
+  assert.match(popup, /if \(clockNow\(\) >= held\.deadline\) \{\s*setHeld\(null\);/);
+  const modal = readFileSync(new URL('../src/components/promotions/PromotionModal.jsx', import.meta.url), 'utf8');
+  assert.match(modal, /promotionService\.view\(ad\.id, via, ad\.occurrenceKey\)/);
+  assert.match(modal, /promotionService\.dismiss\(ad\.id, ad\.occurrenceKey\)/);
+  assert.match(modal, /promotionService\.click\(ad\.id, via, ad\.occurrenceKey\)/);
+  assert.match(modal, /data-promotion-popup=\{isPopup \? '' : undefined\}/);
+});
+
+test('an idle shop still gets live advertisements: the popup is on the Customer Selection screen too', () => {
+  const selection = readFileSync(new URL('../src/pages/customers/CustomerSelectionPage.jsx', import.meta.url), 'utf8');
+  assert.match(selection, /<DashboardPromotionPopup \/>/);
+  const layout = readFileSync(new URL('../src/layouts/MainLayout.jsx', import.meta.url), 'utf8');
+  assert.match(layout, /if \(isPromotionPopupOpen\(\)\) return false;/, 'the idle screen never takes the shop away from an open popup');
+  assert.equal(isPromotionPopupOpen({ querySelector: (sel) => (sel === '[data-promotion-popup]' ? {} : null) }), true);
+  assert.equal(isPromotionPopupOpen({ querySelector: () => null }), false);
+  assert.equal(isPromotionPopupOpen(undefined), false);
+});
+
+test('checks never stop: a skipped check books the next one; the last-check time is shared between screens', () => {
+  const popup = readFileSync(new URL('../src/components/promotions/DashboardPromotionPopup.jsx', import.meta.url), 'utf8');
+  assert.match(popup, /setTimeout\(\(\) => check\(\)\.then\(\(asked\) => \{ if \(!asked\) schedule\(\); \}\), delay\)/);
+  assert.match(popup, /^let lastAskedAt = -Infinity;$/m);
+  assert.doesNotMatch(popup, /useRef\(-Infinity\)/);
+  assert.match(popup, /if \(!ad\) return true;/, 'an answer with nothing to show still counts as asked');
+  assert.match(popup, /if \(stopped\) return;/, 'no timer survives the clean-up of its run');
+  assert.match(popup, /setTimeout\(check, Math\.max\(1500, POLL_MIN_GAP_MS - \(clockNow\(\) - lastAskedAt\) \+ 50\)\)/, 'closing billing right after a check still brings the popup within seconds');
 });

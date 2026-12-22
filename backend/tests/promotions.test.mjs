@@ -13,7 +13,7 @@ const { setMediaStorage } = await import('../src/modules/admin/services/mediaSto
 const { Advertisement } = await import('../src/modules/promotions/models/advertisement.model.js');
 const { AdDelivery } = await import('../src/modules/promotions/models/adDelivery.model.js');
 const { AdPopupVisit, AdPopupGap } = await import('../src/modules/promotions/models/adPopup.model.js');
-const { popupOrder } = await import('../src/modules/promotions/services/promotion.service.js');
+const { popupOrder, invalidateRunningAds } = await import('../src/modules/promotions/services/promotion.service.js');
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(64, 2)]);
@@ -231,7 +231,7 @@ test('the same visit asking several times at once gets its popup (not "too soon"
       const got = consistent(await Promise.all([popup(s, v), popup(s, v), popup(s, v), popup(s, v)]), `round ${round}.${later}`);
       assert.ok(got, `round ${round}.${later}: the visit gets its popup`);
       assert.equal((await popup(s, v)).advertisement?.id, got, 'asking again later in the visit: the same one');
-      assert.equal(await AdPopupVisit.countDocuments({ userId: s.user._id, visitId: v, outcome: 'SHOWN' }), 1);
+      assert.equal(await AdPopupGap.countDocuments({ userId: s.user._id, visitId: v }), 1, 'one turn, held by this visit');
     }
   }
   // Two visits (tabs) of one shop at the same moment, each asking more than once: exactly one visit gets it
@@ -294,6 +294,7 @@ test('expired, paused, scheduled, draft and ended campaigns are never shown, lis
   const draft = await makeAd({ title: 'Draft' }, { activate: false });
   const expired = await makeAd({ title: 'Expired' });
   await Advertisement.updateOne({ _id: expired }, { $set: { endAt: new Date(Date.now() - 1000) } }); // its end date passed
+  invalidateRunningAds(); // written straight to the database, not through the Admin Panel
 
   assert.deepEqual((await listed(s)).map((x) => x.title), ['Running']);
   assert.equal((await popup(s, visit())).advertisement.id, running);

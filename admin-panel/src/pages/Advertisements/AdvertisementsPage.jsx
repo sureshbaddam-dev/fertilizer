@@ -13,7 +13,7 @@ import usePagedList from '../../hooks/usePagedList';
 import AdvertisementEditor from './AdvertisementEditor';
 import AdvertisementAnalytics from './AdvertisementAnalytics';
 import AdPreview from './AdPreview';
-import { STATUS_FILTERS, STATUS_VIEW, allowedActions } from './adForm';
+import { STATUS_FILTERS, STATUS_VIEW, allowedActions, describeSchedule } from './adForm';
 
 const errorText = (err, fallback) => err?.response?.data?.message || err?.message || fallback;
 
@@ -29,7 +29,7 @@ const ACTIONS = {
     title: 'Activate this advertisement?',
     confirmLabel: 'Activate',
     tone: 'primary',
-    describe: (ad) => `Shops it targets will see "${ad.title}" from their next Dashboard visit, between the start and end dates (at most one advertisement popup per visit).`,
+    describe: (ad) => `Shops it targets that have VEDIXA open will see "${ad.title}" within about a minute, between the start and end dates (${ad.deliveryMode === 'SCHEDULED' ? 'at its set times' : 'once per shop'}; never within 30 minutes of another popup).`,
     call: (id) => adminApiService.activateAdvertisement(id),
     done: 'Activated.',
   },
@@ -110,6 +110,9 @@ export default function AdvertisementsPage() {
           <div className="space-y-1 whitespace-nowrap" title={`${formatISTDateTime(ad.startAt)} to ${formatISTDateTime(ad.endAt)}`}>
             <div className="flex items-center gap-2"><Badge tone={v.tone} dot>{v.label}</Badge><span className="text-[11px] text-slate-500">Priority {ad.priority}</span></div>
             <p className="text-[11px] text-slate-500">{formatISTShortDate(ad.startAt)} – {formatISTShortDate(ad.endAt)}</p>
+            <p className="max-w-[230px] truncate text-[11px] text-slate-600" data-testid="ad-delivery" title={ad.deliveryMode === 'SCHEDULED' ? describeSchedule(ad.schedule) : 'Once per shop'}>
+              {ad.deliveryMode === 'SCHEDULED' && ad.schedule ? `At ${ad.schedule.slots.join(', ')} · up to ${ad.schedule.dailyLimit}/day` : 'Once per shop'}
+            </p>
           </div>
         );
       },
@@ -153,7 +156,7 @@ export default function AdvertisementsPage() {
       <PageHeader
         icon={BadgePercent}
         title="Advertisements"
-        description="Paid promotions shown to registered shops: one Dashboard popup per visit at most, and all running ones in the bell's Promotions tab."
+        description="Paid promotions shown to registered shops as popups (once per shop or at set times; never two within 30 minutes) and in the bell's Promotions tab."
         actions={(
           <>
             <Button icon={RefreshCw} onClick={list.reload}>Refresh</Button>

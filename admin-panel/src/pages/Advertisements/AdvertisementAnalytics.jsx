@@ -7,9 +7,77 @@ import Table from '../../components/ui/Table';
 import ErrorState from '../../components/ui/ErrorState';
 import { adminApiService } from '../../services/adminApiService';
 import { formatISTDateTime } from '../../utils/adminDateUtils';
-import { STATUS_VIEW, share } from './adForm';
+import { MISSED_REASONS, STATUS_VIEW, describeSchedule, share } from './adForm';
 
 const errorText = (err, fallback) => err?.response?.data?.message || err?.message || fallback;
+
+const MISSED_TITLES = { GAP: 'Missed: 30-minute gap', SHOP_BUSY: 'Missed: shop busy', DAILY_LIMIT: 'Missed: daily limit reached' };
+
+/** Scheduled campaigns: what happened at each daily time, and why times were missed. */
+function ScheduledTimes({ schedule, figures }) {
+  const t = figures.totals;
+  const tiles = [
+    { label: 'Popups given', value: t.shown },
+    { label: 'Seen', value: t.viewed },
+    { label: 'View Details clicks', value: t.clicked },
+    { label: 'Closed', value: t.dismissed },
+  ];
+  const missedTotal = figures.missedByReason.reduce((n, m) => n + m.count, 0);
+  return (
+    <div className="rounded-xl border border-slate-200" data-testid="scheduled-times">
+      <div className="border-b border-slate-100 px-4 py-2.5">
+        <p className="text-xs font-semibold text-slate-700">Scheduled times</p>
+        <p className="mt-0.5 text-[11px] text-slate-600">{describeSchedule(schedule)}</p>
+      </div>
+      <div className="grid grid-cols-2 gap-px bg-slate-100 sm:grid-cols-4">
+        {tiles.map((x) => (
+          <div key={x.label} className="bg-white px-4 py-2.5">
+            <p className="text-[11px] text-slate-600">{x.label}</p>
+            <p className="text-lg font-semibold text-slate-900">{x.value}</p>
+          </div>
+        ))}
+      </div>
+      <div className="space-y-1.5 border-t border-slate-100 px-4 py-3 text-xs" data-testid="missed-reasons">
+        <p className="font-semibold text-slate-700">Missed times: {missedTotal}</p>
+        <ul className="space-y-1">
+          {figures.missedByReason.map((m) => (
+            <li key={m.reason} className="flex items-start gap-2">
+              <span className="w-8 shrink-0 text-right font-semibold tabular-nums text-slate-900">{m.count}</span>
+              <span><span className="font-semibold text-slate-800">{MISSED_TITLES[m.reason] || m.reason}.</span> <span className="text-slate-600">{MISSED_REASONS[m.reason] || ''}.</span></span>
+            </li>
+          ))}
+          <li className="flex items-start gap-2">
+            <span className="w-8 shrink-0 text-right font-semibold tabular-nums text-slate-900">{t.offeredNotSeen}</span>
+            <span><span className="font-semibold text-slate-800">Given but never on screen.</span> <span className="text-slate-600">The popup was given, but the shop left or the poster did not load before the time window closed.</span></span>
+          </li>
+          <li className="flex items-start gap-2">
+            <span className="w-8 shrink-0 text-right font-semibold tabular-nums text-slate-900">{t.waiting}</span>
+            <span><span className="font-semibold text-slate-800">Waiting now.</span> <span className="text-slate-600">The time window is still open; the popup comes when the shop is free and 30 minutes have passed.</span></span>
+          </li>
+        </ul>
+        <p className="text-[11px] text-slate-500">Shops that did not open VEDIXA during a time window are not counted.</p>
+      </div>
+      <div className="border-t border-slate-100">
+        <Table
+          rows={figures.byTime}
+          rowKey={(r) => `${r.date}@${r.slot}`}
+          emptyTitle="No scheduled time has come yet"
+          columns={[
+            { key: 'date', header: 'Date', render: (r) => r.date },
+            { key: 'slot', header: 'Time', render: (r) => <span className="font-mono">{r.slot}</span> },
+            { key: 'shown', header: 'Given', align: 'right' },
+            { key: 'viewed', header: 'Seen', align: 'right' },
+            { key: 'clicked', header: 'Clicks', align: 'right' },
+            { key: 'missedGap', header: 'Gap', align: 'right' },
+            { key: 'missedShopBusy', header: 'Busy', align: 'right' },
+            { key: 'missedDailyLimit', header: 'Limit', align: 'right' },
+            { key: 'waiting', header: 'Waiting', align: 'right' },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
 
 const HISTORY_LABELS = { CREATED: 'Created', EDITED: 'Edited', ACTIVATED: 'Activated', PAUSED: 'Paused', ENDED: 'Ended' };
 
@@ -46,6 +114,8 @@ export default function AdvertisementAnalytics({ adId, onClose }) {
             <StatCard label="Unique View Details clicks" icon={MousePointerClick} tone="rose" loading={state.loading} value={d ? share(d.uniqueClicks, d.uniqueViews) : 0}
               hint="Share of shops that viewed it" />
           </div>
+
+          {d?.deliveryMode === 'SCHEDULED' && d.scheduledTimes && <ScheduledTimes schedule={d.schedule} figures={d.scheduledTimes} />}
 
           <div className="rounded-xl border border-slate-200">
             <p className="border-b border-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700">By district</p>

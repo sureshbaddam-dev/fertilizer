@@ -5,6 +5,9 @@ import { mediaStorage } from '../../admin/services/mediaStorage.service.js';
 import { shopDirectoryService } from '../../admin/services/shopDirectory.service.js';
 import { logAdminAuditAction } from '../../admin/services/admin.service.js';
 import { normalizePlace, countTargetedShops, placeTree } from './adTargeting.js';
+import { AdOccurrence } from '../models/adOccurrence.model.js';
+import { readSchedule, runsOnSomeDay } from './adSchedule.js';
+import { invalidateRunningAds, modeOf, promotionNow } from './promotion.service.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 
@@ -114,6 +117,24 @@ const readFields = async (body, current = null) => {
   } else if (!current) {
     throw new AppError('Choose who sees the advertisement.', BAD);
   }
+
+  // How it is delivered: once per shop (the default, and every advertisement saved before scheduling existed), or
+  // at scheduled daily times
+  if (body.deliveryMode !== undefined && body.deliveryMode !== '') {
+    const mode = String(body.deliveryMode).toUpperCase();
+    if (!['ONCE', 'SCHEDULED'].includes(mode)) throw new AppError('Choose how the advertisement is delivered.', BAD);
+    out.deliveryMode = mode;
+  }
+  const mode = out.deliveryMode || (current ? modeOf(current) : 'ONCE');
+  if (mode === 'SCHEDULED') {
+    const raw = body.schedule !== undefined && body.schedule !== '' ? parseJson(body.schedule, 'The schedule') : current?.schedule;
+    const { schedule, error } = readSchedule(raw);
+    if (error) throw new AppError(error, BAD);
+    if (!runsOnSomeDay(schedule, startAt, endAt)) throw new AppError('The start and end dates include none of the chosen days of the week.', BAD);
+    out.schedule = schedule;
+  } else if (out.deliveryMode === 'ONCE') {
+    out.schedule = null;
+  }
   return out;
 };
 
@@ -133,6 +154,51 @@ const audit = (admin, req, action, ad, details) => logAdminAuditAction({
 
 const targetingOf = (ad) => ({ targetMode: ad.targetMode, targets: ad.targets || [], targetShopIds: ad.targetShopIds || [] });
 
+/**
+ * Scheduled times, per time and in total: shown (given to a tab), viewed, clicked, closed, offered but never
+ * displayed, missed by reason, and still waiting. A time still waiting when its window closed counts as missed for
+ * the reason it was waiting (GAP: another advertisement had been shown to the shop less than 30 minutes earlier;
+ * SHOP_BUSY: billing open, unsaved work or a payment page for the whole window). DAILY_LIMIT: the shop had already
+ * reached the daily limit. Shops that were not online during a window have no row and are not counted.
+ */
+const MISS_REASONS = ['GAP', 'SHOP_BUSY', 'DAILY_LIMIT'];
+const occurrenceFigures = async (adId, now = promotionNow()) => {
+  const closed = { $lte: ['$windowClosesAt', now] };
+  const is = (status) => ({ $eq: ['$status', status] });
+  const count = (cond) => ({ $sum: { $cond: [cond, 1, 0] } });
+  const waitingFor = (reason) => ({ $and: [is('PENDING'), { $eq: ['$reason', reason] }, closed] });
+  const rows = await AdOccurrence.aggregate([
+    { $match: { adId } },
+    {
+      $group: {
+        _id: { date: '$localDate', slot: '$slot' },
+        shown: count({ $in: ['$status', ['GRANTED', 'VIEWED']] }),
+        viewed: count(is('VIEWED')),
+        clicked: count({ $ne: [{ $ifNull: ['$clickedAt', null] }, null] }),
+        dismissed: count({ $ne: [{ $ifNull: ['$dismissedAt', null] }, null] }),
+        offeredNotSeen: count({ $and: [is('GRANTED'), closed] }),
+        missedGap: count(waitingFor('GAP')),
+        missedShopBusy: count(waitingFor('SHOP_BUSY')),
+        missedDailyLimit: count({ $and: [is('MISSED'), { $eq: ['$reason', 'DAILY_LIMIT'] }] }),
+        waiting: count({ $and: [is('PENDING'), { $not: [closed] }] }),
+      },
+    },
+    { $sort: { '_id.date': -1, '_id.slot': -1 } },
+  ]);
+  const keys = ['shown', 'viewed', 'clicked', 'dismissed', 'offeredNotSeen', 'missedGap', 'missedShopBusy', 'missedDailyLimit', 'waiting'];
+  const totals = Object.fromEntries(keys.map((k) => [k, rows.reduce((n, r) => n + r[k], 0)]));
+  return {
+    totals,
+    missedByReason: [
+      { reason: MISS_REASONS[0], count: totals.missedGap },
+      { reason: MISS_REASONS[1], count: totals.missedShopBusy },
+      { reason: MISS_REASONS[2], count: totals.missedDailyLimit },
+    ],
+    // The latest 60 scheduled times
+    byTime: rows.slice(0, 60).map((r) => ({ date: r._id.date, slot: r._id.slot, ...Object.fromEntries(keys.map((k) => [k, r[k]])) })),
+  };
+};
+
 const figuresFor = async (adIds) => {
   if (!adIds.length) return new Map();
   const rows = await AdDelivery.aggregate([
@@ -151,6 +217,8 @@ const figuresFor = async (adIds) => {
 
 const toAdminView = (ad, figures, now = new Date()) => ({
   ...ad,
+  deliveryMode: modeOf(ad),
+  schedule: modeOf(ad) === 'SCHEDULED' ? ad.schedule : null,
   targetShopIds: (ad.targetShopIds || []).map(String),
   image: ad.image ? { url: ad.image.url, format: ad.image.format, bytes: ad.image.bytes, originalName: ad.image.originalName } : null,
   video: ad.video ? { url: ad.video.url, format: ad.video.format, bytes: ad.video.bytes, originalName: ad.video.originalName } : null,
@@ -201,6 +269,7 @@ export const advertisementService = {
       await Promise.all(Object.entries(files).map(([kind, f]) => mediaStorage.remove(kind, f.publicId)));
       throw err;
     }
+    invalidateRunningAds();
     await audit(admin, req, 'ADVERTISEMENT_CREATED', ad, `Created advertisement "${ad.title}" by ${ad.companyName} (draft).`);
     return this.get(ad._id);
   },
@@ -211,6 +280,9 @@ export const advertisementService = {
     if (!current) throw notFound();
     if (current.status === 'ENDED') throw new AppError('An ended advertisement cannot be changed.', BAD);
     const fields = await readFields(body, current);
+    if (current.status === 'ACTIVE' && fields.deliveryMode && fields.deliveryMode !== modeOf(current)) {
+      throw new AppError('Pause the advertisement to change how it is delivered.', BAD);
+    }
     const removing = ['image', 'video'].filter((k) => asBool(body[`remove${k[0].toUpperCase()}${k.slice(1)}`]) && !media?.[k]);
     const files = await mediaStorage.saveAll(media, 'advertisements', STORAGE_FAILED);
     const next = { ...current, ...fields, ...files };
@@ -238,6 +310,7 @@ export const advertisementService = {
     for (const k of ['image', 'video']) {
       if ((files[k] || removing.includes(k)) && current[k]?.publicId) await mediaStorage.remove(k, current[k].publicId);
     }
+    invalidateRunningAds();
     await audit(admin, req, 'ADVERTISEMENT_EDITED', saved, `Edited advertisement "${saved.title}".`);
     return this.get(id);
   },
@@ -271,6 +344,7 @@ export const advertisementService = {
       { returnDocument: 'after' }
     ).lean();
     if (!saved) throw new AppError('The advertisement was changed by someone else. Reload it and try again.', HTTP_STATUS.CONFLICT);
+    invalidateRunningAds();
     await audit(admin, req, `ADVERTISEMENT_${rules.history}`, saved, `${rules.history[0]}${rules.history.slice(1).toLowerCase()} advertisement "${saved.title}"${note ? ` (${note})` : ''}.`);
     return this.get(id);
   },
@@ -309,6 +383,7 @@ export const advertisementService = {
       AdDelivery.countDocuments({ adId: ad._id, dismissedAt: { $ne: null } }),
     ]);
     const t = totals.get(String(ad._id)) || { delivered: 0, views: 0, clicks: 0 };
+    const scheduled = modeOf(ad) === 'SCHEDULED';
     return {
       advertisementId: String(ad._id),
       title: ad.title,
@@ -325,6 +400,9 @@ export const advertisementService = {
       uniqueClicks: t.clicks,
       dismissed,
       byDistrict: byDistrict.map((r) => ({ district: r._id || '', delivered: r.delivered, views: r.views, clicks: r.clicks })),
+      deliveryMode: modeOf(ad),
+      schedule: scheduled ? ad.schedule : null,
+      scheduledTimes: scheduled ? await occurrenceFigures(ad._id) : null,
       history: ad.history || [],
     };
   },

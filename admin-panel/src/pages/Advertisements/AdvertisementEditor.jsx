@@ -7,6 +7,7 @@ import ShopSearchPicker, { ShopCard } from '../../components/ShopSearchPicker';
 import { adminApiService } from '../../services/adminApiService';
 import PlacePicker from './PlacePicker';
 import AdPreview from './AdPreview';
+import DeliverySection from './DeliverySection';
 import {
   LIMITS, MAX_SHOPS, MEDIA_RULES, TARGET_MODES, adFormProblems, buildAdFormData, emptyAdForm,
   formFromAd, formatFileSize, previewAd, targetingFields,
@@ -173,7 +174,7 @@ export default function AdvertisementEditor({ isOpen, saved, onClose, onSaved })
   return (
     <>
       <Modal isOpen={isOpen} onClose={onClose} busy={busy || showPreview} size="xl" title={saved ? 'Edit advertisement' : 'New advertisement'}
-        description={saved ? 'Changes to a running advertisement apply to shops from their next visit.' : 'Saved as a draft. Shops see it only after you activate it.'}
+        description={saved ? 'Changes to a running advertisement reach shops within about a minute.' : 'Saved as a draft. Shops see it only after you activate it.'}
         footer={footer}
       >
         <div className="space-y-5">
@@ -210,6 +211,8 @@ export default function AdvertisementEditor({ isOpen, saved, onClose, onSaved })
               <input id="ad-max" type="number" min={0} step={1} value={form.maxShops} onChange={set('maxShops')} className={inputClass} disabled={busy} />
             </Field>
           </section>
+
+          <DeliverySection form={form} setForm={setForm} error={shown('schedule')} disabled={busy} locked={saved?.status === 'ACTIVE'} />
 
           <section className="space-y-3">
             <div>
@@ -255,7 +258,7 @@ export default function AdvertisementEditor({ isOpen, saved, onClose, onSaved })
                   : count ? (
                     <span>
                       <strong className="text-slate-900">{count.matchingShops}</strong> {count.matchingShops === 1 ? 'shop matches' : 'shops match'} now;
-                      {' '}<strong className="text-slate-900">{count.withRunningPlan}</strong> of them have a running plan and open the Dashboard.
+                      {' '}<strong className="text-slate-900">{count.withRunningPlan}</strong> of them have a running plan and can get the popup.
                     </span>
                   ) : '—'}
             </div>

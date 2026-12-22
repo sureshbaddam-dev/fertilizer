@@ -25,6 +25,19 @@ const targetSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// When a SCHEDULED advertisement pops up: the daily times (HH:MM in `timezone`), how long each stays open, the days
+// of the week (1 = Monday ... 7 = Sunday) and at most how many popups a shop gets from it per day.
+const scheduleSchema = new mongoose.Schema(
+  {
+    timezone: { type: String, default: 'Asia/Kolkata' },
+    slots: { type: [String], default: [] },
+    windowMinutes: { type: Number, default: 60 },
+    dailyLimit: { type: Number, default: 1 },
+    weekdays: { type: [Number], default: [1, 2, 3, 4, 5, 6, 7] },
+  },
+  { _id: false }
+);
+
 const advertisementSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true, maxlength: 120 },
@@ -43,6 +56,10 @@ const advertisementSchema = new mongoose.Schema(
     priority: { type: Number, default: 5, min: 1, max: 10 },
     // Optional: at most this many shops receive it (0 = no limit)
     maxShops: { type: Number, default: 0, min: 0 },
+    // ONCE: pops up once per shop, ever (every advertisement saved before scheduling existed has no value here and
+    // is read as ONCE). SCHEDULED: pops up at the times in `schedule`, each time once per shop.
+    deliveryMode: { type: String, enum: ['ONCE', 'SCHEDULED'], default: 'ONCE' },
+    schedule: { type: scheduleSchema, default: null },
 
     // ALL_SHOPS, LOCATIONS (districts / mandals / towns) or SHOPS (listed shops only). Never a mix.
     targetMode: { type: String, enum: ['ALL_SHOPS', 'LOCATIONS', 'SHOPS'], default: 'ALL_SHOPS' },

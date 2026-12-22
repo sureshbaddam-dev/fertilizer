@@ -198,3 +198,58 @@ test('Advertisements API calls use the admin server routes', async () => {
   assert.deepEqual(calls[0].params, { page: 1, limit: 20, status: 'RUNNING' });
   assert.deepEqual(calls[8].body, { targetMode: 'ALL_SHOPS' });
 });
+
+test('delivery: new and old campaigns are once per shop; the body says so and carries no schedule', () => {
+  const f = valid();
+  assert.equal(f.deliveryMode, 'ONCE');
+  const body = ad.buildAdFormData(f, { FormDataImpl: RecordingFormData });
+  assert.equal(body.get('deliveryMode'), 'ONCE');
+  assert.equal(body.has('schedule'), false);
+  const legacy = ad.formFromAd({ title: 'T', companyName: 'C', startAt: '2026-12-22T04:30:00.000Z', endAt: '2026-12-29T04:30:00.000Z' });
+  assert.equal(legacy.deliveryMode, 'ONCE', 'a campaign saved before scheduling stays once per shop');
+});
+
+test('delivery: scheduled times follow the server rules (30 minutes apart, window, daily limit, days, zone)', () => {
+  const s = (patch) => ad.adFormProblems({ ...valid(), deliveryMode: 'SCHEDULED', slots: ['09:00', '13:00', '18:30'], windowMinutes: '60', dailyLimit: '2', ...patch }).schedule;
+  assert.equal(s({}), undefined);
+  assert.match(s({ slots: [] }), /at least one time/);
+  assert.match(s({ slots: ['9am'] }), /not a time/);
+  assert.match(s({ slots: ['09:00', '09:00'] }), /listed twice/);
+  assert.match(s({ slots: ['09:00', '09:20'] }), /at least 30 minutes apart.*09:00 and 09:20 are 20 minutes/);
+  assert.match(s({ slots: ['23:50', '00:10'] }), /23:50 and 00:10 are 20 minutes/, 'spacing counts across midnight');
+  assert.match(s({ windowMinutes: '10' }), /from 15 to 180/);
+  assert.match(s({ windowMinutes: '181' }), /from 15 to 180/);
+  assert.match(s({ slots: ['09:00', '09:45'], windowMinutes: '60' }), /close before the next one.*at most 45 minutes/);
+  assert.match(s({ dailyLimit: '4' }), /cannot be more than the number of times \(3\)/);
+  assert.match(s({ dailyLimit: '0' }), /at least 1/);
+  assert.match(s({ weekdays: [] }), /day of the week/);
+  assert.match(s({ timezone: '' }), /time zone/);
+  assert.equal(ad.adFormProblems({ ...valid(), deliveryMode: 'SOMETIMES' }).schedule, 'Choose how the advertisement is delivered.');
+  assert.equal(ad.adFormProblems({ ...valid(), deliveryMode: 'ONCE', slots: [] }).schedule, undefined, 'times are ignored for once per shop');
+});
+
+test('delivery: the schedule is sent sorted, as JSON, and an edit form starts from it', () => {
+  const f = { ...valid(), deliveryMode: 'SCHEDULED', slots: ['18:30', '09:00'], windowMinutes: '45', dailyLimit: '1', weekdays: [5, 1, 3], timezone: 'Asia/Dubai' };
+  const body = ad.buildAdFormData(f, { FormDataImpl: RecordingFormData });
+  assert.equal(body.get('deliveryMode'), 'SCHEDULED');
+  assert.deepEqual(JSON.parse(body.get('schedule')), { timezone: 'Asia/Dubai', slots: ['09:00', '18:30'], windowMinutes: 45, dailyLimit: 1, weekdays: [1, 3, 5] });
+  const back = ad.formFromAd({
+    title: 'T', companyName: 'C', startAt: '2026-12-22T04:30:00.000Z', endAt: '2026-12-29T04:30:00.000Z',
+    deliveryMode: 'SCHEDULED', schedule: { timezone: 'Asia/Dubai', slots: ['09:00', '18:30'], windowMinutes: 45, dailyLimit: 1, weekdays: [1, 3, 5] },
+  });
+  assert.deepEqual([back.deliveryMode, back.slots, back.windowMinutes, back.dailyLimit, back.weekdays, back.timezone],
+    ['SCHEDULED', ['09:00', '18:30'], '45', '1', [1, 3, 5], 'Asia/Dubai']);
+  assert.equal(ad.describeSchedule({ timezone: 'Asia/Kolkata', slots: ['09:00', '13:00', '18:30'], windowMinutes: 60, dailyLimit: 2, weekdays: [1, 2, 3, 4, 5, 6] }),
+    '09:00, 13:00 and 18:30 · Mon, Tue, Wed, Thu, Fri, Sat · up to 2 a day · each open 60 min · Asia/Kolkata');
+  assert.ok(ad.timezoneOptions('Africa/Nairobi').some((t) => t.value === 'Africa/Nairobi'), 'a saved zone stays selectable');
+  for (const reason of ['GAP', 'SHOP_BUSY', 'DAILY_LIMIT']) assert.ok(ad.MISSED_REASONS[reason]);
+});
+
+test('the editor has the delivery section; a running campaign cannot switch its mode', () => {
+  const editor = readFileSync(new URL('../src/pages/Advertisements/AdvertisementEditor.jsx', import.meta.url), 'utf8');
+  assert.match(editor, /<DeliverySection form=\{form\} setForm=\{setForm\} error=\{shown\('schedule'\)\} disabled=\{busy\} locked=\{saved\?\.status === 'ACTIVE'\} \/>/);
+  const section = readFileSync(new URL('../src/pages/Advertisements/DeliverySection.jsx', import.meta.url), 'utf8');
+  assert.match(section, /disabled=\{disabled \|\| locked\}/);
+  const analytics = readFileSync(new URL('../src/pages/Advertisements/AdvertisementAnalytics.jsx', import.meta.url), 'utf8');
+  assert.match(analytics, /d\?\.deliveryMode === 'SCHEDULED' && d\.scheduledTimes/);
+});

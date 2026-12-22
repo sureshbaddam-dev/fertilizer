@@ -143,18 +143,18 @@ export default function PromotionModal({ ad, mode = 'popup', poster = null, onCl
     const send = () => {
       if (viewSent.current || !pageVisible()) return;
       viewSent.current = true;
-      promotionService.view(ad.id, via).catch(() => {});
+      promotionService.view(ad.id, via, ad.occurrenceKey).catch(() => {});
     };
     send();
     document.addEventListener('visibilitychange', send);
     return () => document.removeEventListener('visibilitychange', send);
-  }, [media, ad.id, via]);
+  }, [media, ad.id, ad.occurrenceKey, via]);
 
   const close = () => {
     if (!gate.canClose || closing.current) return;
     closing.current = true;
     // Only an advertisement that was on screen counts as closed; one whose poster never arrived can come back
-    if (isPopup && viewSent.current) promotionService.dismiss(ad.id).catch(() => {});
+    if (isPopup && viewSent.current) promotionService.dismiss(ad.id, ad.occurrenceKey).catch(() => {});
     onClosed?.();
   };
 
@@ -221,7 +221,7 @@ export default function PromotionModal({ ad, mode = 'popup', poster = null, onCl
     setShowDetails(true);
     if (!clickSent.current) {
       clickSent.current = true;
-      promotionService.click(ad.id, via).catch(() => {});
+      promotionService.click(ad.id, via, ad.occurrenceKey).catch(() => {});
     }
   };
 
@@ -386,6 +386,7 @@ export default function PromotionModal({ ad, mode = 'popup', poster = null, onCl
       className={`fixed inset-0 z-[200] flex items-center justify-center bg-slate-900/70 ${landscape ? 'p-2' : 'p-4'}`}
       role="presentation"
       data-testid="promotion-backdrop"
+      data-promotion-popup={isPopup ? '' : undefined}
       onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}
     >
       {dialog}
