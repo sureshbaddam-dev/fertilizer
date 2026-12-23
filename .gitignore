@@ -55,3 +55,7 @@ key.properties
 *.keystore
 *.jks
 
+
+# User-uploaded files (production images live in Cloudinary;
+# backend/uploads is only the local-dev fallback when Cloudinary keys are unset)
+backend/uploads/
