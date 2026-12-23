@@ -110,7 +110,7 @@ export const resolveEffectiveDiscount = (batch, product) => {
  * Picks the discount a bill line asks for, in the unit of its type:
  *  - Amount:     rupees per unit (discVal / discountVal / discount). discountPct is only a rounded
  *                percentage for display there and must never be read as rupees.
- *  - Percentage: percent (discountPct / discVal / discountVal).
+ *  - Percentage: percent (discountPct / discVal / discountVal, else a non-zero discount).
  * Returns null when the line does not name a discount.
  */
 export const resolveLineDiscount = (item) => {
@@ -125,6 +125,11 @@ export const resolveLineDiscount = (item) => {
   }
   if (isAmount && isConfigured(item?.discountPct)) {
     return { discount: Math.max(0, Number(item.discountPct)), discountType: 'Percentage' };
+  }
+  // A percentage sent only as `discount` (other apps and API clients) counts too. A 0 there is not read
+  // as "no discount", so the product's own discount still applies when nothing else is named.
+  if (!isAmount && isConfigured(item?.discount) && Number(item.discount) > 0) {
+    return { discount: Math.max(0, Number(item.discount)), discountType: 'Percentage' };
   }
   return null;
 };

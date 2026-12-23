@@ -163,10 +163,8 @@ const markMissed = async (adId, userId, occ, reason, place) => {
  */
 const grantOccurrence = async (adId, userId, occ, visitId, now, place) => {
   const set = { status: 'GRANTED', reason: null, visitId, grantedAt: now };
-  const res = await AdOccurrence.updateOne(
-    { ...occurrenceId(adId, userId, occ), status: { $in: ['PENDING', 'GRANTED'] }, viewedAt: null, dismissedAt: null },
-    { $set: set }
-  );
+  const grantable = { ...occurrenceId(adId, userId, occ), status: { $in: ['PENDING', 'GRANTED'] }, viewedAt: null, dismissedAt: null };
+  const res = await AdOccurrence.updateOne(grantable, { $set: set });
   if (res.matchedCount) return true;
   try {
     await AdOccurrence.create({ ...occurrenceId(adId, userId, occ), ...occurrenceFields(occ, place), ...set });
@@ -174,6 +172,13 @@ const grantOccurrence = async (adId, userId, occ, visitId, now, place) => {
   } catch (err) {
     if (err?.code !== 11000) throw err;
   }
+  // Another request (for example a busy tab recording the time as waiting) created the row between the two
+  // steps above. A waiting row can still be given, so try once more; a shown, closed or missed one cannot.
+  const retry = await AdOccurrence.updateOne(
+    { ...occurrenceId(adId, userId, occ), viewedAt: null, dismissedAt: null, $or: [{ status: 'PENDING' }, { status: 'GRANTED', visitId }] },
+    { $set: set }
+  );
+  if (retry.matchedCount) return true;
   const row = await AdOccurrence.findOne(occurrenceId(adId, userId, occ), 'status visitId').lean();
   return row?.status === 'GRANTED' && row.visitId === visitId; // created at this moment by a parallel request of this visit
 };

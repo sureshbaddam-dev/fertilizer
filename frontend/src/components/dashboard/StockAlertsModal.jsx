@@ -19,7 +19,7 @@ export default function StockAlertsModal({ isOpen, onClose }) {
   const now = new Date();
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
-  const lowStockList = products.filter((p) => (p.totalStock || 0) > 0 && (p.totalStock || 0) <= (p.minimumStockAlert || 10));
+  const lowStockList = products.filter((p) => (p.totalStock || 0) > 0 && (p.totalStock || 0) <= (p.minimumStockAlert ?? p.lowStockAlert ?? 10));
   const outOfStockList = products.filter((p) => (p.totalStock || 0) === 0);
   const expiringSoonList = products.filter((p) => {
     if (!p.expiryDate) return false;

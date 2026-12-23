@@ -17,7 +17,8 @@ import { Unit } from '../../masters/models/unit.model.js';
 import { Supplier } from '../../suppliers/models/supplier.model.js';
 import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
 import { roundPaise } from '../../../utils/money.js';
-import { compareBatchesFefo, isBatchExpired, splitBatchesForSale } from '../batchSelection.js';
+import { compareBatchesFefo, isBatchExpired, splitBatchesForSale, batchPurchaseTime } from '../batchSelection.js';
+import { attachFifoDates } from '../batchFifoDate.js';
 import { cloudinaryProductImageService } from './cloudinaryProductImage.service.js';
 import { deleteFromCloudinary } from '../../../utils/cloudinary.utils.js';
 import { getShopPrefixLetter } from '../../../utils/shopSettingsCache.utils.js';
@@ -33,13 +34,44 @@ const inSellingOrder = (activeBatches) => {
 };
 
 /**
+ * The low-stock alert level sent for a product. 0 is a real value (no alert); only a missing value
+ * gets the usual 10. Anything that is not a whole, non-negative number is refused.
+ */
+function parseMinimumStockAlert(data) {
+  const raw = data.minimumStockAlert !== undefined && data.minimumStockAlert !== null && data.minimumStockAlert !== ''
+    ? data.minimumStockAlert
+    : data.minStockAlert;
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return 10;
+  const n = Number(raw);
+  if (typeof raw === 'boolean' || !Number.isFinite(n) || n < 0) {
+    throw new AppError('Minimum stock alert must be 0 or more', HTTP_STATUS.BAD_REQUEST);
+  }
+  return n;
+}
+
+/** A product code (SKU) belongs to one product of the shop only, whatever its letter case. */
+async function assertProductCodeFree(code, userId, exceptId = null) {
+  const clean = typeof code === 'string' ? code.trim() : '';
+  if (!clean) return;
+  const filter = { userId, code: new RegExp(`^${escapeRegex(clean)}$`, 'i') };
+  if (exceptId) filter._id = { $ne: exceptId };
+  const other = await Product.findOne(filter, 'name isActive').lean().exec();
+  if (other) {
+    throw new AppError(
+      `Product code "${clean}" is already used by "${other.name}"${other.isActive === false ? ' (deactivated)' : ''}. Use a different code.`,
+      HTTP_STATUS.CONFLICT
+    );
+  }
+}
+
+/**
  * Computes FIFO batch-layer physical stock valuation up to calculatedCurrentStock.
  */
 function calculateBatchLayerStockValuation(activeBatches, fallbackBatches, productObj, calculatedCurrentStock) {
   let remainingStockToValue = calculatedCurrentStock;
   let calculatedStockValue = 0;
 
-  const activeBatchesSorted = [...activeBatches].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  const activeBatchesSorted = [...activeBatches].sort((a, b) => batchPurchaseTime(a) - batchPurchaseTime(b) || compareBatchesFefo(a, b));
 
   for (const b of activeBatchesSorted) {
     if (remainingStockToValue <= 0) break;
@@ -230,6 +262,7 @@ export const productService = {
       isDeleted: { $ne: true },
       isActive: true,
     }).lean().exec();
+    await attachFifoDates(allBatches, userId);
 
     const batchMap = {};
     allBatches.forEach((b) => {
@@ -242,7 +275,7 @@ export const productService = {
     const productsWithSales = productsDocs.map((pDoc) => {
       const pObj = pDoc.toObject ? pDoc.toObject() : { ...pDoc };
       const pIdStr = pObj._id.toString();
-      const pBatches = (batchMap[pIdStr] || []).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+      const pBatches = (batchMap[pIdStr] || []).sort((a, b) => batchPurchaseTime(a) - batchPurchaseTime(b) || compareBatchesFefo(a, b));
       const activeBatches = pBatches.filter((b) => (b.currentStock > 0 || b.quantityRemaining > 0) && b.isActive !== false && b.isDeleted !== true);
       const [saleBatch = null, upcomingBatch = null] = inSellingOrder(activeBatches);
 
@@ -439,6 +472,7 @@ export const productService = {
           $group: {
             _id: '$items.productId',
             totalSoldQty: { $sum: { $toDouble: { $ifNull: ['$items.quantity', 0] } } },
+            totalSalesReturnedQty: { $sum: { $toDouble: { $ifNull: ['$items.returnedQuantity', 0] } } },
             lastSaleDate: { $max: { $ifNull: ['$date', '$createdAt'] } },
           },
         },
@@ -461,6 +495,7 @@ export const productService = {
       ]),
     ]);
 
+    await attachFifoDates(allBatches, userId);
     const batchMap = {};
     allBatches.forEach((b) => {
       const pid = b.productId.toString();
@@ -483,6 +518,7 @@ export const productService = {
       if (item._id) {
         salesMap.set(item._id.toString(), {
           totalSoldQty: item.totalSoldQty || 0,
+          totalSalesReturnedQty: item.totalSalesReturnedQty || 0,
           lastSaleDate: item.lastSaleDate || null,
         });
       }
@@ -506,7 +542,7 @@ export const productService = {
     const products = productsDocs.map((pDoc) => {
       const pObj = pDoc.toObject ? pDoc.toObject() : { ...pDoc };
       const pIdStr = pObj._id.toString();
-      const pBatches = (batchMap[pIdStr] || []).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+      const pBatches = (batchMap[pIdStr] || []).sort((a, b) => batchPurchaseTime(a) - batchPurchaseTime(b) || compareBatchesFefo(a, b));
 
       const activeBatches = pBatches.filter((b) => (b.currentStock > 0 || b.quantityRemaining > 0) && b.isActive !== false && b.isDeleted !== true);
       const [saleBatch = null, upcomingBatch = null] = inSellingOrder(activeBatches);
@@ -526,9 +562,11 @@ export const productService = {
       const totalInward = totalOpeningStockQty + totalPurchasedQty;
 
       const totalSoldQty = saleData.totalSoldQty || 0;
+      // Goods customers brought back (credit notes) came back into stock, so they are not outward
+      const totalSalesReturnedQty = saleData.totalSalesReturnedQty || 0;
       const totalDamagedQty = damageMap.get(pIdStr) || 0;
       const totalReturnedQty = returnMap.get(pIdStr) || 0;
-      const totalOutward = totalSoldQty + totalDamagedQty + totalReturnedQty;
+      const totalOutward = Math.max(0, totalSoldQty - totalSalesReturnedQty) + totalDamagedQty + totalReturnedQty;
 
       // The product's stock figure is the one every sale, purchase and return keeps up to date, and the one
       // billing checks. Recomputing it from history drifted (deleted purchases, restored bills, used-up opening stock).
@@ -578,6 +616,7 @@ export const productService = {
         totalPurchasedQty,
         totalInward,
         totalSoldQty,
+        totalSalesReturnedQty,
         totalDamagedQty,
         totalReturnedQty,
         totalOutward,
@@ -610,9 +649,10 @@ export const productService = {
       isDeleted: { $ne: true },
       isActive: true,
     })
-      .select('productId currentStock quantityRemaining initialQuantity quantityPurchased purchaseRate expiryDate isOpeningStock isActive isDeleted createdAt')
+      .select('productId purchaseId currentStock quantityRemaining initialQuantity quantityPurchased purchaseRate expiryDate isOpeningStock isActive isDeleted createdAt')
       .lean()
       .exec();
+    await attachFifoDates(allBatches, userId);
 
     const batchMap = new Map();
     for (const b of allBatches) {
@@ -665,9 +705,10 @@ export const productService = {
       throw new AppError('Product not found', HTTP_STATUS.NOT_FOUND);
     }
     let rawBatches = await productRepository.findBatchesByProduct(id, userId);
-    let validBatches = rawBatches
+    let validBatches = (await attachFifoDates(rawBatches
       .filter((b) => Boolean(b.batchNumber) && b.isDeleted !== true)
-      .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+      .map((b) => (b.toObject ? b.toObject() : { ...b })), userId))
+      .sort((a, b) => batchPurchaseTime(a) - batchPurchaseTime(b) || compareBatchesFefo(a, b));
 
     const productObj = productDoc.toObject ? productDoc.toObject() : { ...productDoc };
 
@@ -759,6 +800,7 @@ export const productService = {
           $group: {
             _id: '$items.productId',
             totalSoldQty: { $sum: { $toDouble: { $ifNull: ['$items.quantity', 0] } } },
+            totalSalesReturnedQty: { $sum: { $toDouble: { $ifNull: ['$items.returnedQuantity', 0] } } },
             lastSaleDate: { $max: { $ifNull: ['$date', '$createdAt'] } },
           },
         },
@@ -783,6 +825,7 @@ export const productService = {
 
     const totalPurchasedQty = purchaseAgg[0]?.totalPurchasedQty || 0;
     const totalSoldQty = salesAgg[0]?.totalSoldQty || 0;
+    const totalSalesReturnedQty = salesAgg[0]?.totalSalesReturnedQty || 0;
     let totalDamagedQty = 0;
     let totalReturnedQty = 0;
     adjustmentAgg.forEach((item) => {
@@ -794,7 +837,7 @@ export const productService = {
     const openingBatches = annotatedBatches.filter((b) => b.isOpeningStock === true);
     const totalOpeningStockQty = openingBatches.reduce((sum, b) => sum + Number(b.initialQuantity || b.currentStock || 0), 0);
     const totalInward = totalOpeningStockQty + totalPurchasedQty;
-    const totalOutward = totalSoldQty + totalDamagedQty + totalReturnedQty;
+    const totalOutward = Math.max(0, totalSoldQty - totalSalesReturnedQty) + totalDamagedQty + totalReturnedQty;
     const calculatedCurrentStock = Math.max(0, totalInward - totalOutward);
 
     const calculatedStockValue = calculateBatchLayerStockValuation(
@@ -836,6 +879,7 @@ export const productService = {
         totalPurchasedQty,
         totalInward,
         totalSoldQty,
+        totalSalesReturnedQty,
         totalDamagedQty,
         totalReturnedQty,
         totalOutward,
@@ -907,12 +951,12 @@ export const productService = {
       let deductedBatchNumber = '';
 
       // Expired batches are written off first, then the batch that expires next
-      const activeBatches = (await ProductBatch.find({
+      const activeBatches = (await attachFifoDates(await ProductBatch.find({
         userId,
         productId,
         isDeleted: { $ne: true },
         currentStock: { $gt: 0 },
-      }, null, session ? { session } : {})).sort((a, b) => (isBatchExpired(b) - isBatchExpired(a)) || compareBatchesFefo(a, b));
+      }, null, session ? { session } : {}), userId, session)).sort((a, b) => (isBatchExpired(b) - isBatchExpired(a)) || compareBatchesFefo(a, b));
 
       if (batchId) {
         const targetIdx = activeBatches.findIndex((b) => b._id.toString() === batchId.toString());
@@ -1186,6 +1230,8 @@ export const productService = {
     });
 
     let isDuplicate = false;
+    const minimumStockAlert = parseMinimumStockAlert(data);
+    await assertProductCodeFree(data.code, userId);
 
     if (matchingProducts && matchingProducts.length > 0) {
       const matchingProductIds = matchingProducts.map((p) => p._id);
@@ -1230,7 +1276,9 @@ export const productService = {
 
     if (isDuplicate) {
       throw new AppError(
-        'This Product with the same Batch Number already exists.',
+        incomingBatchCode
+          ? `A product named "${productName}" with batch number "${incomingBatchCode}" already exists.`
+          : `A product named "${productName}" already exists.`,
         HTTP_STATUS.CONFLICT
       );
     }
@@ -1248,7 +1296,7 @@ export const productService = {
       gstRate: (data.gstRate !== undefined && data.gstRate !== null && data.gstRate !== '') ? Number(data.gstRate) : 0,
       discount: (data.discount !== undefined && data.discount !== null && data.discount !== '') ? Number(data.discount) : 0,
       discountType: data.discountType || 'Percentage',
-      minimumStockAlert: Number(data.minimumStockAlert || data.minStockAlert) || 10,
+      minimumStockAlert,
       defaultPurchaseRate: Number(data.defaultPurchaseRate) || 0,
       defaultMrp: Number(data.defaultMrp) || 0,
       defaultSellingPrice: Number(data.defaultSellingPrice) || 0,
@@ -1304,7 +1352,13 @@ export const productService = {
 
     const payload = {};
     if (data.name) payload.name = data.name.trim();
-    if (data.code !== undefined) payload.code = data.code?.trim() || undefined;
+    if (data.code !== undefined) {
+      payload.code = data.code?.trim() || undefined;
+      // Only a changed code is checked, so products that already share a code can still be edited
+      if (payload.code && payload.code.toLowerCase() !== String(product.code || '').trim().toLowerCase()) {
+        await assertProductCodeFree(payload.code, userId, product._id);
+      }
+    }
     if (data.barcode !== undefined) payload.barcode = data.barcode?.trim() || undefined;
     if (data.image !== undefined) {
       const newImg = (data.image && typeof data.image === 'string' && data.image.trim()) ? data.image.trim() : '';
@@ -1362,7 +1416,7 @@ export const productService = {
     if (data.discount !== undefined) payload.discount = Number(data.discount) || 0;
     if (data.discountType !== undefined) payload.discountType = data.discountType || 'Percentage';
     if (data.minimumStockAlert !== undefined || data.minStockAlert !== undefined) {
-      payload.minimumStockAlert = Number(data.minimumStockAlert || data.minStockAlert) || 10;
+      payload.minimumStockAlert = parseMinimumStockAlert(data);
     }
     if (data.defaultPurchaseRate !== undefined) payload.defaultPurchaseRate = Number(data.defaultPurchaseRate) || 0;
     if (data.defaultMrp !== undefined) payload.defaultMrp = Number(data.defaultMrp) || 0;
@@ -1792,7 +1846,23 @@ export const productService = {
 
     const totalOpeningStockQty = openingBatches.reduce((sum, b) => sum + Number(b.initialQuantity || b.currentStock || 0), 0);
     const totalInward = totalOpeningStockQty + totalPurchasedQty;
-    const totalOutward = totalSoldQty + totalSupplierReturnedQty + totalDamagedQty;
+    // Totals come from every live bill (not only the 50 listed above), leave out cancelled or deleted
+    // bills, and take off what customers returned on credit notes
+    const [soldTotals] = await SalesInvoice.aggregate([
+      { $match: { userId: new mongoose.Types.ObjectId(userId), status: { $ne: 'Cancelled' }, isDeleted: { $ne: true }, 'items.productId': new mongoose.Types.ObjectId(productId) } },
+      { $unwind: '$items' },
+      { $match: { 'items.productId': new mongoose.Types.ObjectId(productId) } },
+      {
+        $group: {
+          _id: null,
+          sold: { $sum: { $toDouble: { $ifNull: ['$items.quantity', 0] } } },
+          returned: { $sum: { $toDouble: { $ifNull: ['$items.returnedQuantity', 0] } } },
+        },
+      },
+    ]);
+    totalSoldQty = Number(soldTotals?.sold || 0);
+    const totalSalesReturnedQty = Number(soldTotals?.returned || 0);
+    const totalOutward = Math.max(0, totalSoldQty - totalSalesReturnedQty) + totalSupplierReturnedQty + totalDamagedQty;
     const currentStock = Math.max(0, totalInward - totalOutward);
 
     const activeBatches = await ProductBatch.find({
@@ -1824,6 +1894,7 @@ export const productService = {
       totalReturnedQty: totalSupplierReturnedQty,
       totalDamagedQty,
       totalSoldQty,
+      totalSalesReturnedQty,
       totalOutward,
       currentStock,
       lastPurchaseDate,

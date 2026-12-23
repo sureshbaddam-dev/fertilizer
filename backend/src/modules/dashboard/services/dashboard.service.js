@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { keepSameTenant } from '../../../common/tenantScope.js';
 import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
+import { SalesReturn } from '../../sales/models/salesReturn.model.js';
 import { Product } from '../../products/models/product.model.js';
 import { Category } from '../../masters/models/category.model.js';
 import { shopDiscountService } from '../../settings/services/shopDiscount.service.js';
@@ -172,8 +173,19 @@ export const dashboardService = {
     const todayInvoices = rangeInvoices.filter((inv) => billDay(inv) >= startOfTodayIST && billDay(inv) <= endOfTodayIST);
     const yesterdayInvoices = rangeInvoices.filter((inv) => billDay(inv) >= startOfYesterdayIST && billDay(inv) <= endOfYesterdayIST);
 
-    // Today's Total Sales (Sum of valid sales created today)
-    const rawTodaySales = todayInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || 0), 0);
+    // Sales are net of credit notes (sales returns) dated the same day, as in Reports
+    const rangeReturns = await SalesReturn.find(
+      { userId, date: { $gte: startOfYesterdayIST, $lte: endOfTodayIST } },
+      'date totalAmount'
+    ).lean().exec();
+    const returnsBetween = (from, to) => rangeReturns
+      .filter((r) => new Date(r.date) >= from && new Date(r.date) <= to)
+      .reduce((sum, r) => sum + Number(r.totalAmount || 0), 0);
+    const toPaise = (v) => Math.round(Number(v || 0) * 100) / 100;
+
+    // Today's Total Sales (bills dated today, less credit notes dated today)
+    const rawTodaySales = toPaise(todayInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || 0), 0)
+      - returnsBetween(startOfTodayIST, endOfTodayIST));
 
     // Today's Total Bills Count
     const totalBillsCount = todayInvoices.length;
@@ -263,7 +275,8 @@ export const dashboardService = {
     categoriesWithCount.sort((a, b) => b.prodCount - a.prodCount);
 
     // Calculate Yesterday metrics for growth comparison
-    const rawYesterdaySales = yesterdayInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || 0), 0);
+    const rawYesterdaySales = toPaise(yesterdayInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || 0), 0)
+      - returnsBetween(startOfYesterdayIST, endOfYesterdayIST));
     const yesterdayBillsCount = yesterdayInvoices.length;
     const yesterdayActiveCustomersSet = new Set(
       yesterdayInvoices

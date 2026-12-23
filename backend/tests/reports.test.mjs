@@ -70,7 +70,7 @@ test('the monthly chart shows this year only, not the same month of other years 
 
 test('credit notes reduce sales, taxable value, GST and profit of their period', async () => {
   const s = await createShop('RepReturns');
-  const dap = await s.product('DAP');
+  const dap = await s.product('DAP', { gstRate: 5 });
   await s.buy(dap, 50); // cost 50 each
   const farmer = await s.customer('Ravi');
   const bill = (await (await import('../src/modules/sales/services/salesInvoice.service.js')).salesInvoiceService.createInvoice({

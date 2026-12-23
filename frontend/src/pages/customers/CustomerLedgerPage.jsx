@@ -29,7 +29,7 @@ import {
 import { customerService } from '../../services/customerService';
 import { useSettings } from '../../contexts/SettingsContext';
 import { generateLedgerPdf, generatePaymentReceiptPdf, generateMonthlyStatementPdf } from '../../utils/pdfGenerator';
-import { calculateCustomerStatement, buildWhatsAppStatementMessage, formatCustomerLedgerAddress } from '../../utils/statementCalculator';
+import { calculateCustomerStatement, buildWhatsAppStatementMessage, formatCustomerLedgerAddress, ledgerRowKind, LEDGER_ROW_LABELS, formatLedgerBalance, toChronologicalRows } from '../../utils/statementCalculator';
 import EditCustomerModal from '../../components/customers/EditCustomerModal';
 import RecordPaymentModal from '../../components/customers/RecordPaymentModal';
 import RecordAdvanceModal from '../../components/customers/RecordAdvanceModal';
@@ -170,6 +170,11 @@ export default function CustomerLedgerPage() {
       previousDue: Number(rawCust.previousDue || 0),
       outstandingBalance: Number(rawCust.outstandingBalance || 0),
       advanceBalance: Number(rawCust.advanceBalance || 0),
+      // The opening balance from before VEDIXA: shown on its own, never inside purchases or payments
+      openingBalance: Number(rawCust.openingBalance || 0),
+      openingBalanceType: rawCust.openingBalanceType === 'ADVANCE' ? 'ADVANCE' : 'DUE',
+      openingDue: Number(rawCust.openingDue ?? (rawCust.openingBalanceType === 'ADVANCE' ? 0 : rawCust.openingBalance) ?? 0) || 0,
+      openingAdvance: Number(rawCust.openingAdvance ?? (rawCust.openingBalanceType === 'ADVANCE' ? rawCust.openingBalance : 0) ?? 0) || 0,
       creditLimit: Number(rawCust.creditLimit || 50000),
       availableLimit: Number(rawCust.availableLimit || Math.max(0, (rawCust.creditLimit || 50000) - (rawCust.outstandingBalance || 0) + (rawCust.advanceBalance || 0))),
       notes: Array.isArray(rawCust.notes) ? rawCust.notes : [],
@@ -379,11 +384,6 @@ export default function CustomerLedgerPage() {
     setCurrentPage(1);
   };
 
-  const totals = useMemo(() => ({
-    totalPurchases: customer.totalPurchases || 0,
-    totalPaid: customer.totalPaid || 0,
-    outstanding: customer.outstandingBalance || 0,
-  }), [customer]);
 
   const handlePrintLedger = () => {
     window.print();
@@ -394,7 +394,7 @@ export default function CustomerLedgerPage() {
       if (statementType === 'MONTHLY') {
         await generateMonthlyStatementPdf(customer, shopSettings, monthlyCalculation);
       } else {
-        await generateLedgerPdf(customer, shopSettings, displayTransactions, totals, statementType === 'FULL' ? 'Full History' : 'Custom Period');
+        await generateLedgerPdf(customer, shopSettings, displayTransactions, monthlyCalculation, statementType === 'FULL' ? 'Full History' : 'Custom Period');
       }
     } catch (err) {
       console.error('Failed to download ledger PDF:', err);
@@ -422,9 +422,13 @@ export default function CustomerLedgerPage() {
       due: monthlyCalculation.closingDue,
     }) ?? buildWhatsAppStatementMessage({
       monthLabel: monthlyCalculation?.monthLabel || 'Statement',
+      openingBalance: monthlyCalculation.openingBalance,
       totalPurchases: monthlyCalculation.newPurchases,
       payments: monthlyCalculation.payments,
+      returns: monthlyCalculation.returns,
+      refunds: monthlyCalculation.refunds,
       due: monthlyCalculation.closingDue,
+      advance: monthlyCalculation.closingAdvance,
       shopSettings,
       isFromBillDrawer: false,
     });
@@ -440,7 +444,7 @@ export default function CustomerLedgerPage() {
         console.warn('PDF generation warning:', err);
       });
     } else {
-      generateLedgerPdf(customer, shopSettings, displayTransactions, totals, statementType === 'FULL' ? 'Full History' : 'Custom Period').catch((err) => {
+      generateLedgerPdf(customer, shopSettings, displayTransactions, monthlyCalculation, statementType === 'FULL' ? 'Full History' : 'Custom Period').catch((err) => {
         console.warn('PDF generation warning:', err);
       });
     }
@@ -536,7 +540,7 @@ export default function CustomerLedgerPage() {
     if (tx.type === 'Credit Note' || tx.type === 'Refund') return;
     if (tx.type === 'Invoice') {
       navigate(`/invoices/${tx.refNo || tx.id}`);
-    } else if (tx.type === 'Opening Balance' || tx.type === 'OPENING_BALANCE') {
+    } else if (ledgerRowKind(tx).startsWith('OPENING_')) {
       setIsEditCustomerOpen(true);
     } else {
       setSelectedReceiptPayment(tx);
@@ -675,14 +679,24 @@ export default function CustomerLedgerPage() {
               </div>
 
               {/* DYNAMIC FINANCIAL SUMMARY CARDS: 4 CLEAN CARDS */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 w-full lg:w-auto border-t lg:border-t-0 lg:border-l border-gray-100 pt-3 lg:pt-0 lg:pl-4">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-2.5 w-full lg:w-auto border-t lg:border-t-0 lg:border-l border-gray-100 pt-3 lg:pt-0 lg:pl-4">
                 {/* 1. Total Purchases */}
                 <div className="p-2 sm:p-2.5 bg-blue-50/80 rounded-xl border border-blue-200/80 text-left">
                   <span className="text-[10px] text-blue-600 font-bold uppercase block truncate">
                     Purchases
                   </span>
                   <span className="font-mono font-bold text-blue-800 text-xs sm:text-sm block truncate">
-                    ₹ {Number(customer.totalPurchases || 0).toLocaleString('en-IN')}
+                    ₹ {formatAmount(customer.totalPurchases)}
+                  </span>
+                </div>
+
+                {/* Opening balance brought forward: never counted as a purchase or a payment */}
+                <div className="p-2 sm:p-2.5 bg-purple-50/70 rounded-xl border border-purple-200/80 text-left">
+                  <span className="text-[10px] text-purple-700 font-bold uppercase block truncate">
+                    {customer.openingAdvance > 0 ? 'Opening Advance' : 'Opening Due'}
+                  </span>
+                  <span className="font-mono font-bold text-purple-800 text-xs sm:text-sm block truncate">
+                    ₹ {formatAmount(customer.openingAdvance > 0 ? customer.openingAdvance : customer.openingDue)}
                   </span>
                 </div>
 
@@ -692,7 +706,7 @@ export default function CustomerLedgerPage() {
                     Total Paid
                   </span>
                   <span className="font-mono font-bold text-emerald-800 text-xs sm:text-sm block truncate">
-                    ₹ {Number(customer.totalPaid || 0).toLocaleString('en-IN')}
+                    ₹ {formatAmount(customer.totalPaid)}
                   </span>
                 </div>
 
@@ -702,7 +716,7 @@ export default function CustomerLedgerPage() {
                     Total Outstanding
                   </span>
                   <span className={`font-mono font-black text-xs sm:text-sm block truncate ${customer.outstandingBalance > 0 ? 'text-red-600' : 'text-gray-400'}`}>
-                    ₹ {Number(customer.outstandingBalance || 0).toLocaleString('en-IN')}
+                    ₹ {formatAmount(customer.outstandingBalance)}
                   </span>
                 </div>
 
@@ -712,7 +726,7 @@ export default function CustomerLedgerPage() {
                     Advance Balance
                   </span>
                   <span className={`font-mono font-black text-xs sm:text-sm block truncate ${customer.advanceBalance > 0 ? 'text-emerald-700' : 'text-gray-400'}`}>
-                    ₹ {Number(customer.advanceBalance || 0).toLocaleString('en-IN')}
+                    ₹ {formatAmount(customer.advanceBalance)}
                   </span>
                 </div>
               </div>
@@ -920,28 +934,14 @@ export default function CustomerLedgerPage() {
                         </tr>
                       ) : paginatedTransactions.length > 0 ? (
                         paginatedTransactions.map((tx, idx) => {
-                          const isInvoice = tx.type === 'Invoice';
-                          const isOpening = tx.type === 'Opening Balance' || tx.type === 'OPENING_BALANCE';
-                          const isPayment = tx.type === 'Payment' || tx.type === 'Advance';
-                          // Goods returned reduce what is owed; a refund is money paid back to the customer
-                          const isCreditNote = tx.type === 'Credit Note';
-                          const isRefund = tx.type === 'Refund';
-
-                          const txAmount = isInvoice
-                            ? Number(tx.amount !== undefined ? tx.amount : (tx.totalAmount !== undefined ? tx.totalAmount : (tx.debit || 0)))
-                            : isOpening
-                              ? Number(tx.amount !== undefined ? tx.amount : (tx.debit || 0))
-                              : isRefund
-                                ? Number(tx.debit || 0)
-                                : null;
-
-                          const txPaid = isInvoice
-                            ? Number(tx.paid !== undefined ? tx.paid : (tx.paidAmount !== undefined ? tx.paidAmount : (tx.credit || 0)))
-                            : isPayment
-                              ? Number(tx.paid !== undefined ? tx.paid : (tx.amount || tx.credit || 0))
-                              : isCreditNote
-                                ? Number(tx.credit || 0)
-                                : 0;
+                          const kind = tx.kind || ledgerRowKind(tx);
+                          const isInvoice = kind === 'INVOICE';
+                          const isOpening = kind === 'OPENING_DUE' || kind === 'OPENING_ADVANCE';
+                          const isPayment = kind === 'PAYMENT' || kind === 'ADVANCE';
+                          // Debit adds to what is owed (bill, opening due, refund paid back);
+                          // credit reduces it (payment, return, opening advance)
+                          const txAmount = isInvoice || Number(tx.debit) > 0 ? Number(tx.debit || 0) : null;
+                          const txPaid = Number(tx.credit || 0);
 
                           const txRunningBal = tx.runningBalance !== undefined ? tx.runningBalance : (tx.balance !== undefined ? tx.balance : 0);
 
@@ -958,7 +958,7 @@ export default function CustomerLedgerPage() {
 
                               <td className="py-3 px-3.5 whitespace-nowrap">
                                 <span className="font-mono font-bold text-gray-900 block">{tx.refNo}</span>
-                                <span className="text-[10px] text-gray-500 block font-semibold">{tx.type}</span>
+                                <span className="text-[10px] text-gray-500 block font-semibold">{LEDGER_ROW_LABELS[kind]}</span>
                               </td>
 
                               <td className="py-2.5 px-4">
@@ -968,12 +968,12 @@ export default function CustomerLedgerPage() {
                                   </span>
                                 ) : isOpening ? (
                                   <div>
-                                    <span className="font-bold text-gray-900 block leading-tight">{tx.particulars || 'Customer Opening Balance'}</span>
+                                    <span className="font-bold text-gray-900 block leading-tight">{LEDGER_ROW_LABELS[kind]} (brought forward)</span>
                                     {tx.notes && <span className="text-[11px] text-gray-500 block">{tx.notes}</span>}
                                   </div>
                                 ) : (
                                   <div>
-                                    <span className="font-bold text-gray-900 block leading-tight">{tx.particulars || (tx.type === 'Advance' ? 'Advance Received' : 'Payment Received')}</span>
+                                    <span className="font-bold text-gray-900 block leading-tight">{tx.particulars || (kind === 'ADVANCE' ? 'Advance Received' : kind === 'CREDIT_NOTE' ? 'Goods Returned' : kind === 'REFUND' ? 'Refund Paid' : 'Payment Received')}</span>
                                     {tx.notes && <span className="text-[11px] text-gray-500 block">{tx.notes}</span>}
                                   </div>
                                 )}
@@ -990,11 +990,11 @@ export default function CustomerLedgerPage() {
                               <td className="py-2.5 px-4 text-right font-mono whitespace-nowrap">
                                 {txRunningBal > 0 ? (
                                   <span className="text-red-600 font-black">
-                                    ₹{formatAmount(txRunningBal)}
+                                    {formatLedgerBalance(txRunningBal)}
                                   </span>
                                 ) : txRunningBal < 0 ? (
                                   <span className="text-emerald-700 font-black">
-                                    ₹{formatAmount(Math.abs(txRunningBal))} Cr
+                                    {formatLedgerBalance(txRunningBal)}
                                   </span>
                                 ) : (
                                   <span className="text-gray-900 font-bold">
@@ -1004,9 +1004,13 @@ export default function CustomerLedgerPage() {
                               </td>
 
                               <td className="py-3 px-3.5 text-center whitespace-nowrap">
-                                <span className="px-2.5 py-1 bg-gray-100 text-gray-800 border border-gray-200 rounded-md font-bold text-[10px]">
-                                  {tx.paymentMode || 'Cash'}
-                                </span>
+                                {isOpening || kind === 'CREDIT_NOTE' ? (
+                                  <span className="text-gray-400">—</span>
+                                ) : (
+                                  <span className="px-2.5 py-1 bg-gray-100 text-gray-800 border border-gray-200 rounded-md font-bold text-[10px]">
+                                    {tx.paymentMode || 'Cash'}
+                                  </span>
+                                )}
                               </td>
 
                               <td className="py-3 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -1035,6 +1039,8 @@ export default function CustomerLedgerPage() {
                                     <Edit3 className="w-3.5 h-3.5" />
                                     <span>Edit Opening</span>
                                   </button>
+                                ) : !isPayment ? (
+                                  <span className="text-gray-400">—</span>
                                 ) : (
                                   <div className="flex items-center justify-center gap-1">
                                     <button
@@ -1096,29 +1102,21 @@ export default function CustomerLedgerPage() {
                     </div>
                   ) : paginatedTransactions.length > 0 ? (
                     paginatedTransactions.map((tx, idx) => {
-                      const isInvoice = tx.type === 'Invoice';
-                      const isOpening = tx.type === 'Opening Balance' || tx.type === 'OPENING_BALANCE';
-                      const isPayment = tx.type === 'Payment' || tx.type === 'Advance';
+                      const kind = tx.kind || ledgerRowKind(tx);
+                      const isInvoice = kind === 'INVOICE';
+                      const isOpening = kind === 'OPENING_DUE' || kind === 'OPENING_ADVANCE';
+                      const isPayment = kind === 'PAYMENT' || kind === 'ADVANCE';
 
-                      const txAmount = isInvoice
-                        ? Number(tx.amount !== undefined ? tx.amount : (tx.totalAmount !== undefined ? tx.totalAmount : (tx.debit || 0)))
-                        : isOpening
-                          ? Number(tx.amount !== undefined ? tx.amount : (tx.debit || 0))
-                          : null;
-
-                      const txPaid = isInvoice
-                        ? Number(tx.paid !== undefined ? tx.paid : (tx.paidAmount !== undefined ? tx.paidAmount : (tx.credit || 0)))
-                        : isPayment
-                          ? Number(tx.paid !== undefined ? tx.paid : (tx.amount || tx.credit || 0))
-                          : 0;
+                      const txAmount = isInvoice || Number(tx.debit) > 0 ? Number(tx.debit || 0) : null;
+                      const txPaid = Number(tx.credit || 0);
 
                       const txRunningBal = tx.runningBalance !== undefined ? tx.runningBalance : (tx.balance !== undefined ? tx.balance : 0);
 
                       const particularsText = isInvoice
                         ? (tx.items && tx.items.length > 1 ? `Purchase - ${tx.items.length} Items` : 'Purchase - 1 Item')
                         : isOpening
-                          ? (tx.particulars || 'Customer Opening Balance')
-                          : tx.particulars || (tx.type === 'Advance' ? 'Advance Received' : 'Payment Received');
+                          ? `${LEDGER_ROW_LABELS[kind]} (brought forward)`
+                          : tx.particulars || (kind === 'ADVANCE' ? 'Advance Received' : kind === 'CREDIT_NOTE' ? 'Goods Returned' : kind === 'REFUND' ? 'Refund Paid' : 'Payment Received');
 
                       return (
                         <div
@@ -1137,7 +1135,7 @@ export default function CustomerLedgerPage() {
                                       ? 'bg-purple-50 text-purple-700 border border-purple-200'
                                       : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                 }`}>
-                                  {tx.type}
+                                  {LEDGER_ROW_LABELS[kind]}
                                 </span>
                               </div>
                               <span className="text-[10px] text-gray-400 font-mono block mt-0.5">
@@ -1166,7 +1164,7 @@ export default function CustomerLedgerPage() {
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>Edit Opening</span>
                                 </button>
-                              ) : (
+                              ) : !isPayment ? null : (
                                 <>
                                   <button
                                     type="button"
@@ -1206,7 +1204,7 @@ export default function CustomerLedgerPage() {
                             </div>
                             <div>
                               <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider">Payment Mode</span>
-                              <span className="font-mono font-bold text-gray-800 block">{tx.paymentMode || 'Cash'}</span>
+                              <span className="font-mono font-bold text-gray-800 block">{isOpening || kind === 'CREDIT_NOTE' ? '—' : (tx.paymentMode || 'Cash')}</span>
                             </div>
                           </div>
 
@@ -1227,7 +1225,7 @@ export default function CustomerLedgerPage() {
                             <div>
                               <span className="text-[9px] text-purple-600 font-semibold block uppercase">Balance</span>
                               <span className={`text-xs font-black block ${txRunningBal > 0 ? 'text-red-600' : txRunningBal < 0 ? 'text-emerald-700' : 'text-gray-900'}`}>
-                                {txRunningBal > 0 ? `₹${formatAmount(txRunningBal)}` : txRunningBal < 0 ? `₹${formatAmount(Math.abs(txRunningBal))} Cr` : '₹0'}
+                                {formatLedgerBalance(txRunningBal)}
                               </span>
                             </div>
                           </div>
@@ -1289,7 +1287,7 @@ export default function CustomerLedgerPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <div><span className="text-gray-500 font-medium">Customer Code:</span> <strong className="font-mono text-gray-900 ml-1">{customer.customerCode}</strong></div>
                   <div><span className="text-gray-500 font-medium">Register Date:</span> <strong className="font-mono text-gray-900 ml-1">{customer.registerDate}</strong></div>
-                  <div><span className="text-gray-500 font-medium">Credit Limit:</span> <strong className="font-mono text-emerald-700 ml-1">₹ {customer.creditLimit.toLocaleString('en-IN')}</strong></div>
+                  <div><span className="text-gray-500 font-medium">Credit Limit:</span> <strong className="font-mono text-emerald-700 ml-1">₹ {formatAmount(customer.creditLimit)}</strong></div>
                   <div><span className="text-gray-500 font-medium">Customer Type:</span> <strong className="text-gray-900 ml-1">{customer.type}</strong></div>
                   <div><span className="text-gray-500 font-medium">Full Name:</span> <strong className="text-gray-900 ml-1">{customer.name}</strong></div>
                   <div><span className="text-gray-500 font-medium">Mobile Phone:</span> <strong className="font-mono text-gray-900 ml-1">{customer.mobile}</strong></div>
@@ -1464,17 +1462,17 @@ export default function CustomerLedgerPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 bg-emerald-50/80 rounded-2xl border border-emerald-200 space-y-1">
                   <span className="text-[10px] font-extrabold text-emerald-800 uppercase block">Advance Balance</span>
-                  <div className="text-lg font-black font-mono text-emerald-800">₹ {customer.advanceBalance.toLocaleString('en-IN')}.00</div>
+                  <div className="text-lg font-black font-mono text-emerald-800">₹ {formatAmount(customer.advanceBalance)}</div>
                 </div>
 
                 <div className="p-4 bg-gray-50/80 rounded-2xl border border-gray-200 space-y-1">
                   <span className="text-[10px] font-extrabold text-gray-500 uppercase block">Credit Limit</span>
-                  <div className="text-lg font-black font-mono text-gray-900">₹ {customer.creditLimit.toLocaleString('en-IN')}.00</div>
+                  <div className="text-lg font-black font-mono text-gray-900">₹ {formatAmount(customer.creditLimit)}</div>
                 </div>
 
                 <div className="p-4 bg-blue-50/80 rounded-2xl border border-blue-200 space-y-1">
                   <span className="text-[10px] font-extrabold text-blue-800 uppercase block">Available Credit</span>
-                  <div className="text-lg font-black font-mono text-blue-800">₹ {customer.availableLimit.toLocaleString('en-IN')}.00</div>
+                  <div className="text-lg font-black font-mono text-blue-800">₹ {formatAmount(customer.availableLimit)}</div>
                 </div>
               </div>
             </div>
@@ -1630,22 +1628,28 @@ export default function CustomerLedgerPage() {
             <div className="space-y-2 text-xs">
               <div className="flex justify-between items-center text-gray-600">
                 <span>Total Purchases</span>
-                <span className="font-mono font-bold text-gray-900">₹ {customer.totalPurchases.toLocaleString('en-IN')}.00</span>
+                <span className="font-mono font-bold text-gray-900">₹ {formatAmount(customer.totalPurchases)}</span>
               </div>
+              {(customer.openingDue > 0 || customer.openingAdvance > 0) && (
+                <div className="flex justify-between items-center text-gray-600">
+                  <span>{customer.openingAdvance > 0 ? 'Opening Advance' : 'Opening Due'}</span>
+                  <span className="font-mono font-bold text-purple-700">₹ {formatAmount(customer.openingAdvance > 0 ? customer.openingAdvance : customer.openingDue)}</span>
+                </div>
+              )}
               <div className="flex justify-between items-center text-gray-600">
                 <span>Total Paid</span>
-                <span className="font-mono font-bold text-emerald-700">₹ {customer.totalPaid.toLocaleString('en-IN')}.00</span>
+                <span className="font-mono font-bold text-emerald-700">₹ {formatAmount(customer.totalPaid)}</span>
               </div>
               <div className="flex justify-between items-center pt-2 border-t border-gray-100 text-xs">
                 <span className="font-bold text-gray-900">Current Outstanding</span>
                 <span className={`font-mono font-black text-sm ${customer.outstandingBalance > 0 ? 'text-red-600' : 'text-gray-400'}`}>
-                  ₹ {customer.outstandingBalance.toLocaleString('en-IN')}.00
+                  ₹ {formatAmount(customer.outstandingBalance)}
                 </span>
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="font-bold text-gray-900">Advance Balance</span>
                 <span className={`font-mono font-bold text-sm ${customer.advanceBalance > 0 ? 'text-emerald-700' : 'text-gray-400'}`}>
-                  ₹ {customer.advanceBalance.toLocaleString('en-IN')}.00
+                  ₹ {formatAmount(customer.advanceBalance)}
                 </span>
               </div>
             </div>
@@ -2121,37 +2125,36 @@ export default function CustomerLedgerPage() {
             <h3 className="text-[11px] font-bold text-[#047857] uppercase border-b border-slate-200 pb-1 mb-1">
               ACCOUNT SUMMARY
             </h3>
-            {statementType === 'MONTHLY' ? (
-              <div className="space-y-0.5">
-                <div className="flex justify-between font-medium">
-                  <span>PURCHASES:</span>
-                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.newPurchases || 0))}</span>
-                </div>
-                <div className="flex justify-between font-medium text-[#047857]">
-                  <span>PAYMENTS:</span>
-                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.payments || 0))}</span>
-                </div>
-                <div className="flex justify-between font-bold text-[#dc2626] border-t border-slate-300 pt-1 mt-1 text-[11.5px]">
-                  <span>DUE / CLOSING BALANCE:</span>
-                  <span className="font-mono font-extrabold">₹ {formatAmount(Number(monthlyCalculation.closingDue || 0))}</span>
-                </div>
+            <div className="space-y-0.5">
+              <div className="flex justify-between font-medium">
+                <span>{monthlyCalculation.openingBalance < 0 ? 'OPENING ADVANCE:' : 'OPENING DUE:'}</span>
+                <span className="font-mono font-bold">₹ {formatAmount(Math.abs(Number(monthlyCalculation.openingBalance || 0)))}</span>
               </div>
-            ) : (
-              <div className="space-y-0.5">
-                <div className="flex justify-between font-medium">
-                  <span>Total Purchases:</span>
-                  <span className="font-mono font-bold">₹ {formatAmount(Number(totals.totalPurchases || 0))}</span>
-                </div>
-                <div className="flex justify-between font-medium text-[#047857]">
-                  <span>Total Payments:</span>
-                  <span className="font-mono font-bold">₹ {formatAmount(Number(totals.totalPaid || 0))}</span>
-                </div>
-                <div className={`flex justify-between font-bold border-t border-slate-300 pt-1 mt-1 text-[11.5px] ${Number(totals.outstanding || 0) > 0 ? 'text-[#dc2626]' : 'text-[#047857]'}`}>
-                  <span>Outstanding Balance:</span>
-                  <span className="font-mono font-extrabold">₹ {formatAmount(Number(totals.outstanding || 0))}</span>
-                </div>
+              <div className="flex justify-between font-medium">
+                <span>PURCHASES:</span>
+                <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.newPurchases || 0))}</span>
               </div>
-            )}
+              <div className="flex justify-between font-medium text-[#047857]">
+                <span>PAYMENTS:</span>
+                <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.payments || 0))}</span>
+              </div>
+              {Number(monthlyCalculation.returns || 0) > 0 && (
+                <div className="flex justify-between font-medium text-[#047857]">
+                  <span>RETURNS:</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.returns))}</span>
+                </div>
+              )}
+              {Number(monthlyCalculation.refunds || 0) > 0 && (
+                <div className="flex justify-between font-medium">
+                  <span>REFUNDS:</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(monthlyCalculation.refunds))}</span>
+                </div>
+              )}
+              <div className={`flex justify-between font-bold border-t border-slate-300 pt-1 mt-1 text-[11.5px] ${Number(monthlyCalculation.closingBalance || 0) > 0 ? 'text-[#dc2626]' : 'text-[#047857]'}`}>
+                <span>{Number(monthlyCalculation.closingBalance || 0) < 0 ? 'ADVANCE / CLOSING BALANCE:' : 'DUE / CLOSING BALANCE:'}</span>
+                <span className="font-mono font-extrabold">₹ {formatAmount(Math.abs(Number(monthlyCalculation.closingBalance || 0)))}</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2163,10 +2166,21 @@ export default function CustomerLedgerPage() {
               <th className="py-1.5 px-2 text-left border border-[#047857]">PARTICULARS</th>
               <th className="py-1.5 px-2 text-right border border-[#047857]">DEBIT (₹)</th>
               <th className="py-1.5 px-2 text-right border border-[#047857]">CREDIT (₹)</th>
-              <th className="py-1.5 px-2 text-right border border-[#047857]">BALANCE (₹)</th>
+              <th className="py-1.5 px-2 text-right border border-[#047857]">BALANCE</th>
             </tr>
           </thead>
           <tbody className="text-[10px]">
+            {statementType !== 'FULL' && (
+              <tr className="bg-[#f1f5f1]">
+                <td className="py-1.5 px-2 text-center border border-gray-200 font-mono text-[9.5px]" />
+                <td className="py-1.5 px-2 text-left border border-gray-200 font-semibold text-gray-800">Balance brought forward</td>
+                <td className="py-1.5 px-2 text-right border border-gray-200 font-mono">—</td>
+                <td className="py-1.5 px-2 text-right border border-gray-200 font-mono">—</td>
+                <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-bold">
+                  {formatLedgerBalance(monthlyCalculation.broughtForward)}
+                </td>
+              </tr>
+            )}
             {displayTransactions.length === 0 ? (
               <tr>
                 <td colSpan={5} className="py-3 text-center text-gray-500 italic border border-gray-200">
@@ -2174,8 +2188,9 @@ export default function CustomerLedgerPage() {
                 </td>
               </tr>
             ) : (
-              displayTransactions.map((tx, index) => {
-                const isInvoice = tx.type === 'Invoice' || tx.debit > 0;
+              toChronologicalRows(displayTransactions).map((tx, index) => {
+                const kind = tx.kind || ledgerRowKind(tx);
+                const isInvoice = kind === 'INVOICE';
                 const items = Array.isArray(tx.items) ? tx.items : [];
 
                 return (
@@ -2201,16 +2216,21 @@ export default function CustomerLedgerPage() {
                                 return (
                                   <div key={idx} className="flex justify-between gap-2 max-w-[280px]">
                                     <span>• {it.productName || it.name || 'Item'}</span>
-                                    <span>Qty: {qty} @ ₹{price > 0 ? price.toLocaleString('en-IN') : '0'}</span>
+                                    <span>Qty: {qty} @ ₹{price > 0 ? formatAmount(price) : '0'}</span>
                                   </div>
                                 );
                               })}
                             </div>
                           )}
                         </div>
+                      ) : kind === 'OPENING_DUE' || kind === 'OPENING_ADVANCE' ? (
+                        <p className="font-semibold text-gray-800">
+                          {LEDGER_ROW_LABELS[kind]} (balance brought forward)
+                          {tx.notes ? ` – ${tx.notes}` : ''}
+                        </p>
                       ) : (
                         <p className="font-semibold text-gray-800">
-                          {tx.particulars || tx.description || tx.type || 'Payment'}
+                          {LEDGER_ROW_LABELS[kind]}{tx.particulars && tx.particulars !== LEDGER_ROW_LABELS[kind] ? `: ${tx.particulars}` : ''}
                           {tx.refNo ? ` (Ref: ${tx.refNo})` : ''}
                         </p>
                       )}
@@ -2222,7 +2242,7 @@ export default function CustomerLedgerPage() {
                       {tx.credit > 0 ? formatAmount(Number(tx.credit)) : '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-bold">
-                      {formatAmount(Number(tx.balance ?? (tx.runningBalance || 0)))}
+                      {formatLedgerBalance(tx.runningBalance ?? tx.balance ?? 0)}
                     </td>
                   </tr>
                 );

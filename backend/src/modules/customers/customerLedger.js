@@ -119,12 +119,51 @@ export const settleCustomerAccount = ({ customer, invoices = [], payments = [], 
     invoiceResults,
     unlinkedPayments,
     opening,
-    totalPurchases: fromPaise(invoicesPaise + (openingIsAdvance ? 0 : openingPaise)),
-    totalPaid: fromPaise(paymentsPaise + legacyPaidPaise - refundedPaise + (openingIsAdvance ? openingPaise : 0)),
+    // The opening balance is brought forward from before VEDIXA: it is not a purchase and not a
+    // payment, so these two totals hold bills and money actually received only. The balance is
+    // totalPurchases + opening due − opening advance − totalPaid (= outstanding − advance).
+    totalPurchases: fromPaise(invoicesPaise),
+    totalPaid: fromPaise(paymentsPaise + legacyPaidPaise - refundedPaise),
+    openingDue: fromPaise(openingIsAdvance ? 0 : openingPaise),
+    openingAdvance: fromPaise(openingIsAdvance ? openingPaise : 0),
     totalInvoicePaid: fromPaise([...invoiceResults.values()].reduce((s, r) => s + toPaise(r.paid + r.advanceAdjusted), 0)),
     totalInvoiceDue: fromPaise([...invoiceResults.values()].reduce((s, r) => s + toPaise(r.dueAmount), 0)),
     outstandingBalance: fromPaise(outstandingPaise),
     advanceBalance: fromPaise(poolPaise),
+  };
+};
+
+/** The customer's opening balance as a signed amount in paise: due is positive, advance negative. */
+export const openingSignedPaise = (customer) => {
+  const paise = Math.max(0, toPaise(customer?.openingBalance || 0));
+  return customer?.openingBalanceType === 'ADVANCE' ? -paise : paise;
+};
+
+/**
+ * The stored totals of a customer with today's meaning: purchases are bills only and paid is money
+ * received only; the opening balance is shown on its own. A customer whose totals were last stored
+ * before this rule still holds the opening inside them. Such a record is recognised exactly: its
+ * purchases − paid already equals its stored balance, which with an opening balance is only true
+ * under the old rule. Nothing is written; the record is corrected the next time it is recalculated.
+ * The balance itself is the stored one (written by the last recalculation, and the same figure the
+ * receivables report and dashboard use), exact to the paisa.
+ */
+export const customerTotalsForDisplay = (customer = {}) => {
+  let purchasesPaise = toPaise(customer.totalPurchases || 0);
+  let paidPaise = toPaise(customer.totalPaid || 0);
+  const openingPaise = openingSignedPaise(customer);
+  const storedNetPaise = toPaise(customer.outstandingBalance || 0) - toPaise(customer.advanceBalance || 0);
+  if (openingPaise !== 0 && purchasesPaise - paidPaise === storedNetPaise) {
+    if (openingPaise > 0) purchasesPaise -= openingPaise;
+    else paidPaise += openingPaise;
+  }
+  return {
+    totalPurchases: fromPaise(purchasesPaise),
+    totalPaid: fromPaise(paidPaise),
+    openingDue: fromPaise(Math.max(0, openingPaise)),
+    openingAdvance: fromPaise(Math.max(0, -openingPaise)),
+    outstandingBalance: fromPaise(Math.max(0, toPaise(customer.outstandingBalance || 0))),
+    advanceBalance: fromPaise(Math.max(0, toPaise(customer.advanceBalance || 0))),
   };
 };
 

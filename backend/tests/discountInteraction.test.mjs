@@ -199,6 +199,11 @@ function resetStock() {
   stockLedgerLogs.length = 0;
 }
 
+/** Discount-only checks bill at 0 % GST, so their products and batches are set up at 0 %. */
+function withoutGst() {
+  for (const doc of [...productDocs, ...batchDocs]) doc.gstRate = 0;
+}
+
 before(() => {
   resetStock();
 
@@ -476,6 +481,7 @@ test('2 & 10. Product discount only vs Shop discount only vs Disabled discount',
 
 test('5 & 6. Fixed product discount + percentage shop discount, and multiple products with different discount percentages', async () => {
   resetStock();
+  withoutGst();
   activeShopDiscountMock = {
     userId: shopId,
     isEnabled: true,
@@ -513,6 +519,7 @@ test('5 & 6. Fixed product discount + percentage shop discount, and multiple pro
 
 test('7. Applicability modes: Selected Categories and Exclude Products Already Having Product Discount', async () => {
   resetStock();
+  withoutGst();
 
   // Case A: SELECTED_CATEGORIES = [catSeeds] -> Only prodBId gets 15% shop discount
   activeShopDiscountMock = {

@@ -8,10 +8,10 @@ import { normalizeMoney } from '../../../utils/pricingUtils.js';
 import { AppError } from '../../../utils/appError.js';
 import { HTTP_STATUS } from '../../../common/httpStatuses.js';
 import { RECEIPT_PAYMENT_MODES } from '../../../common/paymentModes.js';
-import { settleCustomerAccount, creditLimitOf } from '../customerLedger.js';
+import { settleCustomerAccount, creditLimitOf, customerTotalsForDisplay } from '../customerLedger.js';
 import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
 import { runExclusive } from '../../../utils/exclusive.utils.js';
-import { roundPaise } from '../../../utils/money.js';
+import { roundPaise, toPaise, fromPaise, formatAmount } from '../../../utils/money.js';
 import { createSafeSearchRegex, createSafeExactRegex } from '../../../utils/regex.utils.js';
 
 const assertReceiptMode = (mode) => {
@@ -159,21 +159,13 @@ export const customerService = {
       else activeCustomers += cnt;
     });
 
-    customers.forEach((c) => {
-      const totalDebits = Number(c.totalPurchases) || 0;
-      const totalCredits = Number(c.totalPaid) || 0;
-      const expectedDue = Math.round(Math.max(0, totalDebits - totalCredits));
-      const expectedAdv = Math.round(Math.max(0, totalCredits - totalDebits));
+    // Purchases = bills only, paid = money received only, the opening balance on its own; the balance
+    // is the stored one (as in the receivables report), exact to the paisa
+    customers.forEach((c) => Object.assign(c, customerTotalsForDisplay(c)));
 
-      if (c.outstandingBalance !== expectedDue || c.advanceBalance !== expectedAdv) {
-        c.outstandingBalance = expectedDue;
-        c.advanceBalance = expectedAdv;
-      }
-    });
-
-    const totalOutstanding = customers.reduce((acc, c) => acc + (c.outstandingBalance || 0), 0);
+    const totalOutstanding = fromPaise(customers.reduce((acc, c) => acc + toPaise(c.outstandingBalance || 0), 0));
     const customersWithDue = customers.filter((c) => (c.outstandingBalance || 0) > 0).length;
-    const totalAdvance = customers.reduce((acc, c) => acc + (c.advanceBalance || 0), 0);
+    const totalAdvance = fromPaise(customers.reduce((acc, c) => acc + toPaise(c.advanceBalance || 0), 0));
 
     return {
       customers,
@@ -557,28 +549,6 @@ export const customerService = {
       }
     });
 
-    // The opening balance is the first line of the ledger
-    const openingTransactions = [];
-    if (settlement.opening || (customer.openingBalanceType === 'ADVANCE' && Number(customer.openingBalance) > 0)) {
-      const amount = Number(customer.openingBalance) || 0;
-      const isAdvance = customer.openingBalanceType === 'ADVANCE';
-      const rawDate = customer.openingBalanceDate || customer.createdAt;
-      openingTransactions.push({
-        id: `opening-${customer._id}`,
-        date: new Date(rawDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-        time: '',
-        rawDate: new Date(new Date(rawDate).getTime() - 1),
-        refNo: 'OPENING',
-        type: 'Opening Balance',
-        particulars: customer.openingBalanceNotes || (isAdvance ? 'Opening advance' : 'Opening balance due'),
-        amount,
-        paid: 0,
-        debit: isAdvance ? 0 : amount,
-        credit: isAdvance ? amount : 0,
-        dueAmount: settlement.opening?.due ?? 0,
-      });
-    }
-
     // Returns and refunds appear as their own lines
     const returnTransactions = [];
     for (const cn of creditNotes) {
@@ -590,24 +560,56 @@ export const customerService = {
       }
     }
 
-    const allTx = [...openingTransactions, ...invoiceTransactions, ...paymentTransactions, ...returnTransactions];
+    const otherTx = [...invoiceTransactions, ...paymentTransactions, ...returnTransactions];
+
+    // The opening balance is brought forward from before VEDIXA: always the first line of the ledger,
+    // never a bill. Due adds to what the customer owes (debit); an advance is money already held (credit).
+    const openingTransactions = [];
+    const openingAmount = roundPaise(Number(customer.openingBalance) || 0);
+    if (openingAmount > 0) {
+      const isAdvance = customer.openingBalanceType === 'ADVANCE';
+      const openingDate = new Date(customer.openingBalanceDate || customer.createdAt);
+      // Sorted before every other line, even one dated earlier than the opening date
+      const earliest = Math.min(openingDate.getTime(), ...otherTx.map((t) => new Date(t.rawDate).getTime()).filter(Number.isFinite));
+      openingTransactions.push({
+        id: `opening-${customer._id}`,
+        date: openingDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+        time: '',
+        rawDate: new Date(earliest - 1),
+        refNo: 'OPENING',
+        type: 'Opening Balance',
+        openingType: isAdvance ? 'ADVANCE' : 'DUE',
+        particulars: isAdvance ? 'Opening Advance' : 'Opening Due',
+        notes: customer.openingBalanceNotes || '',
+        amount: openingAmount,
+        paid: 0,
+        debit: isAdvance ? 0 : openingAmount,
+        credit: isAdvance ? openingAmount : 0,
+        dueAmount: settlement.opening?.due ?? 0,
+        paymentMode: '',
+      });
+    }
+
+    const allTx = [...openingTransactions, ...otherTx];
     // Same moment: the bill first, then its return, payments, and refunds last
     const typeOrder = { 'Opening Balance': 0, Invoice: 1, 'Credit Note': 2, Payment: 3, Advance: 3, Refund: 4 };
     allTx.sort((a, b) => {
+      if (a.type === 'Opening Balance' || b.type === 'Opening Balance') return (typeOrder[a.type] ?? 3) === 0 ? -1 : 1;
       const diff = new Date(a.rawDate) - new Date(b.rawDate);
       if (diff !== 0) return diff;
       return (typeOrder[a.type] ?? 3) - (typeOrder[b.type] ?? 3);
     });
 
-    let runningBalance = 0;
+    // Running balance in whole paise: positive = the customer owes (Due), negative = advance held
+    let runningPaise = 0;
     const transactionsWithBalance = allTx.map((t) => {
-      runningBalance = runningBalance + t.debit - t.credit;
-
-      const formattedBalance = runningBalance > 0
-        ? `₹ ${runningBalance.toLocaleString('en-IN')} Dr`
-        : runningBalance < 0
-          ? `₹ ${Math.abs(runningBalance).toLocaleString('en-IN')} Cr`
-          : `₹ 0`;
+      runningPaise += toPaise(t.debit) - toPaise(t.credit);
+      const runningBalance = fromPaise(runningPaise);
+      const formattedBalance = runningPaise > 0
+        ? `₹ ${formatAmount(runningBalance)} Due`
+        : runningPaise < 0
+          ? `₹ ${formatAmount(-runningBalance)} Advance`
+          : '₹ 0';
 
       return {
         ...t,
@@ -630,6 +632,8 @@ export const customerService = {
         openingBalanceType: customer.openingBalanceType || 'DUE',
         openingBalanceDate: customer.openingBalanceDate,
         openingBalanceNotes: customer.openingBalanceNotes || '',
+        openingDue: settlement.openingDue,
+        openingAdvance: settlement.openingAdvance,
         customerCode: customer.customerCode,
         type: customer.type,
         status: customer.status,

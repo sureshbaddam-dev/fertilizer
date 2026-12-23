@@ -1,5 +1,6 @@
 import { getItemUnitPrice, formatItemDiscount, normalizeMoney, formatCurrency } from './pricing.js';
-import { formatCustomerLedgerAddress, formatInvoiceCustomerAddress } from './statementCalculator.js';
+import { formatCustomerLedgerAddress, formatInvoiceCustomerAddress, ledgerRowKind, toChronologicalRows } from './statementCalculator.js';
+import { formatAmount, toPaise, fromPaise } from './money.js';
 import { buildFullShopAddress } from './invoicePrintHelper.js';
 import { VEDIXA_LOGO_BASE64 } from './vedixaLogoBase64.js';
 import { buildGstInvoiceModel, isGstInvoice } from './gstInvoiceDocument.js';
@@ -8,8 +9,10 @@ import { createGstInvoicePdf } from './gstInvoicePdf.js';
 export { buildFullShopAddress };
 
 async function getJsPdf() {
-  const { default: jsPDF } = await import('jspdf');
+  const jspdf = await import('jspdf');
   const autoTableModule = await import('jspdf-autotable');
+  // The browser bundle exports jsPDF as the default; Node (used by tests) exports it by name
+  const jsPDF = jspdf.jsPDF || jspdf.default?.jsPDF || jspdf.default;
   const autoTable = autoTableModule.default || autoTableModule;
   return { jsPDF, autoTable };
 }
@@ -125,6 +128,90 @@ export function drawPdfDocumentHeader(doc, shopSettings = {}) {
   doc.line(8, 28, pdfWidth - 8, 28);
 }
 
+/** A PDF balance: "1,200 Due", "300 Advance" or "0" (the PDF font has no rupee sign). */
+export function formatPdfBalance(value) {
+  const paise = toPaise(Number(value) || 0);
+  if (paise > 0) return `${formatAmount(fromPaise(paise))} Due`;
+  if (paise < 0) return `${formatAmount(fromPaise(-paise))} Advance`;
+  return '0';
+}
+
+const pdfAmountOrDash = (val) => {
+  const n = Number(val || 0);
+  return n > 0 ? formatAmount(n) : '—';
+};
+
+const pdfRowDate = (tx) => tx.dateFormatted || tx.date || (tx.createdAt ? new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-');
+
+/** What a ledger row says in the PARTICULARS column: opening balances, returns and refunds are named as such. */
+function pdfRowParticulars(tx, { detailedPayments = true } = {}) {
+  const kind = tx.kind || ledgerRowKind(tx);
+  const lines = [];
+  const notes = String(tx.notes || '').trim();
+  if (kind === 'INVOICE') {
+    const rawInv = String(tx.invoiceNumber || tx.docNo || tx.refNo || '').replace(/^Bill\s*#?\s*/i, '').trim();
+    const items = Array.isArray(tx.items) ? tx.items : [];
+    const count = items.length;
+    lines.push(count === 1
+      ? (rawInv ? `Purchase - 1 Item, ${rawInv}` : 'Purchase - 1 Item')
+      : (rawInv ? `Purchase - ${count || 1} Items, ${rawInv}` : `Purchase - ${count || 1} Items`));
+    items.forEach((it) => {
+      const name = String(it.productName || it.name || 'Item').trim();
+      const qty = Number(it.quantity || it.qty || 1);
+      const price = Number(it.unitPrice || it.price || (qty > 0 ? (it.total || 0) / qty : 0));
+      lines.push(`${name}       ${qty}       ${price > 0 ? formatAmount(price) : '0'}`);
+    });
+  } else if (kind === 'OPENING_DUE' || kind === 'OPENING_ADVANCE') {
+    lines.push(`${kind === 'OPENING_DUE' ? 'Opening Due' : 'Opening Advance'} (balance brought forward)`);
+    if (notes) lines.push(`Note: ${notes}`);
+  } else if (kind === 'CREDIT_NOTE') {
+    lines.push(`Return${tx.refNo ? ` ${tx.refNo}` : ''}${tx.invoiceNumber ? ` (Bill ${tx.invoiceNumber})` : ''}`);
+  } else if (kind === 'REFUND') {
+    lines.push(`Refund paid to customer${tx.refNo ? ` ${tx.refNo}` : ''} • Mode: ${tx.paymentMode || tx.mode || 'Cash'}`);
+  } else if (!detailedPayments) {
+    lines.push(kind === 'ADVANCE' ? 'Advance' : 'Payment');
+  } else {
+    const pType = tx.paymentType || 'Payment';
+    const pMode = tx.paymentMode || tx.mode || 'Cash';
+    if (pType === 'INVOICE_PAYMENT') {
+      const invRef = tx.invoiceNumber || tx.refNo || '';
+      lines.push(`Invoice Payment ${invRef ? `(${invRef}) ` : ''}• Mode: ${pMode}`);
+    } else if (pType === 'ADVANCE' || kind === 'ADVANCE') {
+      lines.push(`Advance Deposit • Mode: ${pMode}`);
+    } else {
+      lines.push(`Payment • Mode: ${pMode}`);
+    }
+    if (notes && !lines[0].includes(notes)) lines.push(`Note: ${notes}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Statement table rows, oldest first. Monthly and custom statements start with the balance brought
+ * forward; every row shows its debit, credit and the running balance as Due or Advance.
+ */
+export function buildStatementPdfRows(transactions = [], { broughtForward = null, emptyText = 'No ledger transactions found', closingBalance = 0, detailedPayments = true } = {}) {
+  const rows = [];
+  if (broughtForward !== null) {
+    rows.push(['', 'Balance brought forward', '—', '—', formatPdfBalance(broughtForward)]);
+  }
+  const list = toChronologicalRows(transactions);
+  if (list.length === 0) {
+    rows.push(['-', emptyText, '—', '—', formatPdfBalance(closingBalance)]);
+    return rows;
+  }
+  list.forEach((tx) => {
+    rows.push([
+      pdfRowDate(tx),
+      pdfRowParticulars(tx, { detailedPayments }),
+      pdfAmountOrDash(tx.debit),
+      pdfAmountOrDash(tx.credit),
+      formatPdfBalance(tx.runningBalance ?? tx.balance ?? 0),
+    ]);
+  });
+  return rows;
+}
+
 /**
  */
 export async function buildLedgerPdfDoc(custArg, shopSettingsArg = {}, txsArg = [], totalsArg = {}, periodStrArg = 'Last 30 Days') {
@@ -177,138 +264,59 @@ export async function buildLedgerPdfDoc(custArg, shopSettingsArg = {}, txsArg = 
   doc.text(`Customer Address: ${custAddress}`, 8, 52);
   doc.text(`Statement Period: ${periodStr || 'All Time'} | Generated: ${todayFormatted}${custGstin ? ` | GSTIN: ${custGstin}` : ''}`, 8, 57);
 
-  // 3. ACCOUNT FINANCIAL SUMMARY BOX
-  const totPurchases = Number(totals?.totalPurchases ?? (customer?.totalPurchases ?? 0));
-  const totPaid = Number(totals?.totalPaid ?? (customer?.totalPaid ?? 0));
-  const dueVal = Number(totals?.outstanding ?? (totals?.outstandingBalance ?? (customer?.outstandingBalance ?? Math.max(0, totPurchases - totPaid))));
-  const advVal = Number(totals?.advanceBalance ?? (customer?.advanceBalance ?? Math.max(0, totPaid - totPurchases)));
+  // 3. ACCOUNT SUMMARY BOX: figures of the statement shown (the opening balance on its own line)
+  const statement = totals || {};
+  const hasStatement = statement.closingBalance !== undefined;
+  const openingVal = Number(statement.openingBalance || 0);
+  const purchasesVal = Number(hasStatement ? statement.newPurchases : (statement.totalPurchases ?? customer?.totalPurchases ?? 0)) || 0;
+  const paymentsVal = Number(hasStatement ? statement.payments : (statement.totalPaid ?? customer?.totalPaid ?? 0)) || 0;
+  const returnsVal = Number(statement.returns || 0);
+  const refundsVal = Number(statement.refunds || 0);
+  const closingVal = hasStatement
+    ? Number(statement.closingBalance) || 0
+    : (Number(statement.outstanding ?? customer?.outstandingBalance ?? 0) || 0) - (Number(customer?.advanceBalance ?? 0) || 0);
 
-  // Financial Summary Box (Full width, X=8, width=194)
   doc.setFillColor(248, 250, 248);
-  doc.roundedRect(8, 62, 194, 22, 2, 2, 'F');
+  doc.roundedRect(8, 62, 194, 24, 2, 2, 'F');
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(8, 62, 194, 22, 2, 2, 'S');
+  doc.roundedRect(8, 62, 194, 24, 2, 2, 'S');
 
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(4, 120, 87);
-  doc.text('ACCOUNT FINANCIAL SUMMARY', 12, 68);
+  doc.text('ACCOUNT SUMMARY', 12, 68);
 
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text('Purchases:', 12, 77);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatCurrency(totPurchases), 32, 77);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text('Total Paid:', 60, 77);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(4, 120, 87);
-  doc.text(formatCurrency(totPaid), 78, 77);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text('Total Outstanding:', 108, 77);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(dueVal > 0 ? 220 : 71, dueVal > 0 ? 38 : 85, dueVal > 0 ? 38 : 105);
-  doc.text(formatCurrency(dueVal), 138, 77);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text('Advance Balance:', 160, 77);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(advVal > 0 ? 4 : 71, advVal > 0 ? 120 : 85, advVal > 0 ? 87 : 105);
-  doc.text(formatCurrency(advVal), 198, 77, { align: 'right' });
-
-  // 4. LEDGER TRANSACTIONS TABLE (5 COLUMNS: DATE | PARTICULARS | DEBIT | CREDIT | BALANCE)
-  const formatNumOnly = (val) => {
-    const num = Number(val || 0);
-    if (num === 0) return '—';
-    return num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const summaryItem = (label, value, x, y, color = [15, 23, 42]) => {
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, x, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...color);
+    doc.text(value, x + doc.getTextWidth(label) + 2, y);
   };
+  summaryItem('Opening Balance:', formatPdfBalance(openingVal), 12, 75);
+  summaryItem('Purchases:', formatCurrency(purchasesVal), 78, 75);
+  summaryItem('Payments:', formatCurrency(paymentsVal), 140, 75, [4, 120, 87]);
+  summaryItem('Returns:', formatCurrency(returnsVal), 12, 81);
+  summaryItem('Refunds:', formatCurrency(refundsVal), 78, 81);
+  summaryItem(
+    closingVal < 0 ? 'Closing Advance:' : 'Closing Due:',
+    formatCurrency(Math.abs(closingVal)),
+    140,
+    81,
+    closingVal > 0 ? [220, 38, 38] : closingVal < 0 ? [4, 120, 87] : [71, 85, 105]
+  );
 
-  const formatBalOnly = (val) => {
-    const num = Number(val || 0);
-    return num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-  };
-
-  const tableData = [];
-  const txList = Array.isArray(filteredTransactions) ? filteredTransactions : [];
-
-  if (txList.length === 0) {
-    tableData.push(['-', 'No ledger transactions found', '—', '—', '—']);
-  } else {
-    txList.forEach((tx) => {
-      if (!tx) return;
-
-      const dateStr = tx.dateFormatted || tx.date || (tx.createdAt ? new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-');
-      const isInvoice = tx.type === 'Invoice' || tx.debit > 0;
-      const isPayment = tx.type === 'Payment' || (tx.credit > 0 && !tx.debit);
-      const isAdvance = tx.type === 'Advance';
-
-      let particularsLines = [];
-
-      if (isInvoice) {
-        let rawInv = (tx.invoiceNumber || tx.docNo || tx.refNo || '').replace(/^Bill\s*#?\s*/i, '').trim();
-        const items = Array.isArray(tx.items) ? tx.items : [];
-        const count = items.length;
-
-        const headerTitle = count === 1
-          ? (rawInv ? `Purchase - 1 Item, ${rawInv}` : 'Purchase - 1 Item')
-          : (rawInv ? `Purchase - ${count || 1} Items, ${rawInv}` : `Purchase - ${count || 1} Items`);
-
-        particularsLines.push(headerTitle);
-
-        if (count > 0) {
-          items.forEach((it) => {
-            const name = (it.productName || it.name || 'Item').trim();
-            const qty = Number(it.quantity || it.qty || 1);
-            const price = Number(it.unitPrice || it.price || (qty > 0 ? (it.total || 0) / qty : 0));
-            const formattedPrice = price > 0 ? price.toLocaleString('en-IN') : '0';
-
-            particularsLines.push(`${name}       ${qty}       ${formattedPrice}`);
-          });
-        }
-      } else if (isPayment || isAdvance) {
-        const pType = tx.paymentType || 'Payment';
-        const pMode = tx.paymentMode || tx.mode || 'Cash';
-        const pNotes = tx.notes || '';
-
-        if (pType === 'INVOICE_PAYMENT') {
-          const invRef = tx.invoiceNumber || tx.refNo || '';
-          particularsLines.push(`Invoice Payment ${invRef ? `(${invRef}) ` : ''}• Mode: ${pMode}`);
-        } else if (pType === 'ADVANCE' || isAdvance) {
-          particularsLines.push(`Advance Deposit • Mode: ${pMode}`);
-        } else {
-          particularsLines.push(`Payment • Mode: ${pMode}`);
-        }
-
-        if (pNotes && pNotes.trim() && !particularsLines[0].includes(pNotes.trim())) {
-          particularsLines.push(`Note: ${pNotes.trim()}`);
-        }
-      } else {
-        particularsLines.push(tx.particulars || tx.description || 'Transaction');
-      }
-
-      const debitStr = tx.debit > 0 ? formatNumOnly(tx.debit) : '—';
-      const creditStr = tx.credit > 0 ? formatNumOnly(tx.credit) : '—';
-      const balanceStr = formatBalOnly(tx.balance ?? (tx.runningBalance || 0));
-
-      tableData.push([
-        dateStr,
-        particularsLines.join('\n'),
-        debitStr,
-        creditStr,
-        balanceStr,
-      ]);
-    });
-  }
+  // 4. LEDGER TRANSACTIONS TABLE (5 COLUMNS: DATE | PARTICULARS | DEBIT | CREDIT | BALANCE), oldest first
+  const isPeriodStatement = statement.statementType === 'CUSTOM' || statement.statementType === 'MONTHLY';
+  const tableData = buildStatementPdfRows(Array.isArray(filteredTransactions) ? filteredTransactions : [], {
+    broughtForward: isPeriodStatement ? Number(statement.broughtForward || 0) : null,
+    closingBalance: closingVal,
+  });
 
   autoTable(doc, {
-    startY: 91,
+    startY: 92,
     margin: { left: 8, right: 8, top: 10, bottom: 14 },
     head: [['DATE', 'PARTICULARS', 'DEBIT', 'CREDIT', 'BALANCE']],
     body: tableData,
@@ -337,10 +345,10 @@ export async function buildLedgerPdfDoc(custArg, shopSettingsArg = {}, txsArg = 
     },
     columnStyles: {
       0: { cellWidth: 28, halign: 'center' },
-      1: { cellWidth: 92, halign: 'left', fontStyle: 'bold' },
+      1: { cellWidth: 86, halign: 'left', fontStyle: 'bold' },
       2: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
       3: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
-      4: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 32, halign: 'center', fontStyle: 'bold' },
     },
     didDrawPage: (data) => {
       const pageCount = doc.internal.getNumberOfPages();
@@ -403,7 +411,9 @@ export async function buildMonthlyStatementPdfDoc(customerArg = {}, shopSettings
   const openBal = Number(monthlyData.openingBalance || 0);
   const newPurchases = Number(monthlyData.newPurchases || 0);
   const payments = Number(monthlyData.payments || 0);
-  const closingDue = Number(monthlyData.closingDue ?? (openBal + newPurchases - payments));
+  const returnsTotal = Number(monthlyData.returns || 0);
+  const refundsTotal = Number(monthlyData.refunds || 0);
+  const closingBalance = Number(monthlyData.closingBalance ?? monthlyData.closingDue ?? (openBal + newPurchases - payments - returnsTotal + refundsTotal));
 
   // 1. SHOP & VEDIXA BRANDING HEADER
   drawPdfDocumentHeader(doc, shopSettings);
@@ -425,106 +435,52 @@ export async function buildMonthlyStatementPdfDoc(customerArg = {}, shopSettings
   doc.text(`Customer Address: ${custAddress}`, 8, 52);
   doc.text(`Statement Month: ${monthLabel}`, 8, 57);
 
-  // 3. SUMMARY BOX (PURCHASES, PAYMENTS, DUE IN RED)
+  // 3. SUMMARY BOX: opening balance, purchases, payments, returns/refunds and the closing Due or Advance
+  const summaryRows = [
+    ['OPENING BALANCE:', formatPdfBalance(openBal), [15, 23, 42]],
+    ['PURCHASES:', formatCurrency(newPurchases), [15, 23, 42]],
+    ['PAYMENTS:', formatCurrency(payments), [4, 120, 87]],
+  ];
+  if (returnsTotal > 0) summaryRows.push(['RETURNS:', formatCurrency(returnsTotal), [4, 120, 87]]);
+  if (refundsTotal > 0) summaryRows.push(['REFUNDS:', formatCurrency(refundsTotal), [15, 23, 42]]);
+  const boxHeight = 8 + summaryRows.length * 5.5 + 7;
   doc.setFillColor(248, 250, 248);
-  doc.roundedRect(108, 32, 94, 25, 2, 2, 'F');
+  doc.roundedRect(108, 32, 94, boxHeight, 2, 2, 'F');
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(108, 32, 94, 25, 2, 2, 'S');
+  doc.roundedRect(108, 32, 94, boxHeight, 2, 2, 'S');
 
-  // Summary Metrics - All Bold, DUE in Red
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'bold');
+  let summaryY = 38;
+  summaryRows.forEach(([label, value, color]) => {
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, 112, summaryY);
+    doc.setTextColor(...color);
+    doc.text(value, 198, summaryY, { align: 'right' });
+    summaryY += 5.5;
+  });
 
-  // Row 1: Purchases
-  doc.setTextColor(71, 85, 105);
-  doc.text('PURCHASES:', 112, 38);
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatCurrency(newPurchases), 198, 38, { align: 'right' });
-
-  // Row 2: Payments
-  doc.setTextColor(71, 85, 105);
-  doc.text('PAYMENTS:', 112, 45);
-  doc.setTextColor(4, 120, 87);
-  doc.text(formatCurrency(payments), 198, 45, { align: 'right' });
-
-  // Row 3: DUE (Highlight Label & Value in RED #DC2626)
+  // Closing balance: Due in red, Advance in green
+  summaryY += 1.5;
   doc.setFontSize(9.5);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(220, 38, 38); // RED COLOR
-  doc.text('DUE / OUTSTANDING:', 112, 53);
-  doc.text(formatCurrency(closingDue), 198, 53, { align: 'right' });
+  if (closingBalance > 0) doc.setTextColor(220, 38, 38);
+  else if (closingBalance < 0) doc.setTextColor(4, 120, 87);
+  else doc.setTextColor(71, 85, 105);
+  doc.text(closingBalance < 0 ? 'ADVANCE:' : 'DUE / OUTSTANDING:', 112, summaryY);
+  doc.text(formatCurrency(Math.abs(closingBalance)), 198, summaryY, { align: 'right' });
 
-  // 4. MONTHLY TRANSACTIONS TABLE (5 COLUMNS: DATE | PARTICULARS | DEBIT | CREDIT | BALANCE)
-  const formatNumOnly = (val) => {
-    const num = Number(val || 0);
-    if (num === 0) return '—';
-    return num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-  };
-
-  const formatBalOnly = (val) => {
-    const num = Number(val || 0);
-    return num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-  };
-
-  const tableRows = [];
-  const txList = monthlyData.monthlyTransactions || monthlyData.transactions || [];
-
-  if (txList.length === 0) {
-    tableRows.push(['-', 'No transactions in this month', '—', '—', formatBalOnly(closingDue)]);
-  } else {
-    txList.forEach((tx) => {
-      if (!tx) return;
-
-      const dateStr = tx.date || (tx.createdAt ? new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-');
-      const isInvoice = tx.type === 'Invoice' || tx.debit > 0;
-      const isPayment = tx.type === 'Payment' || (tx.credit > 0 && !tx.debit);
-      const isAdvance = tx.type === 'Advance';
-
-      let particularsLines = [];
-
-      if (isInvoice) {
-        let rawInv = (tx.invoiceNumber || tx.docNo || tx.refNo || '').replace(/^Bill\s*#?\s*/i, '').trim();
-        const items = Array.isArray(tx.items) ? tx.items : [];
-        const count = items.length;
-
-        const headerTitle = count === 1
-          ? (rawInv ? `Purchase - 1 Item, ${rawInv}` : 'Purchase - 1 Item')
-          : (rawInv ? `Purchase - ${count || 1} Items, ${rawInv}` : `Purchase - ${count || 1} Items`);
-
-        particularsLines.push(headerTitle);
-
-        if (count > 0) {
-          items.forEach((it) => {
-            const name = (it.productName || it.name || 'Item').trim();
-            const qty = Number(it.quantity || it.qty || 1);
-            const price = Number(it.unitPrice || it.price || (qty > 0 ? (it.total || 0) / qty : 0));
-            const formattedPrice = price > 0 ? price.toLocaleString('en-IN') : '0';
-
-            particularsLines.push(`${name}       ${qty}       ${formattedPrice}`);
-          });
-        }
-      } else if (isPayment || isAdvance) {
-        particularsLines.push('Payment');
-      } else {
-        particularsLines.push(tx.particulars || tx.description || 'Transaction');
-      }
-
-      const debitStr = tx.debit > 0 ? formatNumOnly(tx.debit) : '—';
-      const creditStr = tx.credit > 0 ? formatNumOnly(tx.credit) : '—';
-      const balanceStr = formatBalOnly(tx.balance);
-
-      tableRows.push([
-        dateStr,
-        particularsLines.join('\n'),
-        debitStr,
-        creditStr,
-        balanceStr,
-      ]);
-    });
-  }
+  // 4. MONTHLY TRANSACTIONS TABLE (5 COLUMNS: DATE | PARTICULARS | DEBIT | CREDIT | BALANCE), oldest first
+  const txList = monthlyData.chronologicalTransactions || monthlyData.monthlyTransactions || monthlyData.transactions || [];
+  const tableRows = buildStatementPdfRows(txList, {
+    broughtForward: monthlyData.statementType === 'FULL' ? null : Number(monthlyData.broughtForward ?? monthlyData.openingBalance ?? 0),
+    emptyText: 'No transactions in this month',
+    closingBalance,
+    detailedPayments: false,
+  });
 
   autoTable(doc, {
-    startY: 66,
+    startY: Math.max(66, 32 + boxHeight + 6),
     margin: { left: 8, right: 8, top: 10, bottom: 14 },
     head: [['DATE', 'PARTICULARS', 'DEBIT', 'CREDIT', 'BALANCE']],
     body: tableRows,
@@ -553,10 +509,10 @@ export async function buildMonthlyStatementPdfDoc(customerArg = {}, shopSettings
     },
     columnStyles: {
       0: { cellWidth: 28, halign: 'center' },
-      1: { cellWidth: 92, halign: 'left', fontStyle: 'bold' },
+      1: { cellWidth: 86, halign: 'left', fontStyle: 'bold' },
       2: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
       3: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
-      4: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 32, halign: 'center', fontStyle: 'bold' },
     },
     didDrawPage: (data) => {
       const pageCount = doc.internal.getNumberOfPages();

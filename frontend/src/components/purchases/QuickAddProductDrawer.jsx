@@ -49,7 +49,7 @@ const buildProductFormDefaults = (editingProduct, initialName) => {
     discount: toInputValue(editingProduct.discount),
     discountType: editingProduct.discountType || 'Percentage',
     gstRate: toInputValue(editingProduct.gstRate),
-    minStockAlert: toInputValue(editingProduct.minimumStockAlert || 10),
+    minStockAlert: toInputValue(editingProduct.minimumStockAlert ?? 10),
   };
 };
 

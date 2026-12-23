@@ -5,6 +5,7 @@ import { X, FileText, CheckCircle2, Clock, CreditCard, Trash2, AlertTriangle, Ey
 import { purchaseService } from '../../services/purchaseService';
 import { supplierService } from '../../services/supplierService';
 import { toast } from '../../contexts/ToastContext';
+import { formatAmount } from '../../utils/money';
 
 export default function TransactionDetailsModal({
   isOpen,
@@ -102,7 +103,11 @@ export default function TransactionDetailsModal({
   const isPayment = transaction.transactionType === 'PAYMENT';
   const isReturn = transaction.transactionType === 'RETURN';
   const isRefund = transaction.transactionType === 'REFUND';
-  const isAdjustment = transaction.transactionType === 'ADJUSTMENT' || transaction.notes?.includes('Opening');
+  const isAdjustment = transaction.transactionType === 'ADJUSTMENT';
+  // The supplier's opening balance: payable to the supplier, or an advance already with them
+  const openingPayable = isAdjustment ? Number(transaction.purchaseAmount || 0) : 0;
+  const openingAdvance = isAdjustment ? Number(transaction.paidAmount || 0) : 0;
+  const openingLabel = openingAdvance > 0 && !(openingPayable > 0) ? 'Opening Advance' : 'Opening Payable';
 
   const rawDate = transaction.date || transaction.createdAt;
   const dateObj = rawDate ? new Date(rawDate) : null;
@@ -196,7 +201,7 @@ export default function TransactionDetailsModal({
             )}
             {isAdjustment && !isReturn && !isRefund && (
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFEDD5] text-[#C2410C]">
-                Adjustment
+                {openingLabel}
               </span>
             )}
 
@@ -269,10 +274,16 @@ export default function TransactionDetailsModal({
               )}
 
               {isAdjustment && (
-                <div className="flex justify-between items-center text-[11px]">
-                  <span className="text-gray-500">Reference Number</span>
-                  <span className="font-mono font-bold text-gray-900">{refNo}</span>
-                </div>
+                <>
+                  <div className="flex justify-between items-center text-[11px]">
+                    <span className="text-gray-500">Reference Number</span>
+                    <span className="font-mono font-bold text-gray-900">{refNo}</span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px]">
+                    <span className="text-gray-500">{openingLabel} (brought forward)</span>
+                    <span className="font-mono font-bold text-gray-900">₹ {formatAmount(openingAdvance > 0 && !(openingPayable > 0) ? openingAdvance : openingPayable)}</span>
+                  </div>
+                </>
               )}
 
               <div className="flex justify-between items-center text-[11px]">

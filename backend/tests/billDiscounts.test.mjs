@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { connectTestDb, closeTestDb, mongoose } from './helpers/testEnv.mjs';
-import { createShop } from './helpers/fixtures.mjs';
+import { createShop, setProductGst } from './helpers/fixtures.mjs';
 import { calculateInvoiceTotals, formatItemDiscount } from '../../frontend/src/utils/pricing.js';
 
 const { salesInvoiceService } = await import('../src/modules/sales/services/salesInvoice.service.js');
@@ -17,6 +17,8 @@ const bill = async (lines, { billDiscount = '', billType = 'amount', paid = 'ful
     manualDiscountValue: billDiscount,
     manualDiscountType: billType,
   });
+  // Each product carries the GST rate it is billed at, as in a shop's product master
+  for (const [i, l] of lines.entries()) await setProductGst(products[i], l.gst || 0);
   const { invoice } = await salesInvoiceService.createInvoice({
     customerId: customer?._id, customerName: customer?.name || 'Walk-in', customerMobile: customer?.mobile || '9000000000',
     customerType: customer ? 'ADDED' : 'GENERAL',
@@ -100,6 +102,7 @@ test('600 random bills: screen, server and stored lines always agree', async () 
 });
 
 test('requests from outside cannot discount more than the bill', async () => {
+  await setProductGst(products[0], 0);
   const create = (body) => salesInvoiceService.createInvoice({ customerName: 'X', customerMobile: '9', ...body }, shop.userId);
   const items = [{ productId: String(products[0]._id), qty: 2, price: 45, gstRate: 0, discount: 10, discountType: 'Amount' }];
   const { invoice } = await create({ items, discountAmount: 999999 });

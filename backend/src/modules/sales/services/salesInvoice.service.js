@@ -22,6 +22,7 @@ import { isTransactionConflictError, isTransactionUnsupportedError, withRetriedT
 import { runExclusive } from '../../../utils/exclusive.utils.js';
 import { INVOICE_PAYMENT_MODES, receiptModeForBill } from '../../../common/paymentModes.js';
 import { splitBatchesForSale } from '../../products/batchSelection.js';
+import { attachFifoDates } from '../../products/batchFifoDate.js';
 import { creditLimitOf } from '../../customers/customerLedger.js';
 import { parseIstDay } from '../../../utils/istDates.js';
 
@@ -60,6 +61,206 @@ export function formatCustomerAddress(cust) {
   }
 
   return parts.join(', ');
+}
+
+/**
+ * A GST rate sent with a line must be a number. A value such as "abc" used to be treated as "not sent"
+ * and quietly replaced by the product's rate; now it is refused.
+ */
+export function assertNumericGstFields(items) {
+  for (const i of items || []) {
+    for (const key of ['gstRate', 'gstPercent']) {
+      const v = i?.[key];
+      if (v === undefined || v === null || v === '') continue;
+      if (typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v))) {
+        throw new AppError(`GST rate for "${i.name || i.productName || 'product'}" must be a number`, HTTP_STATUS.BAD_REQUEST);
+      }
+    }
+  }
+}
+
+/**
+ * Finds the shop's product for every bill line, whether the line names it by id, product code or name,
+ * and points the line at the product's id. A product that does not exist is refused, and so is one that
+ * was deactivated (also when the bill comes from a browser tab opened before it was deactivated).
+ * Returns a map of product id -> product.
+ */
+export async function resolveBillProducts(items, userId, { forPreview = false } = {}) {
+  const refOf = (i) => String(i?.productId || i?.id || i?._id || '').trim();
+  const ids = [...new Set((items || []).map(refOf).filter((r) => mongoose.Types.ObjectId.isValid(r) && /^[a-f\d]{24}$/i.test(r)))];
+  const found = ids.length === 0 ? [] : await Product.find({ _id: { $in: ids }, userId }).populate('brandId categoryId defaultUnitId').lean().exec();
+  const productMap = new Map(found.map((p) => [String(p._id), p]));
+
+  for (const i of items || []) {
+    const ref = refOf(i);
+    if (!ref) {
+      if (forPreview) continue;
+      throw new AppError(`Product for "${i?.name || i?.productName || 'bill line'}" is missing. Please pick the product again.`, HTTP_STATUS.BAD_REQUEST);
+    }
+    let prod = productMap.get(ref);
+    if (!prod) {
+      // A line may name the product by its code or exact name; an active product wins over a deactivated one
+      const matches = await Product.find({
+        userId,
+        $or: [{ code: ref }, { name: new RegExp(`^${escapeRegex(ref)}$`, 'i') }],
+      }).populate('brandId categoryId defaultUnitId').lean().exec();
+      prod = matches.find((p) => p.isActive !== false) || matches[0] || null;
+      if (prod) productMap.set(String(prod._id), prod);
+    }
+    if (!prod) {
+      if (forPreview) continue;
+      throw new AppError(`Product with ID '${ref}' not found`, HTTP_STATUS.BAD_REQUEST);
+    }
+    if (prod.isActive === false) {
+      if (forPreview) { i.productId = String(prod._id); continue; }
+      throw new AppError(
+        `"${prod.name || 'This product'}" has been deactivated and cannot be billed. Refresh the page and remove it from the bill.`,
+        HTTP_STATUS.BAD_REQUEST
+      );
+    }
+    i.productId = String(prod._id);
+  }
+  return productMap;
+}
+
+/**
+ * GST on a bill comes from the shop's own setup, never from the request alone:
+ * - when the shop has GST switched off, every line is charged 0 % GST;
+ * - otherwise a GST rate sent with a line must be one the shop set up for that product: the product's
+ *   rate, the rate of one of its batches, or the shop's default GST rate. Any other rate is refused.
+ * A line sent without a rate keeps using the product or batch rate, as before. Changes the lines in place.
+ */
+export async function enforceBillGstRates(items, productMap, userId) {
+  const settings = await getCachedShopSettings(userId).catch(() => null);
+  const gstEnabled = settings?.isGstEnabled !== false;
+  const sentRate = (i) => (isConfigured(i.gstRate) ? i.gstRate : isConfigured(i.gstPercent) ? i.gstPercent : null);
+
+  if (!gstEnabled) {
+    for (const i of items) {
+      i.gstRate = 0;
+      if (i.gstPercent !== undefined) i.gstPercent = 0;
+    }
+    return { gstEnabled };
+  }
+
+  const linesWithRate = items.filter((i) => sentRate(i) !== null);
+  if (linesWithRate.length === 0) return { gstEnabled };
+
+  const productIds = [...new Set(linesWithRate
+    .map((i) => productMap.get(String(i.productId || i.id || i._id))?._id)
+    .filter(Boolean)
+    .map(String))];
+  // Every batch of the product counts, so a batch that sold out while the bill was open is still accepted
+  const batches = productIds.length === 0 ? [] : await ProductBatch.find(
+    { userId, productId: { $in: productIds }, isDeleted: { $ne: true } },
+    'productId gstRate isExplicitGstZero isExplicitZero'
+  ).lean().exec();
+  const defaultGst = Number(settings?.defaultGst);
+
+  for (const i of linesWithRate) {
+    const rate = Number(sentRate(i));
+    const prod = productMap.get(String(i.productId || i.id || i._id));
+    if (!prod) continue; // unknown products are refused by the stock check
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      throw new AppError(`GST rate for "${prod.name || 'product'}" must be between 0 and 100`, HTTP_STATUS.BAD_REQUEST);
+    }
+    const allowed = new Set();
+    const add = (v) => { if (isConfigured(v) && Number.isFinite(Number(v))) allowed.add(roundPaise(Number(v))); };
+    if (isConfigured(prod.gstRate)) add(prod.gstRate);
+    add(resolveEffectiveGstRate(null, prod));
+    for (const b of batches) {
+      if (String(b.productId) !== String(prod._id)) continue;
+      add(b.gstRate);
+      add(resolveEffectiveGstRate(b, prod));
+    }
+    if (defaultGst > 0) add(defaultGst);
+    if (!allowed.has(roundPaise(rate))) {
+      const list = [...allowed].sort((a, b) => a - b).map((r) => `${r}%`).join(', ');
+      throw new AppError(
+        `GST rate ${rate}% is not set up for "${prod.name || 'product'}". Allowed: ${list}. Update the product's GST rate first.`,
+        HTTP_STATUS.BAD_REQUEST
+      );
+    }
+  }
+  return { gstEnabled };
+}
+
+/**
+ * Stock history rows for a bill: one per batch each line took stock from (with that batch's number and
+ * purchase cost), and one per line for stock from before batches existed (costed at the product's rate).
+ * previousStock/currentStock step through the rows of each product, starting from the product's stock
+ * figure read now. stockIsAfterMovement says whether that figure already includes this movement.
+ * direction: -1 when stock leaves (sale, restore), +1 when it comes back (cancel).
+ */
+export async function buildStockMovementRows({
+  userId, session = null, transactionType, direction, invoice, lines, productMap = new Map(),
+  stockIsAfterMovement = true, createdBy = 'POS System', notes, reason, timestamp,
+}) {
+  const opt = session ? { session } : {};
+  const movements = [];
+  for (const line of lines || []) {
+    const pid = String(line.productId?._id || line.productId || '');
+    if (!pid || !mongoose.Types.ObjectId.isValid(pid)) continue;
+    const prod = productMap.get(pid);
+    const allocations = Array.isArray(line.batchAllocations) ? line.batchAllocations.filter((a) => Number(a.quantity) > 0) : [];
+    if (allocations.length > 0) {
+      for (const a of allocations) {
+        movements.push({
+          productId: pid,
+          batchId: a.batchId || null,
+          batchNumber: a.batchNumber || line.batchNumber || '',
+          quantity: Number(a.quantity),
+          purchaseRate: Number(a.purchaseRate) || Number(line.purchaseCostRate) || Number(prod?.defaultPurchaseRate || 0),
+          sellingPrice: Number(a.sellingPrice) || Number(line.unitPrice) || 0,
+        });
+      }
+    } else if (Number(line.quantity) > 0) {
+      movements.push({
+        productId: pid,
+        batchId: null,
+        batchNumber: line.batchNumber || '',
+        quantity: Number(line.quantity),
+        purchaseRate: Number(line.purchaseCostRate) || Number(prod?.defaultPurchaseRate || 0),
+        sellingPrice: Number(line.unitPrice) || 0,
+      });
+    }
+  }
+  if (movements.length === 0) return [];
+
+  const productIds = [...new Set(movements.map((m) => m.productId))];
+  const stockNow = new Map((await Product.find({ _id: { $in: productIds }, userId }, 'totalStock', opt).lean().exec())
+    .map((p) => [String(p._id), Math.max(0, Number(p.totalStock) || 0)]));
+  const known = movements.filter((m) => stockNow.has(m.productId)); // a product removed since is skipped
+  const running = new Map();
+  for (const pid of productIds) {
+    const total = known.filter((m) => m.productId === pid).reduce((sum, m) => sum + m.quantity, 0);
+    const now = stockNow.get(pid) ?? 0;
+    running.set(pid, stockIsAfterMovement ? Math.max(0, now - direction * total) : now);
+  }
+
+  return known.map((m) => {
+    const previousStock = running.get(m.productId);
+    const currentStock = Math.max(0, previousStock + direction * m.quantity);
+    running.set(m.productId, currentStock);
+    return {
+      userId,
+      transactionType,
+      referenceId: invoice._id,
+      referenceNumber: invoice.invoiceNumber,
+      productId: m.productId,
+      batchId: m.batchId,
+      batchNumber: m.batchNumber,
+      quantity: direction * m.quantity,
+      purchaseRate: m.purchaseRate,
+      sellingPrice: m.sellingPrice,
+      previousStock,
+      currentStock,
+      createdBy,
+      ...(notes ? { notes } : {}),
+      ...(reason ? { reason } : {}),
+      timestamp: timestamp || invoice.date,
+    };
+  });
 }
 
 /**
@@ -600,31 +801,19 @@ export const salesInvoiceService = {
 
     const { idempotencyKey } = data;
 
-    // 1. Batched Product & Batch Lookups (Single Parallel DB Query)
+    // 1. Every line is matched to an active product of this shop (by id, code or name), then its batches are read
     const tProdReadStart = Date.now();
-    const validProdIds = [];
-    for (const item of items) {
-      const pId = item.productId || item.id || item._id;
-      if (pId && mongoose.Types.ObjectId.isValid(pId)) {
-        validProdIds.push(new mongoose.Types.ObjectId(pId));
-      }
-    }
+    assertNumericGstFields(items);
+    const productMap = await resolveBillProducts(items, userId);
+    const validProdIds = [...productMap.keys()].map((id) => new mongoose.Types.ObjectId(id));
 
-    const [productDocs, batchDocs] = await Promise.all([
-      Product.find({ _id: { $in: validProdIds }, userId }).populate('brandId categoryId defaultUnitId').lean().exec(),
-      ProductBatch.find({
-        userId,
-        productId: { $in: validProdIds },
-        isDeleted: { $ne: true },
-        isActive: { $ne: false },
-        currentStock: { $gt: 0 },
-      }).sort({ createdAt: 1 }).lean().exec(),
-    ]);
-
-    const productMap = new Map();
-    for (const p of productDocs) {
-      productMap.set(p._id.toString(), p);
-    }
+    const batchDocs = await attachFifoDates(await ProductBatch.find({
+      userId,
+      productId: { $in: validProdIds },
+      isDeleted: { $ne: true },
+      isActive: { $ne: false },
+      currentStock: { $gt: 0 },
+    }).sort({ createdAt: 1 }).lean().exec(), userId);
 
     const batchMap = new Map();
     for (const b of batchDocs) {
@@ -652,19 +841,7 @@ export const salesInvoiceService = {
     }
 
     for (const [prodIdStr, totalRequestedQty] of requestedQtyByProduct.entries()) {
-      let prod = productMap.get(prodIdStr);
-      if (!prod && typeof prodIdStr === 'string') {
-        const searchConditions = [{ code: prodIdStr }, { name: new RegExp(`^${escapeRegex(prodIdStr.trim())}$`, 'i') }];
-        if (mongoose.Types.ObjectId.isValid(prodIdStr)) {
-          searchConditions.unshift({ _id: prodIdStr });
-        }
-        prod = await Product.findOne({
-          userId,
-          $or: searchConditions,
-        }).populate('brandId categoryId defaultUnitId').lean().exec();
-        if (prod) productMap.set(prod._id.toString(), prod);
-      }
-
+      const prod = productMap.get(prodIdStr);
       if (!prod) {
         throw new AppError(`Product with ID '${prodIdStr}' not found`, HTTP_STATUS.BAD_REQUEST);
       }
@@ -689,6 +866,8 @@ export const salesInvoiceService = {
         );
       }
     }
+
+    const { gstEnabled } = await enforceBillGstRates(items, productMap, userId);
 
     const tSnapshotStart = Date.now();
     const itemSnapshots = [];
@@ -717,6 +896,7 @@ export const salesInvoiceService = {
       let totalBatchSellingRevenue = 0;
       let primaryBatchNumber = i.batchNumber || '';
       const itemBatchAllocations = [];
+      const allocationBatches = []; // the batch each allocation came from, for its GST rate
 
       if (prod) {
         const activeBatches = batchMap.get(prod._id.toString()) || [];
@@ -755,6 +935,7 @@ export const salesInvoiceService = {
             discountType: batch.discountType || undefined,
             gstRate: batch.gstRate !== undefined && batch.gstRate !== null && batch.gstRate !== '' ? batch.gstRate : undefined,
           });
+          allocationBatches.push(batch);
 
           totalLineCost += allocatedQty * bPurchaseRate;
           totalBatchSellingRevenue += allocatedQty * bSellingPrice;
@@ -776,15 +957,27 @@ export const salesInvoiceService = {
         );
       }
 
-      const distinctSellingPrices = new Set(itemBatchAllocations.map((a) => a.sellingPrice));
+      // Stock from before batches existed has no batch cost: it is costed at the product's purchase rate
+      if (prod && itemBatchAllocations.length === 0 && qty > 0) {
+        totalLineCost = qty * Number(prod.defaultPurchaseRate || prod.purchaseRate || prod.purchasePrice || 0);
+      }
 
-      if (itemBatchAllocations.length > 1 && distinctSellingPrices.size > 1) {
-        for (const alloc of itemBatchAllocations) {
+      const distinctSellingPrices = new Set(itemBatchAllocations.map((a) => a.sellingPrice));
+      // Each batch carries its own GST rate. When one line takes stock from batches with different rates,
+      // the line is split per batch and every part is taxed at its own batch's rate.
+      const batchGstRates = allocationBatches.map((b) => roundPaise(resolveEffectiveGstRate(b, prod)));
+      const hasMixedGst = gstEnabled && new Set(batchGstRates).size > 1;
+
+      if (itemBatchAllocations.length > 1 && (distinctSellingPrices.size > 1 || hasMixedGst)) {
+        // The line's discount (a percentage, or rupees off each unit) applies to every part alike
+        const lineDisc = resolveLineDiscount(i);
+
+        for (const [allocIdx, alloc] of itemBatchAllocations.entries()) {
           const allocQty = alloc.quantity;
           const allocSellingPrice = alloc.sellingPrice;
           const allocCostRate = alloc.purchaseRate;
 
-          const allocDiscObj = resolveLineDiscount(i) || resolveEffectiveDiscount(alloc, prod);
+          const allocDiscObj = lineDisc || resolveEffectiveDiscount(alloc, prod);
 
           const allocDiscVal = allocDiscObj.discount;
           const allocDiscType = allocDiscObj.discountType;
@@ -807,9 +1000,11 @@ export const salesInvoiceService = {
           }
 
           const allocTaxableAmount = Math.max(0, normalizeMoney(allocGrossTotal - allocDiscountAmount));
-          const allocGstRate = isConfigured(i.gstRate) || isConfigured(i.gstPercent)
+          const allocGstRate = hasMixedGst
+            ? batchGstRates[allocIdx]
+            : isConfigured(i.gstRate) || isConfigured(i.gstPercent)
             ? Number(i.gstRate ?? i.gstPercent)
-            : resolveEffectiveGstRate(alloc, prod);
+            : resolveEffectiveGstRate(allocationBatches[allocIdx] || alloc, prod);
           const allocGstAmount = allocGstRate > 0 ? normalizeMoney((allocTaxableAmount * allocGstRate) / 100) : 0;
           const allocLineTotal = normalizeMoney(allocTaxableAmount + allocGstAmount);
           const allocLineCost = allocQty * allocCostRate;
@@ -883,7 +1078,7 @@ export const salesInvoiceService = {
         const lineTaxableAmount = Math.max(0, normalizeMoney(lineGrossTotal - lineDiscountAmount));
         const effectiveGstRate = isConfigured(i.gstRate) || isConfigured(i.gstPercent)
           ? Number(i.gstRate ?? i.gstPercent)
-          : resolveEffectiveGstRate(primaryAlloc, prod);
+          : resolveEffectiveGstRate(allocationBatches[0] || primaryAlloc, prod);
         const lineGstAmount = effectiveGstRate > 0 ? normalizeMoney((lineTaxableAmount * effectiveGstRate) / 100) : 0;
         const itemLineTotal = normalizeMoney(lineTaxableAmount + lineGstAmount);
         const lineProfit = normalizeMoney(lineTaxableAmount - totalLineCost);
@@ -1196,37 +1391,16 @@ export const salesInvoiceService = {
       }
 
       const productBulkOps = [];
-      const stockLedgerEntries = [];
 
       for (const [pIdStr, deduction] of productDeductionMap.entries()) {
         const prod = productMap.get(pIdStr);
         if (prod) {
-          const previousStock = Math.max(0, Number(prod.totalStock ?? prod.currentStock ?? 0));
-          const currentStock = Math.max(0, previousStock - deduction.totalQty);
-
           productBulkOps.push({
             updateOne: {
-              filter: { _id: prod._id, userId, totalStock: { $gte: deduction.totalQty } },
+              // A product deactivated while the bill was being saved is not sold
+              filter: { _id: prod._id, userId, isActive: { $ne: false }, totalStock: { $gte: deduction.totalQty } },
               update: { $inc: { totalStock: -deduction.totalQty } },
             },
-          });
-
-          const matchingSnapshot = itemSnapshots.find((s) => s.productId?.toString() === prod._id.toString());
-          stockLedgerEntries.push({
-            userId,
-            transactionType: 'SALE',
-            referenceId: newInvoice._id,
-            referenceNumber: newInvoice.invoiceNumber,
-            productId: prod._id,
-            batchId: matchingSnapshot?.batchAllocations?.[0]?.batchId || null,
-            batchNumber: matchingSnapshot?.batchNumber || '',
-            quantity: -deduction.totalQty,
-            purchaseRate: prod.defaultPurchaseRate || 0,
-            sellingPrice: deduction.sellingPrice || prod.defaultSellingPrice || 0,
-            previousStock,
-            currentStock,
-            createdBy: 'POS System',
-            timestamp: newInvoice.date,
           });
         }
       }
@@ -1237,6 +1411,19 @@ export const salesInvoiceService = {
           throw staleDataError('Insufficient product stock due to concurrent sales. Please retry.');
         }
       }
+
+      // Stock history: one row for every batch the bill took stock from, with that batch's number and cost
+      const stockLedgerEntries = await buildStockMovementRows({
+        userId,
+        session,
+        transactionType: 'SALE',
+        direction: -1,
+        invoice: newInvoice,
+        lines: itemSnapshots,
+        productMap,
+        stockIsAfterMovement: true,
+        createdBy: 'POS System',
+      });
       if (stockLedgerEntries.length > 0) {
         await StockLedger.insertMany(stockLedgerEntries, session ? { session } : {});
       }
@@ -1310,6 +1497,12 @@ export const salesInvoiceService = {
     let calculatedSubtotal = 0;
     const virtualBatchStockMap = new Map();
 
+    assertNumericGstFields(items);
+    // Lines that name a product by code or name are pointed at its id; a deactivated product is flagged below
+    const resolvedProducts = await resolveBillProducts(items, userId, { forPreview: true });
+    const previewSettings = await getCachedShopSettings(userId).catch(() => null);
+    const previewGstEnabled = previewSettings?.isGstEnabled !== false;
+
     // Batch-fetch all products & active FIFO batches upfront (eliminates per-item N+1 queries)
     const uniqueValidProdIds = [];
     const seenProdIds = new Set();
@@ -1330,16 +1523,14 @@ export const salesInvoiceService = {
     const previewBatchesByProdMap = new Map();
     const previewSplitByProd = new Map();
     if (uniqueValidProdIds.length > 0) {
-      const [prodDocs, batchDocs] = await Promise.all([
-        Product.find({ _id: { $in: uniqueValidProdIds }, userId }).populate('brandId categoryId defaultUnitId').lean().exec(),
-        ProductBatch.find({
-          userId,
-          productId: { $in: uniqueValidProdIds },
-          isDeleted: { $ne: true },
-          isActive: { $ne: false },
-          currentStock: { $gt: 0 },
-        }).sort({ createdAt: 1 }).lean().exec(),
-      ]);
+      const prodDocs = uniqueValidProdIds.map((id) => resolvedProducts.get(String(id))).filter(Boolean);
+      const batchDocs = await attachFifoDates(await ProductBatch.find({
+        userId,
+        productId: { $in: uniqueValidProdIds },
+        isDeleted: { $ne: true },
+        isActive: { $ne: false },
+        currentStock: { $gt: 0 },
+      }).sort({ createdAt: 1 }).lean().exec(), userId);
       for (const p of prodDocs) {
         previewProductMap.set(String(p._id), p);
       }
@@ -1374,10 +1565,13 @@ export const salesInvoiceService = {
       const uName = i.unitName || prod?.defaultUnitId?.shortName || i.unit || 'Bag';
       const hsn = i.hsnCode || prod?.hsnCode || prod?.hsn || '';
 
-      const activeBatches = mongoose.Types.ObjectId.isValid(pId) ? (previewBatchesByProdMap.get(String(pId)) || []) : [];
+      const isInactiveProduct = prod?.isActive === false;
+      const activeBatches = mongoose.Types.ObjectId.isValid(pId) && !isInactiveProduct ? (previewBatchesByProdMap.get(String(pId)) || []) : [];
 
       let totalStockAvailable = 0;
-      if (previewSplitByProd.get(String(pId))?.hasBatchStock) {
+      if (isInactiveProduct) {
+        totalStockAvailable = 0; // a deactivated product cannot be billed
+      } else if (previewSplitByProd.get(String(pId))?.hasBatchStock) {
         totalStockAvailable = previewSplitByProd.get(String(pId)).sellableQty;
       } else if (prod) {
         totalStockAvailable = Math.max(0, Number(prod.totalStock ?? prod.currentStock ?? 0));
@@ -1387,6 +1581,7 @@ export const salesInvoiceService = {
 
       let remainingToAllocate = qty;
       const itemBatchAllocations = [];
+      const previewAllocBatches = [];
 
       for (const batch of activeBatches) {
         if (remainingToAllocate <= 0) break;
@@ -1416,6 +1611,7 @@ export const salesInvoiceService = {
           discountType: batch.discountType || undefined,
           hsnCode: batch.hsnCode || undefined,
         });
+        previewAllocBatches.push(batch);
 
         remainingToAllocate -= allocatedQty;
       }
@@ -1435,17 +1631,24 @@ export const salesInvoiceService = {
       }
 
       const distinctSellingPrices = new Set(itemBatchAllocations.map((a) => a.sellingPrice));
+      // Same rule as saving: batches with different GST rates become separate lines, each at its batch's rate
+      const previewBatchGst = previewAllocBatches.map((b) => roundPaise(resolveEffectiveGstRate(b, prod)));
+      const previewMixedGst = previewGstEnabled && new Set(previewBatchGst).size > 1;
 
-      if (itemBatchAllocations.length > 1 && distinctSellingPrices.size > 1) {
+      if (itemBatchAllocations.length > 1 && (distinctSellingPrices.size > 1 || previewMixedGst)) {
         itemBatchAllocations.forEach((alloc, idx) => {
           const allocQty = alloc.quantity;
           const allocSellingPrice = alloc.sellingPrice;
           const allocLineTotal = allocQty * allocSellingPrice;
           calculatedSubtotal += allocLineTotal;
 
-          const allocGst = isConfigured(i.gstRate) || isConfigured(i.gstPercent)
+          const allocGst = !previewGstEnabled
+            ? 0
+            : previewMixedGst
+            ? previewBatchGst[idx]
+            : isConfigured(i.gstRate) || isConfigured(i.gstPercent)
             ? Number(i.gstRate ?? i.gstPercent)
-            : resolveEffectiveGstRate(alloc, prod);
+            : resolveEffectiveGstRate(previewAllocBatches[idx] || alloc, prod);
 
           const allocDiscObj = resolveLineDiscount(i) || resolveEffectiveDiscount(alloc, prod);
 
@@ -1480,7 +1683,9 @@ export const salesInvoiceService = {
             insufficientStock: isInsufficient,
             isFifoSplit: true,
             fifoSplitNotice: idx > 0
-              ? `Taken from next batch at ₹${alloc.sellingPrice} (Previous batch contained ${itemBatchAllocations[0].quantity} ${uName}s @ ₹${itemBatchAllocations[0].sellingPrice})`
+              ? (distinctSellingPrices.size > 1
+                ? `Taken from next batch at ₹${alloc.sellingPrice} (Previous batch contained ${itemBatchAllocations[0].quantity} ${uName}s @ ₹${itemBatchAllocations[0].sellingPrice})`
+                : `Next batch: ${allocGst}% GST`)
               : undefined,
           });
         });
@@ -1495,7 +1700,7 @@ export const salesInvoiceService = {
         const primaryAlloc = itemBatchAllocations[0];
         const itemGst = isConfigured(i.gstRate) || isConfigured(i.gstPercent)
           ? Number(i.gstRate ?? i.gstPercent)
-          : resolveEffectiveGstRate(primaryAlloc, prod);
+          : resolveEffectiveGstRate(previewAllocBatches[0] || primaryAlloc, prod);
 
         const itemDiscObj = resolveLineDiscount(i) || resolveEffectiveDiscount(primaryAlloc, prod);
 
@@ -1528,6 +1733,7 @@ export const salesInvoiceService = {
           lineTotal,
           totalStockAvailable,
           insufficientStock: isInsufficient,
+          ...(isInactiveProduct ? { productInactive: true } : {}),
         });
       }
     }
@@ -1599,25 +1805,7 @@ export const salesInvoiceService = {
               session ? { session, returnDocument: 'after' } : { returnDocument: 'after' }
             ).exec();
 
-            if (prod) {
-              const previousStockVal = Math.max(0, prod.totalStock - item.quantity);
-              reversalStockLedgerEntries.push({
-                userId,
-                transactionType: 'INVOICE_CANCEL_REVERSAL',
-                referenceId: invoice._id,
-                referenceNumber: invoice.invoiceNumber,
-                productId: prod._id,
-                batchId: item.batchAllocations?.[0]?.batchId || null,
-                batchNumber: item.batchAllocations?.[0]?.batchNumber || item.batchNumber || '',
-                quantity: item.quantity,
-                purchaseRate: item.purchaseCostRate || prod.defaultPurchaseRate || 0,
-                sellingPrice: item.unitPrice || prod.defaultSellingPrice || 0,
-                previousStock: previousStockVal,
-                currentStock: prod.totalStock,
-                createdBy: 'System (Invoice Cancellation)',
-                timestamp: new Date(),
-              });
-            }
+            if (prod) reversalStockLedgerEntries.push(item);
           }
 
           if (item.batchAllocations && item.batchAllocations.length > 0) {
@@ -1645,9 +1833,20 @@ export const salesInvoiceService = {
           }
         }
 
-        // 2. Insert reversal stock ledger entries for audit trail
-        if (reversalStockLedgerEntries.length > 0) {
-          await StockLedger.insertMany(reversalStockLedgerEntries, session ? { session } : {});
+        // 2. Stock history: one reversal row for every batch the stock went back to
+        const reversalRows = await buildStockMovementRows({
+          userId,
+          session,
+          transactionType: 'INVOICE_CANCEL_REVERSAL',
+          direction: 1,
+          invoice,
+          lines: reversalStockLedgerEntries,
+          stockIsAfterMovement: true,
+          createdBy: 'System (Invoice Cancellation)',
+          timestamp: new Date(),
+        });
+        if (reversalRows.length > 0) {
+          await StockLedger.insertMany(reversalRows, session ? { session } : {});
         }
 
         // The original SALE entries stay: history must show the sale and its reversal
@@ -2044,24 +2243,7 @@ export const salesInvoiceService = {
             }
 
             appliedProdRollbacks.push({ _id: prod._id, qty: itemQty });
-            const previousStockVal = Number(prod.totalStock) + itemQty;
-            deductionStockLedgerEntries.push({
-              userId,
-              transactionType: 'INVOICE_RESTORE_DEDUCTION',
-              referenceId: invoice._id,
-              referenceNumber: invoice.invoiceNumber,
-              productId: prod._id,
-              batchId: item.batchAllocations?.[0]?.batchId || item.batchId || null,
-              batchNumber: item.batchAllocations?.[0]?.batchNumber || item.batchNumber || '',
-              quantity: -itemQty,
-              purchaseRate: item.purchaseCostRate || prod.defaultPurchaseRate || 0,
-              sellingPrice: item.unitPrice || prod.defaultSellingPrice || 0,
-              previousStock: previousStockVal,
-              currentStock: prod.totalStock,
-              reason: `Invoice #${invoice.invoiceNumber} restored`,
-              createdBy: 'System (Invoice Restore)',
-              timestamp: new Date(),
-            });
+            deductionStockLedgerEntries.push(item);
           }
 
           for (const target of collectBatchTargets(item)) {
@@ -2124,9 +2306,25 @@ export const salesInvoiceService = {
         throw deductErr;
       }
 
-      // 4. Record negative INVOICE_RESTORE_DEDUCTION StockLedger entries for audit trail
-      if (deductionStockLedgerEntries.length > 0) {
-        await StockLedger.insertMany(deductionStockLedgerEntries, sessOpt);
+      // 4. Stock history: one INVOICE_RESTORE_DEDUCTION row for every batch the stock is taken from again
+      const restoreRows = await buildStockMovementRows({
+        userId,
+        session,
+        transactionType: 'INVOICE_RESTORE_DEDUCTION',
+        direction: -1,
+        invoice,
+        lines: deductionStockLedgerEntries.map((item) => (
+          Array.isArray(item.batchAllocations) && item.batchAllocations.length > 0
+            ? item
+            : { ...(item.toObject ? item.toObject() : item), batchAllocations: item.batchId ? [{ batchId: item.batchId, batchNumber: item.batchNumber, quantity: item.quantity, purchaseRate: item.purchaseCostRate, sellingPrice: item.unitPrice }] : [] }
+        )),
+        stockIsAfterMovement: true,
+        reason: `Invoice #${invoice.invoiceNumber} restored`,
+        createdBy: 'System (Invoice Restore)',
+        timestamp: new Date(),
+      });
+      if (restoreRows.length > 0) {
+        await StockLedger.insertMany(restoreRows, sessOpt);
       }
 
       // 5. Re-link converted CustomerPayment advance records created by cancelInvoice (prevents payment double-counting)
