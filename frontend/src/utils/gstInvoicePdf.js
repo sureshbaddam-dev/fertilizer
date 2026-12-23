@@ -148,7 +148,8 @@ export async function createGstInvoicePdf(model, libs) {
     },
   });
 
-  // 4. Totals (right), then amount in words and tax summary (left), side by side
+  // 4. Totals (right), then amount in words and notes (left), side by side. Each line above already
+  // shows its HSN, taxable value, GST rate and amount, so no separate HSN-wise tax summary is drawn.
   const totalsW = 72;
   const leftW = width - totalsW;
   let startY = lastY();
@@ -192,28 +193,6 @@ export async function createGstInvoicePdf(model, libs) {
     body: [[`Amount in words\n${words.join('\n')}`]],
     styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 2, textColor: INK, lineColor: LINE, lineWidth: 0.2 },
   });
-  if (model.taxSummary.length) {
-    const summaryTaxable = model.taxSummary.reduce((sum, g) => sum + Math.round(g.taxable * 100), 0) / 100;
-    table({
-      startY: lastY(),
-      margin: leftMargin,
-      head: [
-        [{ content: 'HSN/SAC', rowSpan: 2 }, { content: 'Taxable Value', rowSpan: 2 },
-          ...(igst ? [{ content: 'IGST', colSpan: 2 }] : [{ content: 'CGST', colSpan: 2 }, { content: 'SGST', colSpan: 2 }]),
-          { content: 'Total Tax', rowSpan: 2 }],
-        igst ? ['Rate', 'Amount'] : ['Rate', 'Amount', 'Rate', 'Amount'],
-      ],
-      body: [
-        ...model.taxSummary.map((g) => [g.hsn, amt(g.taxable),
-          ...(igst ? [pct(g.gstRate), amt(g.igst)] : [pct(g.gstRate / 2), amt(g.cgst), pct(g.gstRate / 2), amt(g.sgst)]),
-          amt(g.tax)]),
-        [{ content: 'Total', styles: { fontStyle: 'bold' } }, amt(summaryTaxable),
-          ...(igst ? ['', amt(t.igst)] : ['', amt(t.cgst), '', amt(t.sgst)]), amt(t.tax)],
-      ],
-      styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 1.1, textColor: INK, lineColor: LINE, lineWidth: 0.2 },
-      columnStyles: Object.fromEntries((igst ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6]).map((c) => [c, right])),
-    });
-  }
   const notes = [
     model.pricesIncludeGst && 'Rates include GST; the taxable value is the rate less discount and GST.',
     model.notes && `Notes: ${model.notes}`,

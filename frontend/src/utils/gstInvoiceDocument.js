@@ -172,20 +172,8 @@ export function buildGstInvoiceModel(invoice = {}, shopSettings = {}, { customer
   const igst = savedOr('igstAmount', 'igst');
   const grandTotal = num(has(invoice.grandTotal) && num(invoice.grandTotal) > 0 ? invoice.grandTotal : invoice.totalAmount);
 
-  // Tax summary: one row per HSN and rate
-  const groups = new Map();
-  for (const l of lines) {
-    if (l.gstRate <= 0 && l.cgst + l.sgst + l.igst === 0) continue;
-    const key = `${l.hsn}|${l.gstRate}`;
-    const g = groups.get(key) || { hsn: l.hsn, gstRate: l.gstRate, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-    g.taxable = sumPaise([g.taxable, l.taxable]);
-    g.cgst = sumPaise([g.cgst, l.cgst]);
-    g.sgst = sumPaise([g.sgst, l.sgst]);
-    g.igst = sumPaise([g.igst, l.igst]);
-    groups.set(key, g);
-  }
-  const taxSummary = [...groups.values()].map((g) => ({ ...g, tax: sumPaise([g.cgst, g.sgst, g.igst]) }));
-
+  // No separate HSN-wise tax summary: every line already shows its HSN, taxable value, GST rate and
+  // GST amount (CGST/SGST or IGST), and the totals panel shows the invoice's tax totals.
   return {
     title: 'Tax Invoice',
     invoiceNumber: clean(invoice.invoiceNumber) || '-',
@@ -211,7 +199,6 @@ export function buildGstInvoiceModel(invoice = {}, shopSettings = {}, { customer
       advance: num(invoice.advanceAdjusted ?? invoice.advanceUsed),
       balance: num(has(invoice.dueAmount) ? invoice.dueAmount : invoice.currentDue),
     },
-    taxSummary,
     amountInWords: amountInWords(grandTotal),
     notes: clean(invoice.notes),
     cancelled: invoice.status === 'Cancelled',
@@ -246,23 +233,7 @@ export function buildGstInvoiceHtml(model) {
         <td class="r b">${amt(l.total)}</td>
       </tr>`).join('');
 
-  const summaryRows = m.taxSummary.map((g) => `
-        <tr>
-          <td>${e(g.hsn) || '&nbsp;'}</td>
-          <td class="r">${amt(g.taxable)}</td>
-          ${igst
-            ? `<td class="r">${rateText(g.gstRate)}</td><td class="r">${amt(g.igst)}</td>`
-            : `<td class="r">${half(g.gstRate)}</td><td class="r">${amt(g.cgst)}</td><td class="r">${half(g.gstRate)}</td><td class="r">${amt(g.sgst)}</td>`}
-          <td class="r">${amt(g.tax)}</td>
-        </tr>`).join('');
   const t = m.totals;
-  const summaryTotal = `
-        <tr class="tot">
-          <td>Total</td>
-          <td class="r">${amt(sumPaise(m.taxSummary.map((g) => g.taxable)))}</td>
-          ${igst ? `<td></td><td class="r">${amt(t.igst)}</td>` : `<td></td><td class="r">${amt(t.cgst)}</td><td></td><td class="r">${amt(t.sgst)}</td>`}
-          <td class="r">${amt(t.tax)}</td>
-        </tr>`;
 
   const party = (label, p) => `
       <div class="party">
@@ -311,8 +282,6 @@ export function buildGstInvoiceHtml(model) {
   .bottom { display: grid; grid-template-columns: 1fr 72mm; border: 1px solid #94a3b8; border-top: 0; break-inside: avoid; page-break-inside: avoid; }
   .bottom > div { padding: 6px 10px; } .bottom > div + div { border-left: 1px solid #94a3b8; }
   .words { margin-bottom: 6px; } .words b { display: block; color: #475569; font-weight: 600; }
-  .sum th, .sum td { border: 1px solid #cbd5e1; padding: 2px 4px; font-size: 8.5px; }
-  .sum th { background: #f1f5f9; } .sum .tot td { font-weight: 700; }
   .totals td { padding: 2px 0; } .totals .grand td { font-size: 11.5px; font-weight: 800; border-top: 1px solid #94a3b8; padding-top: 4px; }
   .totals .due td { font-weight: 700; }
   .note { margin-top: 5px; color: #475569; }
@@ -380,19 +349,6 @@ export function buildGstInvoiceHtml(model) {
   <div class="bottom">
     <div>
       <div class="words"><b>Amount in words</b>${e(m.amountInWords)}</div>
-      ${m.taxSummary.length ? `
-      <table class="sum">
-        <thead>
-          <tr>
-            <th rowspan="2" style="text-align:left">HSN/SAC</th><th rowspan="2" class="r">Taxable Value</th>
-            ${igst ? '<th colspan="2" class="c">IGST</th>' : '<th colspan="2" class="c">CGST</th><th colspan="2" class="c">SGST</th>'}
-            <th rowspan="2" class="r">Total Tax</th>
-          </tr>
-          <tr>${igst ? '<th class="r">Rate</th><th class="r">Amount</th>' : '<th class="r">Rate</th><th class="r">Amount</th><th class="r">Rate</th><th class="r">Amount</th>'}</tr>
-        </thead>
-        <tbody>${summaryRows}${summaryTotal}
-        </tbody>
-      </table>` : ''}
       ${m.pricesIncludeGst ? '<div class="note">Rates include GST; the taxable value is the rate less discount and GST.</div>' : ''}
       ${m.notes ? `<div class="note"><b>Notes:</b> ${e(m.notes)}</div>` : ''}
     </div>
