@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { SalesInvoice } from '../../sales/models/salesInvoice.model.js';
 import { Purchase } from '../../purchases/models/purchase.model.js';
 import { Supplier } from '../../suppliers/models/supplier.model.js';
+import { SupplierLedger } from '../../suppliers/models/supplierLedger.model.js';
 import { Customer } from '../../customers/models/customer.model.js';
 import { CustomerPayment } from '../../customers/models/customerPayment.model.js';
 import { ProductBatch } from '../../products/models/productBatch.model.js';
@@ -197,6 +198,27 @@ export const reportsService = {
               tax: { $sum: '$taxAmount' },
             },
           },
+        ],
+        // Credit notes of the same periods as the sales cards, so those cards show sales net of returns
+        todayReturns: [
+          { $match: { date: { $gte: startOfToday, $lte: endOfToday } } },
+          { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+        ],
+        weeklyReturns: [
+          { $match: { date: { $gte: startOfWeek } } },
+          { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+        ],
+        monthlyReturns: [
+          { $match: { date: { $gte: startOfMonth } } },
+          { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+        ],
+        prevMonthlyReturns: [
+          { $match: { date: { $gte: startOfPrevMonth, $lte: endOfPrevMonth } } },
+          { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+        ],
+        yearlyReturns: [
+          { $match: { date: { $gte: startOfYear } } },
+          { $group: { _id: null, total: { $sum: '$totalAmount' } } },
         ],
         // What the returned goods cost, so profit gives back only the margin
         cost: [
@@ -846,11 +868,13 @@ export const reportsService = {
 
     const totalInvoicesCount = salesDataObj.totalSales?.[0]?.totalInvoices || 0;
 
-    const todaySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.todaySales?.[0]?.total || 0) : 0);
-    const weeklySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.weeklySales?.[0]?.total || 0) : 0);
-    const monthlySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.monthlySales?.[0]?.total || 0) : 0);
-    const prevMonthlySales = Math.round(salesDataObj.prevMonthlySales?.[0]?.total || 0);
-    const yearlySales = Math.round(totalInvoicesCount > 0 ? (salesDataObj.yearlySales?.[0]?.total || 0) : 0);
+    // Every sales card is net of the credit notes issued in its own period, like Total Sales
+    const periodReturns = (key) => Number(salesReturnResult?.[0]?.[key]?.[0]?.total || 0);
+    const todaySales = Math.round((totalInvoicesCount > 0 ? (salesDataObj.todaySales?.[0]?.total || 0) : 0) - periodReturns('todayReturns'));
+    const weeklySales = Math.round((totalInvoicesCount > 0 ? (salesDataObj.weeklySales?.[0]?.total || 0) : 0) - periodReturns('weeklyReturns'));
+    const monthlySales = Math.round((totalInvoicesCount > 0 ? (salesDataObj.monthlySales?.[0]?.total || 0) : 0) - periodReturns('monthlyReturns'));
+    const prevMonthlySales = Math.round((salesDataObj.prevMonthlySales?.[0]?.total || 0) - periodReturns('prevMonthlyReturns'));
+    const yearlySales = Math.round((totalInvoicesCount > 0 ? (salesDataObj.yearlySales?.[0]?.total || 0) : 0) - periodReturns('yearlyReturns'));
     const grossSalesBeforeReturns = Math.round(totalInvoicesCount > 0 ? (salesDataObj.totalSales?.[0]?.totalSalesVal || 0) : 0);
     const totalSalesVal = Math.round(grossSalesBeforeReturns - salesReturns.totalAmount);
 
@@ -860,15 +884,34 @@ export const reportsService = {
     const prevMonthlyPurchase = Math.round(purchaseDataObj.prevMonthlyPurchase?.[0]?.total || 0);
     const yearlyPurchase = Math.round(purchaseDataObj.yearlyPurchase?.[0]?.total || 0);
     const allTimePurchaseVal = Math.round(purchaseDataObj.allTimePurchase?.[0]?.totalPurchaseVal || 0);
-    const allTimePurchasePaid = Math.round(purchaseDataObj.allTimePurchase?.[0]?.totalPaid || 0);
 
     const isPeriodFiltered = Boolean(periodStartDate && periodEndDate);
     const totalPurchaseVal = isPeriodFiltered
       ? Math.round(purchaseDataObj.periodPurchase?.[0]?.totalPurchaseVal || 0)
       : allTimePurchaseVal;
-    const totalPurchasePaid = isPeriodFiltered
-      ? Math.round(purchaseDataObj.periodPurchase?.[0]?.totalPaid || 0)
-      : allTimePurchasePaid;
+    // Money paid to suppliers: what was paid on the bills (with the bill, or later against it) plus
+    // payments made without naming a bill, dated in the period. Automatic PAY-PUR- rows repeat the money
+    // paid with a bill, so they are left out. A category filter cannot apply to unlinked payments.
+    let generalSupplierPaid = 0;
+    if (!purchaseMatch._id) {
+      const generalPayMatch = {
+        userId: userObjId,
+        transactionType: 'PAYMENT',
+        isDeleted: { $ne: true },
+        purchaseId: null,
+        referenceNumber: { $not: /^PAY-PUR-/ },
+      };
+      if (purchaseMatch.supplierId) generalPayMatch.supplierId = purchaseMatch.supplierId;
+      if (isPeriodFiltered) generalPayMatch.date = { $gte: periodStartDate, $lte: periodEndDate };
+      const [generalPaid] = await SupplierLedger.aggregate([
+        { $match: generalPayMatch },
+        { $group: { _id: null, total: { $sum: { $ifNull: ['$paidAmount', 0] } } } },
+      ]);
+      generalSupplierPaid = Number(generalPaid?.total || 0);
+    }
+    const totalPurchasePaid = Math.round((isPeriodFiltered
+      ? (purchaseDataObj.periodPurchase?.[0]?.totalPaid || 0)
+      : (purchaseDataObj.allTimePurchase?.[0]?.totalPaid || 0)) + generalSupplierPaid);
 
     // Authoritative Current Stock Valuation exactly matching Inventory Page
     const currentStockVal = Math.round(

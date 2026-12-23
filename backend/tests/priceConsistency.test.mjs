@@ -102,7 +102,7 @@ test('a product without batches uses its default price', () => {
 });
 
 test('saved bills keep their price when batch or default prices change later', async () => {
-  const p = await shop.product('Old bill', { defaultSellingPrice: 270 });
+  const p = await shop.product('Old bill', { defaultSellingPrice: 270, gstRate: 5 });
   const batch = await addBatch(p, 10, { sellingPrice: 390 });
   const { invoice } = await salesInvoiceService.createInvoice({ customerName: 'G', customerMobile: '9', paidAmount: 0, items: [line(p, { gstRate: 5 })] }, shop.userId);
   const before = await model('SalesInvoice').findById(invoice._id).lean();

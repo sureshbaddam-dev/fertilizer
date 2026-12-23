@@ -32,7 +32,7 @@ test('prices before GST (the default) are unchanged', () => {
 
 test('the bill follows the shop setting, and the screen shows the same total', async () => {
   const shop = await createShop('Inclusive');
-  const p = await shop.product('Seeds');
+  const p = await shop.product('Seeds', { gstRate: 18 });
   await shop.buy(p, 20);
   const line = { productId: String(p._id), qty: 2, price: 590, gstRate: 18 };
   const before = await shop.sell(p, 2, { items: [line], paidAmount: 1392.4 });

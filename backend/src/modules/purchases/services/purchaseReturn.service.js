@@ -13,6 +13,7 @@ import { logger } from '../../../config/logger.config.js';
 import { roundPaise, toPaise, fromPaise, sharePaise } from '../../../utils/money.js';
 import { purchaseLineBasis, sumReturns, supplierReturnValue } from '../../../utils/supplierReturnValue.js';
 import { compareBatchesFefo, isBatchExpired } from '../../products/batchSelection.js';
+import { attachFifoDates } from '../../products/batchFifoDate.js';
 import { supplierService, recalculatePurchasePaymentTotals } from '../../suppliers/services/supplier.service.js';
 import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
 import { InvoiceCounter } from '../../sales/models/invoiceCounter.model.js';
@@ -53,7 +54,7 @@ const takeOutOfStock = async ({ userId, productId, batchId, quantity, session })
 
   const batches = batchId
     ? await ProductBatch.find({ _id: batchId, userId }, null, opt)
-    : (await ProductBatch.find({ userId, productId, isDeleted: { $ne: true }, currentStock: { $gt: 0 } }, null, opt))
+    : (await attachFifoDates(await ProductBatch.find({ userId, productId, isDeleted: { $ne: true }, currentStock: { $gt: 0 } }, null, opt), userId, session))
       .sort((a, b) => (isBatchExpired(b) - isBatchExpired(a)) || compareBatchesFefo(a, b));
   let remaining = quantity;
   for (const batch of batches) {

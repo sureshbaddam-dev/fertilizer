@@ -159,9 +159,11 @@ const fullShop = async (name) => {
   const credit = await shop.sell(urea, 5, { customerId: String(farmer._id), customerName: 'Farmer', customerMobile: farmer.mobile, paidAmount: 100 });
   await customerService.recordPayment(farmer._id, { amount: 150, invoiceId: String(credit._id) }, userId);
   await salesReturnService.createReturn(String(cashBill._id), { reason: 'Wet bag', items: [{ itemId: String(cashBill.items[0]._id), quantity: 1 }] }, userId);
-  const cancelled = await shop.sell(dap, 3, { customerId: String(farmer._id), customerName: 'Farmer', customerMobile: farmer.mobile, paidAmount: 0 });
+  // DAP is set up at 5 % GST, so its bills are charged 5 %
+  const dapLine = (qty) => [{ productId: String(dap._id), qty, price: 100, gstRate: 5 }];
+  const cancelled = await shop.sell(dap, 3, { items: dapLine(3), customerId: String(farmer._id), customerName: 'Farmer', customerMobile: farmer.mobile, paidAmount: 0 });
   await salesInvoiceService.cancelInvoice(String(cancelled._id), userId, 'test');
-  await shop.sell(dap, 4, { customerId: String(farmer._id), customerName: 'Farmer', customerMobile: farmer.mobile, paidAmount: 0 });
+  await shop.sell(dap, 4, { items: dapLine(4), customerId: String(farmer._id), customerName: 'Farmer', customerMobile: farmer.mobile, paidAmount: 0 });
   await productService.recordDamagedStock({ productId: String(urea._id), quantity: 1, reason: 'Wet' }, userId);
 
   await shopDiscountService.updateShopDiscount(userId, {

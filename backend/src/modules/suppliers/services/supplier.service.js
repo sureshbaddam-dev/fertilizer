@@ -8,10 +8,58 @@ import { logger } from '../../../config/logger.config.js';
 import { parseTransactionTimestamp, getEffectiveTransactionTimestamp } from '../../../utils/dateUtils.js';
 import { createSafeSearchRegex } from '../../../utils/regex.utils.js';
 import { withRetriedTransaction } from '../../../utils/transaction.utils.js';
+import { runExclusive } from '../../../utils/exclusive.utils.js';
 import { roundPaise, toPaise, formatAmount } from '../../../utils/money.js';
 
 // Supplier amounts are kept exact to the paisa
 const normalizeMoney = roundPaise;
+
+/** The supplier's opening balance row (one per supplier, edited in place). */
+export const isSupplierOpeningEntry = (e) => e?.transactionType === 'ADJUSTMENT' && e?.referenceNumber === 'OPENING';
+
+/**
+ * Ledger order: the opening balance always comes first (it is the balance brought forward, even when a
+ * bill is dated before it), then by transaction date, then by entry time, then by record id.
+ */
+export function compareSupplierLedgerEntries(a, b) {
+  const openA = isSupplierOpeningEntry(a) ? 0 : 1;
+  const openB = isSupplierOpeningEntry(b) ? 0 : 1;
+  if (openA !== openB) return openA - openB;
+  const timeA = getEffectiveTransactionTimestamp(a).getTime();
+  const timeB = getEffectiveTransactionTimestamp(b).getTime();
+  if (timeA !== timeB) return timeA - timeB;
+  const createdA = new Date(a.createdAt || 0).getTime();
+  const createdB = new Date(b.createdAt || 0).getTime();
+  if (createdA !== createdB) return createdA - createdB;
+  return (a._id?.toString() || '').localeCompare(b._id?.toString() || '');
+}
+
+/**
+ * Splits what is owed to a supplier into "overdue" (older than 30 days) and "due within 30 days".
+ * The amount owed is the ledger balance, so payments made without naming a bill count too. Payments are
+ * taken to settle the oldest bills first, so the balance is matched to the newest bills (each up to what
+ * is still open on it); whatever is left is the opening balance, aged by its date.
+ */
+export function ageSupplierBalance({ balance, bills = [], openingDate = null, now = new Date() }) {
+  const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  let left = Math.max(0, normalizeMoney(balance));
+  let overdue = 0;
+  let dueSoon = 0;
+  const newestFirst = [...bills].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  for (const bill of newestFirst) {
+    if (left <= 0) break;
+    const part = Math.min(left, Math.max(0, normalizeMoney(bill.open)));
+    if (part <= 0) continue;
+    if (new Date(bill.date) < cutoff) overdue += part;
+    else dueSoon += part;
+    left = normalizeMoney(left - part);
+  }
+  if (left > 0) {
+    if (openingDate && new Date(openingDate) < cutoff) overdue += left;
+    else dueSoon += left;
+  }
+  return { overdueAmount: normalizeMoney(overdue), dueIn30Days: normalizeMoney(dueSoon) };
+}
 
 /**
  * Recalculates paid and due amounts of a purchase: what was paid with the bill itself, plus every
@@ -65,6 +113,34 @@ async function assertPaymentFitsPurchase(purchaseId, userId, amount, session = n
   }
 }
 
+/** Reads an opening balance change from a supplier update; null when the update has none. */
+function readSupplierOpeningUpdate(data) {
+  const has = (k) => data[k] !== undefined;
+  if (!has('openingBalance') && !has('openingBalanceType') && !has('openingBalanceDate')) return null;
+  const result = {};
+  if (has('openingBalance')) {
+    const raw = data.openingBalance === '' || data.openingBalance === null ? 0 : Number(data.openingBalance);
+    if (!Number.isFinite(raw) || raw < 0) {
+      throw new AppError('Opening balance must be zero or more', HTTP_STATUS.BAD_REQUEST);
+    }
+    result.amount = roundPaise(raw);
+  }
+  if (has('openingBalanceType')) {
+    if (!['DUE', 'ADVANCE'].includes(data.openingBalanceType)) {
+      throw new AppError('Opening balance type must be DUE or ADVANCE', HTTP_STATUS.BAD_REQUEST);
+    }
+    result.type = data.openingBalanceType;
+  }
+  if (has('openingBalanceDate') && data.openingBalanceDate !== '' && data.openingBalanceDate !== null) {
+    const date = new Date(data.openingBalanceDate);
+    if (Number.isNaN(date.getTime())) {
+      throw new AppError('Opening balance date is not a valid date', HTTP_STATUS.BAD_REQUEST);
+    }
+    result.date = date;
+  }
+  return result;
+}
+
 export const supplierService = {
   async getAllSuppliers(query = {}, userId) {
     if (!userId) throw new Error('userId is required');
@@ -87,11 +163,13 @@ export const supplierService = {
 
     // Per-supplier totals are added up by the database; the ledger rows themselves are not loaded.
     // Same rules as before: money paid with a bill counts as a payment, except automatic PAY-PUR- rows.
+    // The opening balance (an ADJUSTMENT row) is neither a purchase nor a payment: it is shown on its own.
     const num = (field) => ({ $ifNull: [field, 0] });
     const isType = (t) => ({ $eq: ['$transactionType', t] });
     const countsAsPayment = {
       $and: [
         { $gt: [num('$paidAmount'), 0] },
+        { $not: [isType('ADJUSTMENT')] },
         { $not: [{ $and: [isType('PAYMENT'), { $eq: [{ $substrCP: [{ $ifNull: ['$referenceNumber', ''] }, 0, 8] }, 'PAY-PUR-'] }] }] },
       ],
     };
@@ -106,6 +184,8 @@ export const supplierService = {
         gross: { $sum: { $cond: [isType('PURCHASE'), num('$purchaseAmount'), 0] } },
         returns: { $sum: { $cond: [isType('RETURN'), num('$returnAmount'), 0] } },
         refunds: { $sum: { $cond: [isType('REFUND'), num('$refundAmount'), 0] } },
+        openingPayable: { $sum: { $cond: [isType('ADJUSTMENT'), num('$purchaseAmount'), 0] } },
+        openingAdvance: { $sum: { $cond: [isType('ADJUSTMENT'), num('$paidAmount'), 0] } },
         payments: { $sum: { $cond: [countsAsPayment, num('$paidAmount'), 0] } },
         lastPurchaseDate: { $max: { $cond: [isType('PURCHASE'), '$date', null] } },
         // Latest payment: documents compare by date first
@@ -145,6 +225,8 @@ export const supplierService = {
         netPurchases: normalizeMoney(supGrossPurchases - supReturns),
         totalPayments: normalizeMoney(supTotalPayments),
         totalRefunds: normalizeMoney(supTotalRefunds),
+        openingPayable: normalizeMoney(Number(t.openingPayable) || 0),
+        openingAdvance: normalizeMoney(Number(t.openingAdvance) || 0),
         lastPurchaseDate,
         lastPaymentDate,
         lastPaymentAmount,
@@ -254,7 +336,8 @@ export const supplierService = {
       throw new AppError('Invalid update payload', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const ALLOWED_FIELDS = ['name', 'companyName', 'contactPerson', 'mobile', 'email', 'gstin', 'address'];
+    const OPENING_FIELDS = ['openingBalance', 'openingBalanceType', 'openingBalanceDate'];
+    const ALLOWED_FIELDS = ['name', 'companyName', 'contactPerson', 'mobile', 'email', 'gstin', 'address', ...OPENING_FIELDS];
     const disallowed = Object.keys(data).filter((k) => !ALLOWED_FIELDS.includes(k));
     if (disallowed.length > 0) {
       throw new AppError(`Disallowed field(s) in supplier update: ${disallowed.join(', ')}`, HTTP_STATUS.BAD_REQUEST);
@@ -278,15 +361,74 @@ export const supplierService = {
     if (data.gstin !== undefined) payload.gstin = String(data.gstin).trim().toUpperCase();
     if (data.address !== undefined) payload.address = String(data.address).trim();
 
-    if (Object.keys(payload).length === 0) {
+    const opening = readSupplierOpeningUpdate(data);
+
+    if (Object.keys(payload).length === 0 && !opening) {
       throw new AppError('No valid fields provided for update', HTTP_STATUS.BAD_REQUEST);
     }
 
-    const supplier = await Supplier.findOneAndUpdate({ _id: id, userId }, { $set: payload }, { returnDocument: 'after' }).exec();
-    if (!supplier) {
-      throw new AppError('Supplier not found', HTTP_STATUS.NOT_FOUND);
+    if (!opening) {
+      const supplier = await Supplier.findOneAndUpdate({ _id: id, userId }, { $set: payload }, { returnDocument: 'after' }).exec();
+      if (!supplier) {
+        throw new AppError('Supplier not found', HTTP_STATUS.NOT_FOUND);
+      }
+      return supplier;
     }
-    return supplier;
+
+    // The opening balance is the supplier's single OPENING ledger row. It is changed in place, never
+    // added again, and the balance is derived from the ledger again, all in one transaction.
+    return await runExclusive(`supplier-opening:${userId}`, () => withRetriedTransaction(async (session) => {
+      const opt = session ? { session } : {};
+      // Writing the supplier first takes its lock, so two edits of the same supplier cannot both add a row
+      const supplier = await Supplier.findOneAndUpdate(
+        { _id: id, userId },
+        { $set: { ...payload, updatedAt: new Date() } },
+        { ...opt, returnDocument: 'after' }
+      ).exec();
+      if (!supplier) {
+        throw new AppError('Supplier not found', HTTP_STATUS.NOT_FOUND);
+      }
+
+      const rows = await SupplierLedger.find(
+        { userId, supplierId: supplier._id, transactionType: 'ADJUSTMENT', referenceNumber: 'OPENING', isDeleted: { $ne: true } },
+        null,
+        opt
+      ).exec();
+      if (rows.length > 1) {
+        throw new AppError(
+          'This supplier has more than one opening balance entry, so it cannot be changed here. Please contact support.',
+          HTTP_STATUS.CONFLICT
+        );
+      }
+
+      const existing = rows[0] || null;
+      const currentIsAdvance = existing ? Number(existing.paidAmount || 0) > 0 && Number(existing.purchaseAmount || 0) === 0 : false;
+      const amount = opening.amount ?? (existing ? roundPaise(Number(existing.purchaseAmount || 0) + Number(existing.paidAmount || 0)) : 0);
+      const isAdvance = opening.type ? opening.type === 'ADVANCE' : currentIsAdvance;
+      const fields = {
+        purchaseAmount: isAdvance ? 0 : amount,
+        paidAmount: isAdvance ? amount : 0,
+        notes: isAdvance ? 'Opening advance with supplier' : 'Opening balance due to supplier',
+      };
+      if (opening.date) fields.date = opening.date;
+
+      if (existing) {
+        await SupplierLedger.updateOne({ _id: existing._id, userId }, { $set: fields }, opt);
+      } else if (amount > 0) {
+        await SupplierLedger.create([{
+          userId,
+          supplierId: supplier._id,
+          transactionType: 'ADJUSTMENT',
+          runningBalance: 0,
+          referenceNumber: 'OPENING',
+          date: opening.date || supplier.createdAt || new Date(),
+          ...fields,
+        }], opt);
+      }
+
+      await this.calculateSupplierBalance(supplier._id, userId, session);
+      return await Supplier.findOne({ _id: supplier._id, userId }, null, opt).exec();
+    }));
   },
 
   async deactivateSupplier(id, userId) {
@@ -351,16 +493,8 @@ export const supplierService = {
         .lean()
         .exec();
 
-      // Ensure 100% deterministic ascending chronological sorting in memory using effective timestamp
-      allLedgerDocs.sort((a, b) => {
-        const timeA = getEffectiveTransactionTimestamp(a).getTime();
-        const timeB = getEffectiveTransactionTimestamp(b).getTime();
-        if (timeA !== timeB) return timeA - timeB;
-        const createdA = new Date(a.createdAt || 0).getTime();
-        const createdB = new Date(b.createdAt || 0).getTime();
-        if (createdA !== createdB) return createdA - createdB;
-        return (a._id?.toString() || '').localeCompare(b._id?.toString() || '');
-      });
+      // Opening balance first, then by date (see compareSupplierLedgerEntries)
+      allLedgerDocs.sort(compareSupplierLedgerEntries);
     } catch (err) {
       logger.error({ err }, 'Error fetching supplier ledger entries');
       allLedgerDocs = [];
@@ -485,6 +619,10 @@ export const supplierService = {
       if (entry.transactionType === 'PAYMENT' && entry.referenceNumber?.startsWith('PAY-PUR-')) {
         return false;
       }
+      // An opening balance changed to zero stays in the ledger (it is edited in place) but is not listed
+      if (entry.transactionType === 'ADJUSTMENT' && !(Number(entry.purchaseAmount) > 0) && !(Number(entry.paidAmount) > 0)) {
+        return false;
+      }
       return true;
     });
 
@@ -500,10 +638,12 @@ export const supplierService = {
     let totalPayments = 0;
     let totalReturns = 0;
     let totalRefunds = 0;
+    let openingPayable = 0;
+    let openingAdvance = 0;
     let purchaseCount = 0;
     let totalItemsPurchased = 0;
-    let overdueAmount = 0;
-    let dueIn30Days = 0;
+    const billsForAging = [];
+    let openingDateForAging = null;
 
     let lastPurchaseDate = null;
     let lastPaymentDate = null;
@@ -511,7 +651,6 @@ export const supplierService = {
     const paymentsList = [];
 
     const now = new Date();
-    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
     // Summary calculation over ALL active entries (not filtered by subtab)
     enrichedEntries.forEach((item) => {
@@ -531,23 +670,23 @@ export const supplierService = {
             totalItemsPurchased += Number(pi.quantity) || 1;
           });
 
-          const pDue = Number(item.purchaseId.dueAmount) || 0;
-          if (pDue > 0) {
-            const pDate = new Date(item.purchaseId.purchaseDate || item.date);
-            if (pDate < thirtyDaysAgo) {
-              overdueAmount += pDue;
-            } else {
-              dueIn30Days += pDue;
-            }
-          }
+          billsForAging.push({
+            date: item.purchaseId.purchaseDate || item.date,
+            open: Number(item.purchaseId.dueAmount) || 0,
+          });
         }
       } else if (item.transactionType === 'RETURN') {
         totalReturns += retAmt;
       } else if (item.transactionType === 'REFUND') {
         totalRefunds += refAmt;
+      } else if (item.transactionType === 'ADJUSTMENT') {
+        // The opening balance is brought forward: never a purchase or a payment
+        openingPayable += pAmt;
+        openingAdvance += pdAmt;
+        if (isSupplierOpeningEntry(item)) openingDateForAging = item.date;
       }
 
-      if (pdAmt > 0 && item.transactionType !== 'RETURN') {
+      if (pdAmt > 0 && item.transactionType !== 'RETURN' && item.transactionType !== 'ADJUSTMENT') {
         totalPayments += pdAmt;
         lastPaymentDate = item.date;
         lastPaymentAmount = pdAmt;
@@ -564,6 +703,12 @@ export const supplierService = {
     });
 
     const closingBalance = normalizeMoney(supplier.outstandingBalance !== undefined ? supplier.outstandingBalance : running);
+    const { overdueAmount, dueIn30Days } = ageSupplierBalance({
+      balance: closingBalance,
+      bills: billsForAging,
+      openingDate: openingDateForAging,
+      now,
+    });
     const avgPurchaseValue = purchaseCount > 0 ? Math.round(grossPurchases / purchaseCount) : 0;
 
     return {
@@ -577,6 +722,8 @@ export const supplierService = {
         netPurchases: normalizeMoney(grossPurchases - totalReturns),
         totalPayments: normalizeMoney(totalPayments),
         totalRefunds: normalizeMoney(totalRefunds),
+        openingPayable: normalizeMoney(openingPayable),
+        openingAdvance: normalizeMoney(openingAdvance),
         closingBalance,
         overdueAmount: normalizeMoney(overdueAmount),
         dueIn30Days: normalizeMoney(dueIn30Days),
@@ -650,15 +797,7 @@ export const supplierService = {
     const opt = session ? { session } : {};
     const ledger = await SupplierLedger.find({ userId, supplierId, isDeleted: { $ne: true } }, null, opt).sort({ date: 1, createdAt: 1, _id: 1 }).exec();
 
-    ledger.sort((a, b) => {
-      const timeA = getEffectiveTransactionTimestamp(a).getTime();
-      const timeB = getEffectiveTransactionTimestamp(b).getTime();
-      if (timeA !== timeB) return timeA - timeB;
-      const createdA = new Date(a.createdAt || 0).getTime();
-      const createdB = new Date(b.createdAt || 0).getTime();
-      if (createdA !== createdB) return createdA - createdB;
-      return (a._id?.toString() || '').localeCompare(b._id?.toString() || '');
-    });
+    ledger.sort(compareSupplierLedgerEntries);
 
     let balance = 0;
     const bulkOps = [];

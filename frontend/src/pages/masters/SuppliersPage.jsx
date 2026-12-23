@@ -28,6 +28,15 @@ const supplierSchema = z.object({
   openingBalanceType: z.enum(['DUE', 'ADVANCE']).optional(),
 });
 
+/** The supplier's current opening balance as form values (from the list totals). */
+function supplierOpeningForm(sup = {}) {
+  const advance = Number(sup.openingAdvance || 0);
+  const payable = Number(sup.openingPayable || 0);
+  return advance > 0 && !(payable > 0)
+    ? { openingBalance: String(advance), openingBalanceType: 'ADVANCE' }
+    : { openingBalance: payable > 0 ? String(payable) : '', openingBalanceType: 'DUE' };
+}
+
 export default function SuppliersPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -148,7 +157,7 @@ export default function SuppliersPage() {
   const handleOpenAdd = () => {
     setEditingSupplier(null);
     setApiError(null);
-    reset({ name: '', contactPerson: '', mobile: '', gstin: '', address: '' });
+    reset({ name: '', contactPerson: '', mobile: '', gstin: '', address: '', openingBalance: '', openingBalanceType: 'DUE' });
     setIsDrawerOpen(true);
   };
 
@@ -162,6 +171,7 @@ export default function SuppliersPage() {
       mobile: sup.mobile || '',
       gstin: sup.gstin || '',
       address: sup.address || '',
+      ...supplierOpeningForm(sup),
     });
     setIsDrawerOpen(true);
   };
@@ -169,9 +179,19 @@ export default function SuppliersPage() {
   const onSubmitForm = (formData) => {
     setApiError(null);
     if (editingSupplier) {
-      // The opening balance is set once, when the supplier is created
-      const { openingBalance: _ob, openingBalanceType: _obt, ...details } = formData;
-      updateMutation.mutate({ id: editingSupplier._id, ...details });
+      // The opening balance is sent only when it changed; the server updates the supplier's single
+      // opening entry in place (it never adds a second one)
+      const { openingBalance, openingBalanceType, ...details } = formData;
+      const before = supplierOpeningForm(editingSupplier);
+      const amount = Number(openingBalance || 0);
+      const type = openingBalanceType === 'ADVANCE' ? 'ADVANCE' : 'DUE';
+      const openingChanged = Math.round(amount * 100) !== Math.round(Number(before.openingBalance || 0) * 100)
+        || (amount > 0 && type !== before.openingBalanceType);
+      updateMutation.mutate({
+        id: editingSupplier._id,
+        ...details,
+        ...(openingChanged ? { openingBalance: amount, openingBalanceType: type } : {}),
+      });
     } else {
       createMutation.mutate(formData);
     }
@@ -496,7 +516,7 @@ export default function SuppliersPage() {
             />
           </div>
 
-          {!editingSupplier && (
+          {(
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
                 <label className="font-medium text-gray-700 block">Opening Balance (₹)</label>

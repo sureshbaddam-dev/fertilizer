@@ -270,6 +270,8 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
   const defaultGstRate = Number(shopSettingsData?.defaultGst ?? 0);
   const gstType = shopSettingsData?.gstType || 'CGST_SGST';
   const pricesIncludeGst = shopSettingsData?.pricesIncludeGst === true;
+  const shopGstin = String(shopSettingsData?.gstNumber || shopSettingsData?.gstin || '').trim();
+  const shopState = String(shopSettingsData?.state || '').trim();
 
   const [billKeyTracker] = useState(createBillKeyTracker);
 
@@ -357,6 +359,7 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
           discount: discVal,
           discountType: discType,
           gstRate: itemGstRate,
+          productGstRate: product.gstRate,
           hsnCode: itemHsn,
         },
       ];
@@ -768,7 +771,8 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
           const bPrice = Number(batch.sellingPrice || item.price || 0);
           const bDisc = isConfigured(batch.discount) ? Number(batch.discount) : (isConfigured(item.discVal) ? Number(item.discVal) : 0);
           const bDiscType = batch.discountType || item.discType || 'Percentage';
-          const bGst = isConfigured(batch.gstRate) ? Number(batch.gstRate) : (isConfigured(item.gstRate) ? Number(item.gstRate) : 0);
+          // Same rule as the server: the batch's own rate, else the product's
+          const bGst = resolveEffectiveGstRate(batch, { gstRate: isConfigured(item.productGstRate) ? item.productGstRate : item.gstRate });
           const bHsn = batch.hsnCode || item.hsnCode || '';
 
           batchGroups.push({
@@ -797,7 +801,9 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
         }
 
         const distinctPrices = new Set(batchGroups.map((g) => g.price));
-        if (distinctPrices.size <= 1) {
+        // Batches with different GST rates are billed as separate lines, each at its own rate (as the server does)
+        const distinctGst = new Set(batchGroups.map((g) => Number(g.gstRate)));
+        if (distinctPrices.size <= 1 && (!isGstEnabled || distinctGst.size <= 1)) {
           expanded.push(item);
         } else {
           batchGroups.forEach((group, idx) => {
@@ -814,7 +820,9 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
               hsnCode: group.hsnCode,
               isFifoSplit: true,
               fifoSplitNotice: idx > 0
-                ? `Taken from next batch at ₹${group.price} (Previous batch contained ${batchGroups[0].qty} ${item.unit}s @ ₹${batchGroups[0].price})`
+                ? (distinctPrices.size > 1
+                  ? `Taken from next batch at ₹${group.price} (Previous batch contained ${batchGroups[0].qty} ${item.unit}s @ ₹${batchGroups[0].price})`
+                  : `Next batch: ${group.gstRate}% GST`)
                 : undefined,
             });
           });
@@ -856,7 +864,7 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
         lineTotal: q * effectivePrice,
       };
     });
-  }, [items, activeFifoPreview]);
+  }, [items, activeFifoPreview, isGstEnabled]);
 
   // Unified Invoice Calculations via Authoritative Pricing Engine
   const invoiceCalculation = useMemo(() => {
@@ -871,6 +879,21 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
       pricesIncludeGst,
     });
   }, [displayItems, manualDiscountValue, manualDiscountType, shopDiscountData, isGstEnabled, gstType, defaultGstRate, pricesIncludeGst]);
+
+  // A GST bill should carry the shop's GSTIN and state and each product's HSN code. These are
+  // warnings only: the bill can still be saved, and the figures are not affected.
+  const gstSetupWarnings = useMemo(() => {
+    const charged = invoiceCalculation.items?.some((it) => Number(it.gstRate) > 0);
+    if (!isGstEnabled || !charged) return [];
+    const warnings = [];
+    if (!shopGstin) warnings.push('Shop GSTIN is missing. Add it in Settings > Shop Profile.');
+    if (!shopState && !/^\d{2}/.test(shopGstin)) warnings.push('Shop state is missing, so the place of supply cannot be shown.');
+    const noHsn = [...new Set((invoiceCalculation.items || [])
+      .filter((it) => Number(it.gstRate) > 0 && !String(it.hsnCode || '').trim())
+      .map((it) => it.name || 'Product'))];
+    if (noHsn.length) warnings.push(`HSN code missing for: ${noHsn.join(', ')}. Add it to the product.`);
+    return warnings;
+  }, [invoiceCalculation.items, isGstEnabled, shopGstin, shopState]);
 
   const subtotal = invoiceCalculation.grossSubtotal;
   const productDiscountTotal = invoiceCalculation.productDiscountTotal;
@@ -1343,9 +1366,13 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
         monthLabel: monthlyData.monthLabel,
         invoiceNumber: savedInvoice.invoiceNumber,
         newPurchases: Number(savedInvoice.grandTotal ?? savedInvoice.totalAmount ?? grandTotal),
+        openingBalance: monthlyData.openingBalance,
         totalPurchases: monthlyData.newPurchases,
         payments: monthlyData.payments,
+        returns: monthlyData.returns,
+        refunds: monthlyData.refunds,
         due: monthlyData.closingDue,
+        advance: monthlyData.closingAdvance,
         shopSettings,
         isFromBillDrawer: true,
       });
@@ -1935,6 +1962,13 @@ export default function BillingDrawer({ isOpen, onOpen, onClose, quickAddedProdu
                 + ₹ {formatAmount(gstCalculation.gstAmount)}
               </span>
             </div>
+            {gstSetupWarnings.length > 0 && (
+              <div className="text-[10px] text-amber-700 font-medium space-y-0.5" role="status">
+                {gstSetupWarnings.map((w) => (
+                  <p key={w}>⚠ {w}</p>
+                ))}
+              </div>
+            )}
             {invoiceCalculation.roundOff !== 0 && (
               <div className="flex justify-between text-xs font-semibold text-slate-500 pt-0.5">
                 <span>Round Off</span>

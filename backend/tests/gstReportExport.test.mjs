@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { connectTestDb, closeTestDb } from './helpers/testEnv.mjs';
-import { createShop } from './helpers/fixtures.mjs';
+import { createShop, setProductGst } from './helpers/fixtures.mjs';
 import { startServer } from './helpers/http.mjs';
 import { buildGstReportDocument, plainAmount, rupees, gstPdfFileName } from '../../frontend/src/utils/gstReportDocument.js';
 import { createGstReportPdf } from '../../frontend/src/utils/gstReportPdf.js';
@@ -28,10 +28,13 @@ before(async () => {
   const buy = async (product, line, extra = {}) => (await purchaseService.createPurchase({
     supplierId: shop.supplier._id, ...extra, items: [{ productId: product._id, sellingPrice: 150, ...line }],
   }, shop.userId)).purchase;
-  const sell = (product, qty, price, gstRate) => shop.sell(product, qty, {
-    items: [{ productId: String(product._id), qty, price, gstRate }],
-    paidAmount: Math.round(qty * price * (1 + gstRate / 100)),
-  });
+  const sell = async (product, qty, price, gstRate) => {
+    await setProductGst(product, gstRate);
+    return shop.sell(product, qty, {
+      items: [{ productId: String(product._id), qty, price, gstRate }],
+      paidAmount: Math.round(qty * price * (1 + gstRate / 100)),
+    });
+  };
   const localBuy = await buy(p, { quantity: 20, purchaseRate: 100, purchaseGstRate: 18 });
   const igstBuy = await buy(q, { quantity: 10, purchaseRate: 200, purchaseGstRate: 5 }, { gstType: 'IGST' });
   const localBill = await sell(p, 2, 1000, 18);

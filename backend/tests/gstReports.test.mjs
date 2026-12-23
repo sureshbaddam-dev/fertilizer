@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { connectTestDb, closeTestDb, mongoose } from './helpers/testEnv.mjs';
-import { createShop } from './helpers/fixtures.mjs';
+import { createShop, setProductGst } from './helpers/fixtures.mjs';
 import { startServer } from './helpers/http.mjs';
 
 const { purchaseService } = await import('../src/modules/purchases/services/purchase.service.js');
@@ -23,10 +23,13 @@ const heads = (row) => [row.taxableAmount, row.cgst, row.sgst, row.igst, row.tot
 const buy = async (shop, product, line, extra = {}) => (await purchaseService.createPurchase({
   supplierId: shop.supplier._id, ...extra, items: [{ productId: product._id, sellingPrice: 150, ...line }],
 }, shop.userId)).purchase;
-const sell = (shop, product, qty, price, gstRate) => shop.sell(product, qty, {
-  items: [{ productId: String(product._id), qty, price, gstRate }],
-  paidAmount: Math.round(qty * price * (1 + gstRate / 100)),
-});
+const sell = async (shop, product, qty, price, gstRate) => {
+  await setProductGst(product, gstRate);
+  return shop.sell(product, qty, {
+    items: [{ productId: String(product._id), qty, price, gstRate }],
+    paidAmount: Math.round(qty * price * (1 + gstRate / 100)),
+  });
+};
 const setShopGstType = async (shop, gstType) => {
   await shopSettingsService.updateSettings(shop.userId, { gstType });
   await invalidateShopSettingsCache(shop.userId);

@@ -113,7 +113,7 @@ test('logout records: the TTL index is declared, reported missing by db:indexes:
 
 test('a saved invoice keeps its GST mode: changing the shop setting affects new bills only', async () => {
   const shop = await createShop('SavedMode');
-  const p = await shop.product('Seeds');
+  const p = await shop.product('Seeds', { gstRate: 18 });
   await shop.buy(p, 20);
   const line = { productId: String(p._id), qty: 1, price: 1180, gstRate: 18 };
   const oldBill = await shop.sell(p, 1, { items: [line], paidAmount: 1392 });

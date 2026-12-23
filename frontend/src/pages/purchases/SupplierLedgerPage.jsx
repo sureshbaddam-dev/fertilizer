@@ -26,6 +26,17 @@ import PaymentDetailsModal from '../../components/purchases/PaymentDetailsModal'
 import QuickAddSupplierDrawer from '../../components/purchases/QuickAddSupplierDrawer';
 import TransactionDetailsModal from '../../components/purchases/TransactionDetailsModal';
 import { toast } from '../../contexts/ToastContext';
+import { formatAmount } from '../../utils/money';
+
+/** The supplier's opening balance row (ADJUSTMENT): payable to the supplier, or an advance with them. */
+const supplierOpening = (row) => {
+  if (row?.transactionType !== 'ADJUSTMENT') return null;
+  const payable = Number(row.purchaseAmount || 0);
+  const advance = Number(row.paidAmount || 0);
+  return advance > 0 && !(payable > 0)
+    ? { label: 'Opening Advance', payable: 0, advance }
+    : { label: 'Opening Payable', payable, advance: 0 };
+};
 
 export default function SupplierLedgerPage() {
   const navigate = useNavigate();
@@ -342,7 +353,7 @@ export default function SupplierLedgerPage() {
         <div className="bg-amber-50/40 border border-amber-100/80 rounded-2xl p-3.5 space-y-1">
           <span className="text-xs font-medium text-amber-800 block">Gross Purchases</span>
           <span className="text-lg font-bold text-amber-900 font-mono block whitespace-nowrap">
-            ₹ {Math.round(summary.grossPurchases ?? summary.totalPurchases ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            ₹ {formatAmount(summary.grossPurchases ?? summary.totalPurchases ?? 0)}
           </span>
           <span className="text-[10px] text-gray-400 font-normal block">Total Invoiced</span>
         </div>
@@ -351,7 +362,7 @@ export default function SupplierLedgerPage() {
         <div className="bg-rose-50/50 border border-rose-100 rounded-2xl p-3.5 space-y-1">
           <span className="text-xs font-medium text-rose-800 block">Purchase Returns</span>
           <span className="text-lg font-bold text-rose-900 font-mono block whitespace-nowrap">
-            ₹ {Math.round(summary.purchaseReturns || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            ₹ {formatAmount(summary.purchaseReturns || 0)}
           </span>
           <span className="text-[10px] text-gray-400 font-normal block">Returns Value</span>
         </div>
@@ -360,7 +371,7 @@ export default function SupplierLedgerPage() {
         <div className="bg-emerald-50/40 border border-emerald-100 rounded-2xl p-3.5 space-y-1">
           <span className="text-xs font-medium text-[#047857] block">Net Purchases</span>
           <span className="text-lg font-bold text-[#047857] font-mono block whitespace-nowrap">
-            ₹ {Math.round(summary.netPurchases ?? ((summary.grossPurchases ?? summary.totalPurchases ?? 0) - (summary.purchaseReturns || 0))).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            ₹ {formatAmount(summary.netPurchases ?? ((summary.grossPurchases ?? summary.totalPurchases ?? 0) - (summary.purchaseReturns || 0)))}
           </span>
           <span className="text-[10px] text-gray-400 font-normal block">Gross - Returns</span>
         </div>
@@ -369,7 +380,7 @@ export default function SupplierLedgerPage() {
         <div className="bg-sky-50/50 border border-sky-100 rounded-2xl p-3.5 space-y-1">
           <span className="text-xs font-medium text-sky-800 block">Total Payments</span>
           <span className="text-lg font-bold text-sky-900 font-mono block whitespace-nowrap">
-            ₹ {Math.round(summary.totalPayments || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            ₹ {formatAmount(summary.totalPayments || 0)}
           </span>
           <span className="text-[10px] text-gray-400 font-normal block">Paid to Supplier</span>
         </div>
@@ -381,10 +392,16 @@ export default function SupplierLedgerPage() {
           </span>
           <span className={`text-lg font-bold font-mono block whitespace-nowrap ${isAdvance ? 'text-[#047857]' : 'text-red-600'}`}>
             {isAdvance
-              ? `-₹ ${Math.round(Math.abs(summary.closingBalance || 0)).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
-              : `₹ ${Math.round(summary.closingBalance || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`}
+              ? `-₹ ${formatAmount(Math.abs(summary.closingBalance || 0))}`
+              : `₹ ${formatAmount(summary.closingBalance || 0)}`}
           </span>
-          <span className="text-[10px] text-gray-400 font-normal block">Current Ledger Balance</span>
+          <span className="text-[10px] text-gray-400 font-normal block">
+            {Number(summary.openingPayable || 0) > 0
+              ? `Includes opening payable ₹ ${formatAmount(summary.openingPayable)}`
+              : Number(summary.openingAdvance || 0) > 0
+              ? `Includes opening advance ₹ ${formatAmount(summary.openingAdvance)}`
+              : 'Current Ledger Balance'}
+          </span>
         </div>
       </div>
 
@@ -492,7 +509,8 @@ export default function SupplierLedgerPage() {
                       const isPayment = row.transactionType === 'PAYMENT';
                       const isReturn = row.transactionType === 'RETURN';
                       const isRefund = row.transactionType === 'REFUND';
-                      const isOpening = row.transactionType === 'ADJUSTMENT' || row.notes?.includes('Opening');
+                      const opening = supplierOpening(row);
+                      const isOpening = Boolean(opening);
 
                       const purchaseAmt = isPurchase ? (row.purchaseAmount || row.purchaseId?.totalInvoiceAmount || 0) : 0;
                       const advanceUsed = isPurchase ? Number(row.advanceUsed || row.purchaseId?.advanceUsed || 0) : 0;
@@ -546,7 +564,7 @@ export default function SupplierLedgerPage() {
                             )}
                             {isOpening && (
                               <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-[11px] font-semibold bg-[#FFEDD5] text-[#C2410C]">
-                                Adjustment
+                                {opening.label}
                               </span>
                             )}
                           </td>
@@ -561,6 +579,8 @@ export default function SupplierLedgerPage() {
                               <span>1 Item</span>
                             ) : isPayment ? (
                               <span>Payment</span>
+                            ) : isOpening ? (
+                              <span>Opening balance (brought forward)</span>
                             ) : (
                               <span>Adjustment</span>
                             )}
@@ -569,11 +589,13 @@ export default function SupplierLedgerPage() {
                           {/* Amount Column */}
                           <td className="py-3.5 px-3.5 text-center align-middle font-mono font-bold text-gray-900 whitespace-nowrap">
                             {isPurchase && purchaseAmt > 0
-                              ? `₹ ${Math.round(purchaseAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(purchaseAmt)}`
                               : isReturn && returnAmt > 0
-                              ? `₹ ${Math.round(returnAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(returnAmt)}`
                               : isRefund && refundAmt > 0
-                              ? `₹ ${Math.round(refundAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(refundAmt)}`
+                              : isOpening && opening.payable > 0
+                              ? `₹ ${formatAmount(opening.payable)}`
                               : '—'}
                           </td>
 
@@ -582,15 +604,15 @@ export default function SupplierLedgerPage() {
                             {isPurchase ? (
                               advanceUsed > 0 && paymentAmt > 0 ? (
                                 <span className="text-[#047857]">
-                                  ₹ {Math.round(paymentAmt).toLocaleString('en-IN')} + ₹ {Math.round(advanceUsed).toLocaleString('en-IN')} Advance
+                                  ₹ {formatAmount(paymentAmt)} + ₹ {formatAmount(advanceUsed)} Advance
                                 </span>
                               ) : advanceUsed > 0 ? (
                                 <span className="text-[#047857]">
-                                  ₹ {Math.round(advanceUsed).toLocaleString('en-IN')} Advance
+                                  ₹ {formatAmount(advanceUsed)} Advance
                                 </span>
                               ) : paymentAmt > 0 ? (
                                 <span className="text-[#047857]">
-                                  ₹ {Math.round(paymentAmt).toLocaleString('en-IN')}
+                                  ₹ {formatAmount(paymentAmt)}
                                 </span>
                               ) : (
                                 <span className="text-gray-400 font-normal">—</span>
@@ -598,24 +620,32 @@ export default function SupplierLedgerPage() {
                             ) : isReturn ? (
                               Number(row.refundAmount || 0) >= returnAmt && returnAmt > 0 ? (
                                 <span className="text-sky-700">
-                                  ₹ {Math.round(returnAmt).toLocaleString('en-IN')} Refund
+                                  ₹ {formatAmount(returnAmt)} Refund
                                 </span>
                               ) : Number(row.refundAmount || 0) > 0 ? (
                                 <span className="text-purple-700">
-                                  ₹ {Math.round(row.refundAmount).toLocaleString('en-IN')} Refund + ₹ {Math.round(returnAmt - Number(row.refundAmount)).toLocaleString('en-IN')} Credit
+                                  ₹ {formatAmount(row.refundAmount)} Refund + ₹ {formatAmount(returnAmt - Number(row.refundAmount))} Credit
                                 </span>
                               ) : (
                                 <span className="text-purple-700">
-                                  ₹ {Math.round(returnAmt).toLocaleString('en-IN')} Supplier Credit
+                                  ₹ {formatAmount(returnAmt)} Supplier Credit
                                 </span>
                               )
                             ) : isRefund ? (
                               <span className="text-sky-700">
-                                -₹ {Math.round(refundAmt).toLocaleString('en-IN')} Received
+                                -₹ {formatAmount(refundAmt)} Received
                               </span>
+                            ) : isOpening ? (
+                              opening.advance > 0 ? (
+                                <span className="text-[#047857]">
+                                  ₹ {formatAmount(opening.advance)} Advance
+                                </span>
+                              ) : (
+                                <span className="text-gray-400 font-normal">—</span>
+                              )
                             ) : paymentAmt > 0 ? (
                               <span className="text-[#047857]">
-                                ₹ {Math.round(paymentAmt).toLocaleString('en-IN')}
+                                ₹ {formatAmount(paymentAmt)}
                               </span>
                             ) : (
                               <span className="text-gray-400 font-normal">—</span>
@@ -625,8 +655,8 @@ export default function SupplierLedgerPage() {
                           {/* Running Balance */}
                           <td className="py-3.5 px-3.5 text-center align-middle font-mono font-bold text-gray-900 whitespace-nowrap">
                             {runningBal < 0
-                              ? `₹ ${Math.abs(Math.round(runningBal)).toLocaleString('en-IN')} Advance`
-                              : `₹ ${Math.round(runningBal).toLocaleString('en-IN')}`}
+                              ? `₹ ${formatAmount(Math.abs(runningBal))} Advance`
+                              : `₹ ${formatAmount(runningBal)}`}
                           </td>
 
                           {/* Status Badge */}
@@ -652,6 +682,11 @@ export default function SupplierLedgerPage() {
                             ) : isPayment ? (
                               <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-[#DCFCE7] text-[#15803D]">
                                 Success
+                              </span>
+                            ) : isOpening ? (
+                              // The opening balance is brought forward, not a bill: it is never shown as paid
+                              <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 text-gray-700 border border-gray-200">
+                                {opening.advance > 0 ? 'Opening Advance' : 'Opening Due'}
                               </span>
                             ) : dueAmt <= 0 ? (
                               <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-[#DCFCE7] text-[#15803D]">
@@ -699,7 +734,8 @@ export default function SupplierLedgerPage() {
                   const isPayment = row.transactionType === 'PAYMENT';
                   const isReturn = row.transactionType === 'RETURN';
                   const isRefund = row.transactionType === 'REFUND';
-                  const isOpening = row.transactionType === 'ADJUSTMENT' || row.notes?.includes('Opening');
+                  const opening = supplierOpening(row);
+                  const isOpening = Boolean(opening);
 
                   const purchaseAmt = isPurchase ? (row.purchaseAmount || row.purchaseId?.totalInvoiceAmount || 0) : 0;
                   const returnAmt = isReturn ? (row.returnAmount || row.returnValue || 0) : 0;
@@ -729,6 +765,8 @@ export default function SupplierLedgerPage() {
                     ? `${row.referenceNumber || 'Supplier Refund'} (${row.paymentMode || 'Cash'})`
                     : isPayment
                     ? getPaymentMethodLabel(row.notes, row.paymentMode)
+                    : isOpening
+                    ? 'Opening balance (brought forward)'
                     : row.notes || 'Adjustment';
 
                   return (
@@ -767,7 +805,7 @@ export default function SupplierLedgerPage() {
                           )}
                           {isOpening && (
                             <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-[#FFEDD5] text-[#C2410C]">
-                              Adjustment
+                              {opening.label}
                             </span>
                           )}
                         </div>
@@ -791,11 +829,13 @@ export default function SupplierLedgerPage() {
                           <span className="text-[9px] text-gray-400 font-semibold block uppercase">Amount</span>
                           <span className="text-xs font-black text-gray-900 block">
                             {purchaseAmt > 0
-                              ? `₹ ${Math.round(purchaseAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(purchaseAmt)}`
                               : returnAmt > 0
-                              ? `₹ ${Math.round(returnAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(returnAmt)}`
                               : refundAmt > 0
-                              ? `₹ ${Math.round(refundAmt).toLocaleString('en-IN')}`
+                              ? `₹ ${formatAmount(refundAmt)}`
+                              : isOpening && opening.payable > 0
+                              ? `₹ ${formatAmount(opening.payable)}`
                               : '—'}
                           </span>
                         </div>
@@ -804,13 +844,13 @@ export default function SupplierLedgerPage() {
                             {isReturn ? 'Credit' : isRefund ? 'Refund' : 'Payment'}
                           </span>
                           <span className={`text-xs font-black block ${isReturn ? 'text-purple-700' : isRefund ? 'text-sky-700' : 'text-[#047857]'}`}>
-                            {isReturn ? `₹ ${Math.round(returnAmt).toLocaleString('en-IN')}` : isRefund ? `-₹ ${Math.round(refundAmt).toLocaleString('en-IN')}` : paymentAmt > 0 ? `₹ ${Math.round(paymentAmt).toLocaleString('en-IN')}` : '—'}
+                            {isReturn ? `₹ ${formatAmount(returnAmt)}` : isRefund ? `-₹ ${formatAmount(refundAmt)}` : isOpening ? (opening.advance > 0 ? `₹ ${formatAmount(opening.advance)} Advance` : '—') : paymentAmt > 0 ? `₹ ${formatAmount(paymentAmt)}` : '—'}
                           </span>
                         </div>
                         <div>
                           <span className="text-[9px] text-purple-600 font-semibold block uppercase">Balance</span>
                           <span className="text-xs font-black text-gray-900 block">
-                            {runningBal < 0 ? `-₹ ${Math.abs(Math.round(runningBal)).toLocaleString('en-IN')}` : `₹ ${Math.round(runningBal).toLocaleString('en-IN')}`}
+                            {runningBal < 0 ? `₹ ${formatAmount(Math.abs(runningBal))} Advance` : `₹ ${formatAmount(runningBal)}`}
                           </span>
                         </div>
                       </div>
@@ -863,21 +903,21 @@ export default function SupplierLedgerPage() {
               <div className="flex items-center justify-between text-gray-600">
                 <span>Current Due</span>
                 <span className="font-bold text-red-600 font-mono text-sm whitespace-nowrap">
-                  ₹ {summary.closingBalance > 0 ? Math.round(summary.closingBalance).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) : '0'}
+                  ₹ {summary.closingBalance > 0 ? formatAmount(summary.closingBalance) : '0'}
                 </span>
               </div>
 
               <div className="flex items-center justify-between text-gray-600">
                 <span>Overdue (&gt; 30 Days)</span>
                 <span className="font-bold text-red-600 font-mono whitespace-nowrap">
-                  ₹ {summary.overdueAmount ? Math.round(summary.overdueAmount).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) : '0'}
+                  ₹ {summary.overdueAmount ? formatAmount(summary.overdueAmount) : '0'}
                 </span>
               </div>
 
               <div className="flex items-center justify-between text-gray-600">
                 <span>Due in 30 Days</span>
                 <span className="font-bold text-amber-600 font-mono whitespace-nowrap">
-                  ₹ {summary.dueIn30Days ? Math.round(summary.dueIn30Days).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) : '0'}
+                  ₹ {summary.dueIn30Days ? formatAmount(summary.dueIn30Days) : '0'}
                 </span>
               </div>
             </div>
@@ -911,7 +951,7 @@ export default function SupplierLedgerPage() {
                       </div>
                       <div className="text-right whitespace-nowrap shrink-0">
                         <span className="font-bold text-[#047857] font-mono text-xs whitespace-nowrap">
-                          ₹ {Math.round(p.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                          ₹ {formatAmount(p.amount || 0)}
                         </span>
                         <span className="text-[10px] text-gray-500 font-medium ml-1.5 whitespace-nowrap">Payment</span>
                       </div>
@@ -932,7 +972,7 @@ export default function SupplierLedgerPage() {
               <div className="flex justify-between text-gray-600">
                 <span>Total Purchases</span>
                 <span className="font-bold text-gray-900 font-mono whitespace-nowrap">
-                  ₹ {Math.round(summary.totalPurchases || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                  ₹ {formatAmount(summary.totalPurchases || 0)}
                 </span>
               </div>
               <div className="flex justify-between text-gray-600">
@@ -948,7 +988,7 @@ export default function SupplierLedgerPage() {
               <div className="flex justify-between text-gray-600">
                 <span>Average Purchase Value</span>
                 <span className="font-bold text-gray-900 font-mono whitespace-nowrap">
-                  ₹ {Math.round(summary.avgPurchaseValue || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                  ₹ {formatAmount(summary.avgPurchaseValue || 0)}
                 </span>
               </div>
             </div>
@@ -1473,26 +1513,32 @@ export default function SupplierLedgerPage() {
               ACCOUNT SUMMARY
             </h3>
             <div className="space-y-0.5">
+              {(Number(summary.openingPayable || 0) > 0 || Number(summary.openingAdvance || 0) > 0) && (
+                <div className="flex justify-between font-medium">
+                  <span>{Number(summary.openingAdvance || 0) > 0 ? 'Opening Advance:' : 'Opening Payable:'}</span>
+                  <span className="font-mono font-bold">₹ {formatAmount(Number(summary.openingAdvance || 0) > 0 ? summary.openingAdvance : summary.openingPayable)}</span>
+                </div>
+              )}
               <div className="flex justify-between font-medium">
                 <span>Gross Purchases:</span>
-                <span className="font-mono font-bold">₹ {Math.round(summary.grossPurchases || summary.totalPurchases || 0).toLocaleString('en-IN')}</span>
+                <span className="font-mono font-bold">₹ {formatAmount(summary.grossPurchases || summary.totalPurchases || 0)}</span>
               </div>
               <div className="flex justify-between font-medium text-rose-700">
                 <span>Purchase Returns:</span>
-                <span className="font-mono font-bold">₹ {Math.round(summary.purchaseReturns || 0).toLocaleString('en-IN')}</span>
+                <span className="font-mono font-bold">₹ {formatAmount(summary.purchaseReturns || 0)}</span>
               </div>
               <div className="flex justify-between font-medium">
                 <span>Net Purchases:</span>
-                <span className="font-mono font-bold">₹ {Math.round(summary.netPurchases || ((summary.grossPurchases || summary.totalPurchases || 0) - (summary.purchaseReturns || 0))).toLocaleString('en-IN')}</span>
+                <span className="font-mono font-bold">₹ {formatAmount(summary.netPurchases || ((summary.grossPurchases || summary.totalPurchases || 0) - (summary.purchaseReturns || 0)))}</span>
               </div>
               <div className="flex justify-between font-medium text-[#047857]">
                 <span>Total Payments:</span>
-                <span className="font-mono font-bold">₹ {Math.round(summary.totalPayments || 0).toLocaleString('en-IN')}</span>
+                <span className="font-mono font-bold">₹ {formatAmount(summary.totalPayments || 0)}</span>
               </div>
               <div className={`flex justify-between font-bold border-t border-slate-300 pt-1 mt-1 text-[11.5px] ${summary.closingBalance < 0 ? 'text-[#047857]' : summary.closingBalance > 0 ? 'text-[#dc2626]' : 'text-gray-900'}`}>
                 <span>Current Balance:</span>
                 <span className="font-mono font-extrabold">
-                  ₹ {Math.round(Math.abs(summary.closingBalance || 0)).toLocaleString('en-IN')} {summary.closingBalance < 0 ? '(Advance)' : summary.closingBalance > 0 ? '(Payable)' : ''}
+                  ₹ {formatAmount(Math.abs(summary.closingBalance || 0))} {summary.closingBalance < 0 ? '(Advance)' : summary.closingBalance > 0 ? '(Payable)' : ''}
                 </span>
               </div>
             </div>
@@ -1536,6 +1582,7 @@ export default function SupplierLedgerPage() {
                 const isPayment = row.transactionType === 'PAYMENT';
                 const isReturn = row.transactionType === 'RETURN';
                 const isRefund = row.transactionType === 'REFUND';
+                const opening = supplierOpening(row);
 
                 const purchaseAmt = isPurchase ? (row.purchaseAmount || row.purchaseId?.totalInvoiceAmount || 0) : 0;
                 const returnAmt = isReturn ? (row.returnAmount || row.returnValue || 0) : 0;
@@ -1547,7 +1594,7 @@ export default function SupplierLedgerPage() {
                 const purchaseItemsCount = row.purchaseId?.items?.length || row.itemsCount || 1;
                 const returnItemsCount = row.returnId?.quantity || 1;
 
-                const typeLabel = isPurchase ? 'Purchase' : isReturn ? 'Return' : isRefund ? 'Refund' : isPayment ? 'Payment' : 'Adjustment';
+                const typeLabel = isPurchase ? 'Purchase' : isReturn ? 'Return' : isRefund ? 'Refund' : isPayment ? 'Payment' : opening ? opening.label : 'Adjustment';
 
                 const detailsLabel = isPurchase
                   ? `${purchaseItemsCount} Item${purchaseItemsCount > 1 ? 's' : ''}`
@@ -1557,6 +1604,8 @@ export default function SupplierLedgerPage() {
                   ? 'Supplier Refund'
                   : isPayment
                   ? (row.paymentMode ? `${row.paymentMode} Payment` : 'Payment')
+                  : opening
+                  ? 'Opening balance (brought forward)'
                   : (row.notes || 'Adjustment');
 
                 return (
@@ -1576,26 +1625,28 @@ export default function SupplierLedgerPage() {
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-semibold">
                       {isPurchase && purchaseAmt > 0
-                        ? `₹ ${Math.round(purchaseAmt).toLocaleString('en-IN')}`
+                        ? `₹ ${formatAmount(purchaseAmt)}`
                         : isReturn && returnAmt > 0
-                        ? `₹ ${Math.round(returnAmt).toLocaleString('en-IN')}`
+                        ? `₹ ${formatAmount(returnAmt)}`
                         : isRefund && refundAmt > 0
-                        ? `₹ ${Math.round(refundAmt).toLocaleString('en-IN')}`
+                        ? `₹ ${formatAmount(refundAmt)}`
+                        : opening && opening.payable > 0
+                        ? `₹ ${formatAmount(opening.payable)}`
                         : '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-semibold">
                       {isPurchase ? (
                         advanceUsed > 0 && paymentAmt > 0 ? (
                           <span className="text-[#047857]">
-                            ₹ {Math.round(paymentAmt).toLocaleString('en-IN')} + ₹ {Math.round(advanceUsed).toLocaleString('en-IN')} Advance
+                            ₹ {formatAmount(paymentAmt)} + ₹ {formatAmount(advanceUsed)} Advance
                           </span>
                         ) : advanceUsed > 0 ? (
                           <span className="text-[#047857]">
-                            ₹ {Math.round(advanceUsed).toLocaleString('en-IN')} Advance
+                            ₹ {formatAmount(advanceUsed)} Advance
                           </span>
                         ) : paymentAmt > 0 ? (
                           <span className="text-[#047857]">
-                            ₹ {Math.round(paymentAmt).toLocaleString('en-IN')}
+                            ₹ {formatAmount(paymentAmt)}
                           </span>
                         ) : (
                           <span className="text-gray-400 font-normal">—</span>
@@ -1603,24 +1654,30 @@ export default function SupplierLedgerPage() {
                       ) : isReturn ? (
                         Number(row.refundAmount || 0) >= returnAmt && returnAmt > 0 ? (
                           <span className="text-sky-700">
-                            ₹ {Math.round(returnAmt).toLocaleString('en-IN')} Refund
+                            ₹ {formatAmount(returnAmt)} Refund
                           </span>
                         ) : Number(row.refundAmount || 0) > 0 ? (
                           <span className="text-purple-700">
-                            ₹ {Math.round(row.refundAmount).toLocaleString('en-IN')} Refund + ₹ {Math.round(returnAmt - Number(row.refundAmount)).toLocaleString('en-IN')} Credit
+                            ₹ {formatAmount(row.refundAmount)} Refund + ₹ {formatAmount(returnAmt - Number(row.refundAmount))} Credit
                           </span>
                         ) : (
                           <span className="text-purple-700">
-                            ₹ {Math.round(returnAmt).toLocaleString('en-IN')} Supplier Credit
+                            ₹ {formatAmount(returnAmt)} Supplier Credit
                           </span>
                         )
                       ) : isRefund ? (
                         <span className="text-sky-700">
-                          -₹ {Math.round(refundAmt).toLocaleString('en-IN')} Received
+                          -₹ {formatAmount(refundAmt)} Received
                         </span>
+                      ) : opening ? (
+                        opening.advance > 0 ? (
+                          <span className="text-[#047857]">₹ {formatAmount(opening.advance)} Advance</span>
+                        ) : (
+                          <span className="text-gray-400 font-normal">—</span>
+                        )
                       ) : paymentAmt > 0 ? (
                         <span className="text-[#047857]">
-                          ₹ {Math.round(paymentAmt).toLocaleString('en-IN')}
+                          ₹ {formatAmount(paymentAmt)}
                         </span>
                       ) : (
                         <span className="text-gray-400 font-normal">—</span>
@@ -1628,8 +1685,8 @@ export default function SupplierLedgerPage() {
                     </td>
                     <td className="py-1.5 px-2 text-right border border-gray-200 font-mono font-bold">
                       {runningBal < 0
-                        ? `-₹ ${Math.abs(Math.round(runningBal)).toLocaleString('en-IN')}`
-                        : `₹ ${Math.round(runningBal).toLocaleString('en-IN')}`}
+                        ? `₹ ${formatAmount(Math.abs(runningBal))} Advance`
+                        : `₹ ${formatAmount(runningBal)}`}
                     </td>
                   </tr>
                 );

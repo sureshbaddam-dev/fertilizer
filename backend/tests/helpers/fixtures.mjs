@@ -41,3 +41,12 @@ export const createShop = async (name = 'Shop') => {
     }, userId)).invoice,
   };
 };
+
+/**
+ * Sets a test product's GST rate. Bills are only accepted at a GST rate set up for the product (or one
+ * of its batches, or the shop default), so a test that bills at a rate first gives the product that rate.
+ */
+export const setProductGst = async (product, gstRate) => {
+  const { Product } = await import('../../src/modules/products/models/product.model.js');
+  await Product.updateOne({ _id: product._id }, { $set: { gstRate } });
+};

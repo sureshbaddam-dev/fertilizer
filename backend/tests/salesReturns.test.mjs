@@ -15,7 +15,7 @@ before(async () => {
   await connectTestDb();
   shop = await createShop('Returns');
   urea = await shop.product('Urea');
-  dap = await shop.product('DAP');
+  dap = await shop.product('DAP', { gstRate: 5 });
   await shop.buy(urea, 20, { item: { sellingPrice: 100 } });
   await shop.buy(urea, 20, { item: { sellingPrice: 100 } });
   await shop.buy(dap, 50, { item: { sellingPrice: 1350 } });
